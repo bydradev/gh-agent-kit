@@ -667,5 +667,26 @@ snapshot "$t" > "$work/after"
 check cmp -s "$work/before" "$work/after"
 git -C "$kit" checkout -q "$head"
 
+it "an unknown option is refused with the usage, even when a directory has its name"
+mkdir -p "$work/opt/-x"
+git -C "$work/opt/-x" init -q -b main
+check test "$(cd "$work/opt" && "$kit/install.sh" -x > "$work/out" 2>&1; echo $?)" = 2
+check contains "$work/out" "usage:"
+
+it "an install at the target's top prints no note about a subdirectory"
+new_target
+check install "$t"
+check test -z "$(grep -F "note:" "$work/out")"
+
+it "a listed file the clone does not track is refused as uncommitted"
+git -C "$kit" checkout -q -B untracked "$head"
+git -C "$kit" rm -q --cached -- .github/ISSUE_TEMPLATE/config.yml
+git -C "$kit" commit -q -m "stop tracking a kit file"
+new_target
+check test "$(install "$t"; echo $?)" = 2
+check contains "$work/out" "?? .github/ISSUE_TEMPLATE/config.yml"
+check test ! -e "$t/.github"
+git -C "$kit" checkout -q -f "$head"
+
 echo "$passes passed, $failures failed"
 [ "$failures" -eq 0 ]
