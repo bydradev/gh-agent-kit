@@ -671,7 +671,7 @@ it "an unknown option is refused with the usage, even when a directory has its n
 mkdir -p "$work/opt/-x"
 git -C "$work/opt/-x" init -q -b main
 check test "$(cd "$work/opt" && "$kit/install.sh" -x > "$work/out" 2>&1; echo $?)" = 2
-check contains "$work/out" "usage:"
+check contains "$work/out" "usage: $kit/install.sh [--check]"
 
 it "an install at the target's top prints no note about a subdirectory"
 new_target
@@ -961,10 +961,10 @@ it "a fence closes only on a bare line of its own character, and a backtick fenc
 # starts the setext heading's paragraph), a ~~~ line whose info has one
 # opens a fence.
 new_target
-body=$'```\n~~~\n``` x\n## Inside\n```\n\n``` a`b\nLater\n-----\n'
+body=$'```\n~~~\n## Inside\n``` x\n## Inside too\n```\n\n``` a`b\nLater\n-----\n'
 printf '%s\n\n%s' "$agents_md" "$body" > "$t/AGENTS.md"
 check install "$t"
-{ printf '%s\n\n```\n~~~\n``` x\n## Inside\n```\n\n' "$agents_md"; kit_block; printf '\n``` a`b\nLater\n-----\n'; } > "$work/expected"
+{ printf '%s\n\n```\n~~~\n## Inside\n``` x\n## Inside too\n```\n\n' "$agents_md"; kit_block; printf '\n``` a`b\nLater\n-----\n'; } > "$work/expected"
 check cmp -s "$work/expected" "$t/AGENTS.md"
 new_target
 body=$'~~~ a`b\n## Inside\n~~~\n\n## Later\n'
