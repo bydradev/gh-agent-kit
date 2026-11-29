@@ -300,8 +300,11 @@ KIT_REVIEW_SKILLS: acme-code-review
   everything the skill relies on inside it: a file it points to elsewhere
   is still the pull request's copy. The base's `.gitattributes` apply to the
   restored files, not the pull request's, and a `CLAUDE.md` in a restored
-  directory is removed like any other. Both runners, Claude Code and OpenCode's CLI,
-  read that checkout, so both follow the base copy.
+  directory is removed like any other. Claude Code and OpenCode's CLI both
+  read that checkout. Both prompts list the restored repository review skills
+  with a regular `SKILL.md`. Under *Limits*, the report names each
+  repository review skill in `## Project specifics` that the reviewer
+  read from the pull request because it was absent from that list.
 - **First adoption.** A listed skill whose `SKILL.md` the base branch
   does not have yet keeps the pull request's copy, as the kit's own skills do on the pull
   request that installs the kit, and the run's log says so. A name neither
@@ -310,7 +313,9 @@ KIT_REVIEW_SKILLS: acme-code-review
   the base branch, not a symlink to one: git does not follow a link the
   base commits, so a skill whose directory, `.agents/skills` or `.agents`
   is a link or a file there is not read from the base, and the run's log
-  warns.
+  warns. If the directory exists but its `SKILL.md` is a symlink or a
+  directory, the workflow still restores it and warns. The prompt lists
+  only restored skills with a regular `SKILL.md`.
 - **Symlinks.** A skill directory, or a parent of one, that the pull
   request made a symlink is unlinked before the restore, leaving its
   target untouched, and every symlink left in the checkout is removed
@@ -323,6 +328,12 @@ KIT_REVIEW_SKILLS: acme-code-review
   its whole directory instead, and listing another of the kit's skills
   makes the review read the base copy of it too. Neither weakens the
   review.
+
+The security scan uses its own skill and
+`.github/security-review-instructions.md` for scan rules. Repository
+review skills describe what code review should focus on, so the scan
+treats them as pull request content and uses the pull request's copies
+when it reads them, even when `KIT_REVIEW_SKILLS` lists them.
 
 Each workflow runs a short `settings` job first: a job's `if:` and
 `timeout-minutes` can read only repository variables and earlier jobs'
@@ -815,7 +826,9 @@ removed, so Claude Code loads no project memory (and no file a `CLAUDE.md`
 imports) from the head, and the skill has the scanner read the base's
 `AGENTS.md` files itself; every symlink is removed too, so a link the head
 commits cannot lead the model's reads to a runner file; the change to the
-link is still in the diff.
+link is still in the diff. The scan treats
+[repository review skills](#repository-review-skills) as pull request
+content.
 
 Dependency files get no special handling: a changed manifest or lockfile
 is read in the diff like any other text file, so a secret or a new install
@@ -1182,9 +1195,13 @@ file is fixed by hand. It never updates the files itself: to update, check
 out the release in a clone of the kit (`git checkout vX.Y.Z`), run
 `install.sh` from it and open a pull request with the result, as for the
 first install. The issue is opened with the job token, so it starts no
-other workflow, and triage skips it as bot-authored unless you add
-`needs-triage` to it, as for [an issue the reviewer
-files](#issues-the-reviewer-files).
+workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
+read 2026-11-29). Triage reads the issue only after someone with write
+access adds `needs-triage` to vouch for its current text, as for
+[an issue the reviewer files](#issues-the-reviewer-files). Triage clears
+`needs-triage` and also removes `needs-operator` if it posts a plan.
+The update check opens the notice with `needs-operator` because
+installing an update is the operator's job.
 
 Closing the issue by hand while the release is still ahead only lasts until
 the next run, which opens a new one; unset `KIT_UPDATE_CHECK` instead.

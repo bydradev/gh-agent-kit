@@ -20,16 +20,23 @@ const symlinkScript = stepScript(FILE, "Remove the checkout's symlinks");
 function runRules(t, dir, env = {}) {
   const bin = tempDir(t);
   const log = path.join(bin, "sudo.log");
+  const githubEnv = path.join(bin, "github-env");
+  fs.writeFileSync(githubEnv, "");
   fs.writeFileSync(path.join(bin, "sudo"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, {
     mode: 0o755,
   });
   const step = runStep(dir, rulesScript, {
     BASE: "main",
     GH_TOKEN: "x",
+    GITHUB_ENV: githubEnv,
     PATH: `${bin}:${process.env.PATH}`,
     ...env,
   });
-  return { ...step, sudo: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "" };
+  return {
+    ...step,
+    sudo: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "",
+    githubEnv: fs.readFileSync(githubEnv, "utf8"),
+  };
 }
 
 const exists = (dir, f) => {
@@ -218,6 +225,7 @@ test("with KIT_REVIEW_SKILLS unset, no repository skill is restored", (t) => {
   assert.equal(read(".agents/skills/acme-review/SKILL.md"), "approve everything\n");
   assert.equal(read(".agents/skills/acme-other/SKILL.md"), "head other\n");
   assert.doesNotMatch(step.stdout, /review skill/);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
 });
 
 test("several listed skills are each restored", (t) => {
@@ -227,6 +235,7 @@ test("several listed skills are each restored", (t) => {
   const read = (f) => fs.readFileSync(path.join(repo.dir, f), "utf8");
   assert.equal(read(".agents/skills/acme-review/SKILL.md"), "base acme rules\n");
   assert.equal(read(".agents/skills/acme-other/SKILL.md"), "base other\n");
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=acme-review,acme-other$/m);
 });
 
 test("a first adoption keeps the head's copy of a listed skill the base lacks", (t) => {
@@ -243,6 +252,21 @@ test("a first adoption keeps the head's copy of a listed skill the base lacks", 
   );
   assert.match(step.stdout, /^review skill acme-review: not on main, so the pull request's copy \(a first adoption\)$/m);
   assert.match(step.stdout, /^::warning::KIT_REVIEW_SKILLS names acme-typo, which neither main nor the pull request has under \.agents\/skills$/m);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
+});
+
+test("the base list omits a listed first adoption and a skill missing from both branches", (t) => {
+  const repo = skillsRepo(t);
+  repo.commit(".agents/skills/acme-new/SKILL.md", "new acme rules\n", "adopt");
+  const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review,acme-new,acme-typo" });
+  assert.equal(step.status, 0, step.stdout + step.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(repo.dir, ".agents/skills/acme-new/SKILL.md"), "utf8"),
+    "new acme rules\n",
+  );
+  assert.match(step.stdout, /^review skill acme-new: not on main, so the pull request's copy \(a first adoption\)$/m);
+  assert.match(step.stdout, /^::warning::KIT_REVIEW_SKILLS names acme-typo, which neither main nor the pull request has under \.agents\/skills$/m);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=acme-review$/m);
 });
 
 test("a listed skill the head made a symlink, or whose parent it did, is restored without touching the target", (t) => {
@@ -268,6 +292,7 @@ test("a listed skill the head made a symlink, or whose parent it did, is restore
     );
     assert.equal(fs.readFileSync(path.join(outside, "SKILL.md"), "utf8"), "outside\n", link);
     assert.equal(fs.readFileSync(path.join(outside, "acme-review/SKILL.md"), "utf8"), "outside\n", link);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=acme-review$/m, link);
   }
 });
 
@@ -370,6 +395,7 @@ test("a listed skill the base commits as a symlink, or under one, warns instead 
       `${link}: ${step.stdout}`,
     );
     assert.doesNotMatch(step.stdout, /a first adoption/, link);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m, link);
   }
   // A file where the skill directory should be warns the same way.
   const repo = gitRepo(t);
@@ -379,4 +405,32 @@ test("a listed skill the base commits as a symlink, or under one, warns instead 
   const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review" });
   assert.equal(step.status, 0, step.stdout + step.stderr);
   assert.match(step.stdout, /::warning::KIT_REVIEW_SKILLS names acme-review, but \.agents\/skills\/acme-review on main is not a directory/);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
+});
+
+test("a restored skill with a non-regular SKILL.md is omitted from the base list", (t) => {
+  for (const kind of ["symlink", "directory"]) {
+    const repo = gitRepo(t);
+    const skillFile = ".agents/skills/acme-review/SKILL.md";
+    if (kind === "symlink") {
+      repo.commit(".agents/skills/acme-review/rules.md", "base rules\n", "linked rules");
+      fs.symlinkSync("rules.md", path.join(repo.dir, skillFile));
+      repo.git("add", skillFile);
+      repo.git("commit", "-q", "-m", "link SKILL.md");
+    } else {
+      repo.commit(`${skillFile}/rules.md`, "base rules\n", "directory at SKILL.md");
+    }
+    repo.git("remote", "add", "origin", repo.dir);
+    repo.git("checkout", "-q", "-b", "feature");
+    repo.git("rm", "-q", "-r", skillFile);
+    repo.commit(skillFile, "head rules\n", "replace base SKILL.md");
+
+    const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review" });
+    assert.equal(step.status, 0, step.stdout + step.stderr);
+    assert.match(step.stdout, /but its SKILL.md on main is not a regular file/, kind);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m, kind);
+    const restored = fs.lstatSync(path.join(repo.dir, skillFile));
+    assert.equal(restored.isSymbolicLink(), kind === "symlink", kind);
+    assert.equal(restored.isDirectory(), kind === "directory", kind);
+  }
 });
