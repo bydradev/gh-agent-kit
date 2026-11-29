@@ -152,7 +152,7 @@ const answer = (body, at) => ({ user: BOT, body, created_at: at });
 const SHOWN = { titles: Array(3).fill("title of 30"), bodies: ["body of 30", "body of 30"] };
 const WITHHELD = { titles: [null, null, null], bodies: [null, null] };
 const NOT_VOUCHED =
-  /^github-actions\[bot\] opened it and nobody with write access has vouched for its current text by adding needs-triage .*; the title/;
+  /^github-actions\[bot\] opened it and showing its text requires a current needs-triage vouch .* If triage asks questions and swaps needs-triage for needs-operator, the operator answers the questions and adds needs-triage again; the title/;
 
 const CASES = [
   ["never vouched for", {}, NOT_VOUCHED],

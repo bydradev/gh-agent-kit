@@ -717,7 +717,7 @@ const isKitBotIssue = (i) => Boolean(i.user && i.user.type === "Bot" && i.user.l
 // lastEditedAt and labels, in a query before the timeline and found
 // unchanged in a second query after it, so the vouch read covers that text and no other.
 // A failed lookup withholds.
-const UNVOUCHED_BOT = `${KIT_BOT} opened it and nobody with write access has vouched for its current text by adding needs-triage (the operator adds it to vouch)`;
+const UNVOUCHED_BOT = `${KIT_BOT} opened it and showing its text requires a current needs-triage vouch from someone with write access. If triage removes needs-triage, the issue must carry triaged and have a current plan. If triage asks questions and swaps needs-triage for needs-operator, the operator answers the questions and adds needs-triage again`;
 const SNAPSHOT = "title body lastEditedAt labels(first: 100) { nodes { name } }";
 // The bot's triage comments, by their first line: a plan, or questions.
 const TRIAGE_HEADING = /^## Triage(?: \(revised\)|(: questions))?[ \t]*(?:\r?\n|$)/;
