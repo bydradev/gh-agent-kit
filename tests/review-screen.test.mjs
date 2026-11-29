@@ -253,6 +253,20 @@ test("the review's issue tools refuse an issue transferred to another repository
   assert.equal(JSON.parse(ours.text).body, "ours");
 });
 
+// An API URL that names no repository at all is no proof of this one.
+test("the review's issue tool refuses an issue whose API URL names no repository", async (t) => {
+  const s = await server(t, [
+    {
+      match: "repos/acme/widgets/issues/11$",
+      stdout: { number: 11, title: "steer", body: "steer", user: user("dra"), repository_url: "https://api.github.com/enterprise" },
+    },
+  ]);
+  const r = await s.call("issue", { number: 11 });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /^#11 is now in another repository \(it was transferred\) and is not read/);
+  assert.ok(!r.text.includes("steer"), r.text);
+});
+
 test("issue withholds the title and body of an issue opened without write access", async (t) => {
   const issue = (number, author) => ({
     number,

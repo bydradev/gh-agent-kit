@@ -274,6 +274,9 @@ test("refuses no argument, an unknown one or --files without a range", () => {
   assert.equal(run(["--title", "x"])[0], 2);
   assert.equal(run(["--files=main"])[0], 2);
   assert.equal(run(["--files=a...b"])[0], 2);
+  // A range needs both ends.
+  assert.equal(run(["--files=..main"])[0], 2);
+  assert.equal(run(["--files=main.."])[0], 2);
 });
 
 // An empty scratch repository, a git that runs in it, a commit helper that
