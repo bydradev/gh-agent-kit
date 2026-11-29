@@ -300,11 +300,11 @@ KIT_REVIEW_SKILLS: acme-code-review
   everything the skill relies on inside it: a file it points to elsewhere
   is still the pull request's copy. The base's `.gitattributes` apply to the
   restored files, not the pull request's, and a `CLAUDE.md` in a restored
-  directory is removed like any other. Both runners, Claude Code and OpenCode's CLI,
-  read that checkout, so both follow the base copy. Both prompts list
-  which repository review skills were restored. The report's *Limits*
-  names each repository review skill in `## Project specifics` that the
-  reviewer read from the pull request because it was absent from that list.
+  directory is removed like any other. Claude Code and OpenCode's CLI both
+  read that checkout. Both prompts list the restored repository review skills
+  with a regular `SKILL.md`. Under *Limits*, the report names each
+  repository review skill in `## Project specifics` that the reviewer
+  read from the pull request because it was absent from that list.
 - **First adoption.** A listed skill whose `SKILL.md` the base branch
   does not have yet keeps the pull request's copy, as the kit's own skills do on the pull
   request that installs the kit, and the run's log says so. A name neither
