@@ -56,6 +56,12 @@ mode_of() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }
 # The installer's temporary files anywhere in the target, which none of its
 # runs, failed or not, leaves behind.
 temp_files() { find "$1" -path "$1/.git" -prune -o -name '.gh-agent-kit.*' -print; }
+# insert_before <file> <line> <new line>: puts the new line before each
+# line equal to the given one (awk, as sed's \n differs between GNU and
+# BSD sed).
+insert_before() {
+  awk -v at="$2" -v add="$3" '$0 == at { print add } { print }' "$1" > "$1.tmp" && mv -f -- "$1.tmp" "$1"
+}
 
 it "a fresh install copies every manifest file and writes the lock"
 new_target
@@ -813,9 +819,10 @@ git -C "$kit" checkout -q "$head"
 new_target
 check install "$t"
 echo "ours: true" > "$t/.github/workflows/ours.yml"
-sed -i.bak "s/\"ref\": \"$head\"/\"ref\": \"$side\"/; s|^    \"\.github/workflows/pr-review\.yml\",$|    \"\.github/workflows/ours.yml\",\n&|" "$t/.github/gh-agent-kit.lock"
+sed -i.bak "s/\"ref\": \"$head\"/\"ref\": \"$side\"/" "$t/.github/gh-agent-kit.lock"
 rm -f "$t/.github/gh-agent-kit.lock.bak"
-check contains "$t/.github/gh-agent-kit.lock" '".github/workflows/ours.yml",'
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/workflows/pr-review.yml",' '    ".github/workflows/ours.yml",'
+check grep -qxF '    ".github/workflows/ours.yml",' "$t/.github/gh-agent-kit.lock"
 check install "$t"
 check contains "$work/out" "is not in the history of this clone's commit"
 check test -f "$t/.github/workflows/ours.yml"
@@ -918,10 +925,11 @@ git -C "$kit" commit -q -m "drop it again"
 new_target
 check install "$t"
 echo "keep me" > "$work/outside.txt"
-sed -i.bak "s/\"ref\": \"[0-9a-f]*\"/\"ref\": \"$outside_ref\"/; s|^    \"\.github/workflows/pr-review\.yml\",$|    \"../outside.txt\",\n&|" "$t/.github/gh-agent-kit.lock"
+sed -i.bak "s/\"ref\": \"[0-9a-f]*\"/\"ref\": \"$outside_ref\"/" "$t/.github/gh-agent-kit.lock"
 rm -f "$t/.github/gh-agent-kit.lock.bak"
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/workflows/pr-review.yml",' '    "../outside.txt",'
 check contains "$t/.github/gh-agent-kit.lock" "\"ref\": \"$outside_ref\","
-check contains "$t/.github/gh-agent-kit.lock" '"../outside.txt",'
+check grep -qxF '    "../outside.txt",' "$t/.github/gh-agent-kit.lock"
 check install "$t"
 check test "$(cat "$work/outside.txt")" = "keep me"
 check test -z "$(grep -F "outside.txt" "$work/out")"
@@ -956,8 +964,8 @@ check contains "$work/out" "kept       .claude/skills (a symlink"
 it "a block doc with a second start marker inside its block is refused"
 new_target
 git -C "$kit" checkout -q "$head"
-sed -i.bak 's/^<!-- gh-agent-kit:work-tracking:end -->$/<!-- gh-agent-kit:work-tracking:start -->\n&/' "$kit/docs/agents-md-block.md"
-rm -f "$kit/docs/agents-md-block.md.bak"
+insert_before "$kit/docs/agents-md-block.md" '<!-- gh-agent-kit:work-tracking:end -->' '<!-- gh-agent-kit:work-tracking:start -->'
+check test "$(grep -cxF '<!-- gh-agent-kit:work-tracking:start -->' "$kit/docs/agents-md-block.md")" = 2
 check test "$(KIT_ALLOW_DIRTY=1 "$kit/install.sh" "$t" > "$work/out" 2>&1; echo $?)" = 2
 check contains "$work/out" "docs/agents-md-block.md has no single block between its markers"
 git -C "$kit" checkout -q -- docs/agents-md-block.md
