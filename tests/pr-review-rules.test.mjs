@@ -238,6 +238,23 @@ test("several listed skills are each restored", (t) => {
   assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=acme-review,acme-other$/m);
 });
 
+test("a first adoption keeps the head's copy of a listed skill the base lacks", (t) => {
+  const repo = gitRepo(t);
+  repo.commit("AGENTS.md", "base rules\n", "agents");
+  repo.git("remote", "add", "origin", repo.dir);
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.commit(".agents/skills/acme-review/SKILL.md", "new acme rules\n", "adopt");
+  const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review,acme-typo" });
+  assert.equal(step.status, 0, step.stdout + step.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(repo.dir, ".agents/skills/acme-review/SKILL.md"), "utf8"),
+    "new acme rules\n",
+  );
+  assert.match(step.stdout, /^review skill acme-review: not on main, so the pull request's copy \(a first adoption\)$/m);
+  assert.match(step.stdout, /^::warning::KIT_REVIEW_SKILLS names acme-typo, which neither main nor the pull request has under \.agents\/skills$/m);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
+});
+
 test("the base list omits a listed first adoption and a skill missing from both branches", (t) => {
   const repo = skillsRepo(t);
   repo.commit(".agents/skills/acme-new/SKILL.md", "new acme rules\n", "adopt");
@@ -275,6 +292,7 @@ test("a listed skill the head made a symlink, or whose parent it did, is restore
     );
     assert.equal(fs.readFileSync(path.join(outside, "SKILL.md"), "utf8"), "outside\n", link);
     assert.equal(fs.readFileSync(path.join(outside, "acme-review/SKILL.md"), "utf8"), "outside\n", link);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=acme-review$/m, link);
   }
 });
 
@@ -377,6 +395,7 @@ test("a listed skill the base commits as a symlink, or under one, warns instead 
       `${link}: ${step.stdout}`,
     );
     assert.doesNotMatch(step.stdout, /a first adoption/, link);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m, link);
   }
   // A file where the skill directory should be warns the same way.
   const repo = gitRepo(t);

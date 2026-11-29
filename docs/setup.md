@@ -330,8 +330,8 @@ KIT_REVIEW_SKILLS: acme-code-review
 The security scan uses its own skill and
 `.github/security-review-instructions.md` for scan rules. Repository
 review skills describe what code review should focus on, so the scan
-treats them as pull request content and leaves them as they appear in the
-pull request checkout, even when `KIT_REVIEW_SKILLS` lists them.
+treats them as pull request content and uses the pull request's copies
+when it reads them, even when `KIT_REVIEW_SKILLS` lists them.
 
 Each workflow runs a short `settings` job first: a job's `if:` and
 `timeout-minutes` can read only repository variables and earlier jobs'
@@ -1195,10 +1195,11 @@ out the release in a clone of the kit (`git checkout vX.Y.Z`), run
 first install. The issue is opened with the job token, so it starts no
 workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
 read 2026-11-29). Triage reads the issue only after someone with write
-access adds `needs-triage` to vouch for it, as for
-[an issue the reviewer files](#issues-the-reviewer-files), and clears
-`needs-triage` when it triages the issue. The notice uses
-`needs-operator` because installing an update is the operator's job.
+access adds `needs-triage` to vouch for its current text, as for
+[an issue the reviewer files](#issues-the-reviewer-files). Triage clears
+`needs-triage` and also removes `needs-operator` if it posts a plan.
+The update check opens the notice with `needs-operator` because
+installing an update is the operator's job.
 
 Closing the issue by hand while the release is still ahead only lasts until
 the next run, which opens a new one; unset `KIT_UPDATE_CHECK` instead.
