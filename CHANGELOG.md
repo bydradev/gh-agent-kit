@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/bydradev/gh-agent-kit/compare/v0.8.0...v0.9.0) (2026-11-29)
+
+
+### Features
+
+* report repository review skill provenance ([300002e](https://github.com/bydradev/gh-agent-kit/commit/300002ea4ec691c6b92b1b448fdb5fc27ee15d40))
+
 ## [0.8.0](https://github.com/bydradev/gh-agent-kit/compare/v0.7.0...v0.8.0) (2026-11-28)
 
 
