@@ -901,6 +901,32 @@ check install "$t"
 check contains "$work/out" "wrote      .github/gh-agent-kit.lock"
 check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/mcp-server.mjs",'
 
+it "only the kit's skills are linked into .claude/skills"
+new_target
+check install "$t"
+check test "$(ls -A "$t/.claude/skills" | LC_ALL=C sort)" = "$(manifest_paths | sed -n 's|^\.agents/skills/\([^/]*\)/SKILL\.md$|\1|p' | LC_ALL=C sort)"
+
+it "a lock path outside the target is never removed, even when its ref's manifest listed it"
+# An ancestor kit commit whose manifest lists ../outside.txt, and the
+# lock edited to name it: the update must not reach out of the target.
+git -C "$kit" checkout -q -B outside "$head"
+printf '../outside.txt\n' >> "$kit/kit-manifest.txt"
+git -C "$kit" commit -q -am "list a path outside the target"
+outside_ref=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q "$head" -- kit-manifest.txt
+git -C "$kit" commit -q -m "drop it again"
+new_target
+check install "$t"
+echo "keep me" > "$work/outside.txt"
+sed -i.bak "s/\"ref\": \"[0-9a-f]*\"/\"ref\": \"$outside_ref\"/; s|^    \"\.github/workflows/pr-review\.yml\",$|    \"../outside.txt\",\n&|" "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+check contains "$t/.github/gh-agent-kit.lock" "\"ref\": \"$outside_ref\","
+check contains "$t/.github/gh-agent-kit.lock" '"../outside.txt",'
+check install "$t"
+check test "$(cat "$work/outside.txt")" = "keep me"
+check test -z "$(grep -F "outside.txt" "$work/out")"
+git -C "$kit" checkout -q "$head"
+
 it "a second install keeps the kit's links as unchanged and lists no new file"
 new_target
 check install "$t"
