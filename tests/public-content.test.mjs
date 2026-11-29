@@ -274,6 +274,9 @@ test("refuses no argument, an unknown one or --files without a range", () => {
   assert.equal(run(["--title", "x"])[0], 2);
   assert.equal(run(["--files=main"])[0], 2);
   assert.equal(run(["--files=a...b"])[0], 2);
+  // A range needs both ends.
+  assert.equal(run(["--files=..main"])[0], 2);
+  assert.equal(run(["--files=main.."])[0], 2);
 });
 
 // An empty scratch repository, a git that runs in it, a commit helper that
@@ -706,4 +709,69 @@ test("a long line of URL user information is checked in linear time", () => {
   assert.deepEqual(kinds(`${line}sam@mailbox.test`), [EMAIL]);
   assert.deepEqual(kinds(`${line}https://user:pw@host.test sam@mailbox.test`), [EMAIL]);
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test("an escape's address is found after a raw string, a \\x escape and an escaped ?", () => {
+  for (const text of [
+    // A raw string ends at its own quote, so the next string's escapes count.
+    'r"ab" + "\\nsam@mailbox.test"',
+    // \x3c decodes to <, which no local part holds.
+    '"\\x3csam@mailbox.test"',
+    // An escaped ? ends a URL's user information, as a literal one does.
+    '"https://example.com\\u003fx=\\u0027sam@mailbox.test"',
+  ])
+    assert.deepEqual(kinds(text), [EMAIL], text);
+});
+
+test("an escape outside a string, a subdomain of an example domain and an address a - or _ only follows pass", () => {
+  for (const text of [
+    // Three backticks open, close and open one-backtick strings, not one of three.
+    "```x` \\nsam@mailbox.test",
+    "sam@mail.example.com",
+    // Neither continues the domain, so the example domain's exemption holds.
+    '"\\nsam@example.com_a"',
+    '"Contact:\\nsam@example.com-"',
+  ])
+    assert.deepEqual(kinds(text), [], text);
+});
+
+test("a one-line body that is the attribution marker alone is found, not passed over", () => {
+  const marker = ATTRIBUTION.split("\n")[0];
+  assert.deepEqual(kinds(marker, true), ["a project attribution marker"]);
+});
+
+test("--files refuses a bare ^! with no revision", () => {
+  const [code, out] = run(["--files=^!"]);
+  assert.equal(code, 2);
+  assert.match(out, /^usage: --files= takes BASE\.\.HEAD or REV\^!$/);
+});
+
+test("--files counts no deleted file, numbers lines after a missing final newline, and hides a name it cannot print", (t) => {
+  const { git, commit, check } = repository(t);
+  commit("chore: base", { "gone.md": "old\n", "notes.md": "old" });
+  commit("chore: remove", {}, ["gone.md"]);
+  let [code, out] = check("--files=HEAD^!");
+  assert.equal(code, 0, out);
+  assert.match(out, /No private details found in 0 text\(s\) and 0 file change\(s\)\./);
+  // The "\ No newline at end of file" lines are not lines of the file.
+  commit("feat: replace the last line", { "notes.md": "see /Users/sam/x\nmore" });
+  const replaced = git("rev-parse", "--short=7", "HEAD");
+  [code, out] = check("--files=HEAD^!");
+  assert.equal(code, 1, out);
+  assert.ok(out.includes(`commit ${replaced}, file notes.md, line 1: a local or project-storage path`), out);
+  // A name with a space is numbered, not printed.
+  commit("feat: add a file", { "a b.md": "see /Users/sam/x\n" });
+  const added = git("rev-parse", "--short=7", "HEAD");
+  [code, out] = check("--files=HEAD^!");
+  assert.equal(code, 1, out);
+  assert.ok(out.includes(`commit ${added}, changed file 1 (name not shown), line 1: a local or project-storage path`), out);
+  assert.doesNotMatch(out, /a b\.md/);
+});
+
+test("importing the script with no script path runs nothing", () => {
+  const url = new URL("../.github/scripts/public-content.mjs", import.meta.url).href;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)}); console.log("imported");`], {
+    encoding: "utf8",
+  });
+  assert.equal(out, "imported\n");
 });

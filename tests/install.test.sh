@@ -56,6 +56,12 @@ mode_of() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"; }
 # The installer's temporary files anywhere in the target, which none of its
 # runs, failed or not, leaves behind.
 temp_files() { find "$1" -path "$1/.git" -prune -o -name '.gh-agent-kit.*' -print; }
+# insert_before <file> <line> <new line>: puts the new line before each
+# line equal to the given one (awk, as sed's \n differs between GNU and
+# BSD sed).
+insert_before() {
+  awk -v at="$2" -v add="$3" '$0 == at { print add } { print }' "$1" > "$1.tmp" && mv -f -- "$1.tmp" "$1"
+}
 
 it "a fresh install copies every manifest file and writes the lock"
 new_target
@@ -666,6 +672,361 @@ check contains "$work/out" "/target$n/.github/ISSUE_TEMPLATE/config.yml (a file 
 snapshot "$t" > "$work/after"
 check cmp -s "$work/before" "$work/after"
 git -C "$kit" checkout -q "$head"
+
+it "an unknown option is refused with the usage, even when a directory has its name"
+mkdir -p "$work/opt/-x"
+git -C "$work/opt/-x" init -q -b main
+check test "$(cd "$work/opt" && "$kit/install.sh" -x > "$work/out" 2>&1; echo $?)" = 2
+check contains "$work/out" "usage: $kit/install.sh [--check]"
+
+it "an install at the target's top prints no note about a subdirectory"
+new_target
+check install "$t"
+check test -z "$(grep -F "note:" "$work/out")"
+
+it "a listed file the clone does not track is refused as uncommitted"
+git -C "$kit" checkout -q -B untracked "$head"
+git -C "$kit" rm -q --cached -- .github/ISSUE_TEMPLATE/config.yml
+git -C "$kit" commit -q -m "stop tracking a kit file"
+new_target
+check test "$(install "$t"; echo $?)" = 2
+check contains "$work/out" "?? .github/ISSUE_TEMPLATE/config.yml"
+check test ! -e "$t/.github"
+git -C "$kit" checkout -q -f "$head"
+
+it "a manifest path the clone lacks prints its own error alone"
+git -C "$kit" checkout -q missing
+new_target
+check test "$(install "$t"; echo $?)" = 2
+check test "$(grep -c '^error:' "$work/out")" = 1
+git -C "$kit" checkout -q "$head"
+
+# A later kit commit that drops a skill, and one that changes no path.
+git -C "$kit" checkout -q -B dropskill "$head"
+sed -i.bak '/^\.agents\/skills\/github-issue-e2e\/SKILL\.md$/d' "$kit/kit-manifest.txt"
+rm -f "$kit/kit-manifest.txt.bak"
+git -C "$kit" commit -q -am "drop a skill"
+dropskill=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q -B samepaths "$head"
+echo "A line." >> "$kit/README.md"
+git -C "$kit" commit -q -am "change no kit path"
+samepaths=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q "$head"
+skill_link=".claude/skills/github-issue-e2e"
+
+it "an update removes a dropped skill's link, and --check only reports it"
+new_target
+check install "$t"
+check test -L "$t/$skill_link"
+git -C "$kit" checkout -q "$dropskill"
+snapshot "$t" > "$work/before"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "removed    $skill_link"
+snapshot "$t" > "$work/after"
+check cmp -s "$work/before" "$work/after"
+check install "$t"
+check test ! -e "$t/.agents/skills/github-issue-e2e/SKILL.md"
+check test ! -L "$t/$skill_link"
+check contains "$work/out" "removed    $skill_link"
+check test -z "$(grep -F "kept       $skill_link" "$work/out")"
+git -C "$kit" checkout -q "$head"
+
+it "with its own forms, an update still removes a dropped skill"
+new_target
+check install --issue-forms=own "$t"
+git -C "$kit" checkout -q "$dropskill"
+check install "$t"
+check test ! -e "$t/.agents/skills/github-issue-e2e/SKILL.md"
+check test ! -L "$t/$skill_link"
+git -C "$kit" checkout -q "$head"
+
+it "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file"
+for own in link dangling file none; do
+  new_target
+  check install "$t"
+  rm -- "$t/$skill_link"
+  case "$own" in
+    link) mkdir -p "$t/elsewhere"; ln -s ../../elsewhere "$t/$skill_link" ;;
+    dangling) ln -s ../../nowhere "$t/$skill_link" ;;
+    file) echo "ours" > "$t/$skill_link" ;;
+  esac
+  git -C "$kit" checkout -q "$dropskill"
+  check install "$t"
+  if [ "$own" = none ]; then
+    check test -z "$(grep -F "$skill_link" "$work/out")"
+  else
+    check contains "$work/out" "kept       $skill_link (not the kit's symlink; left as is)"
+    check test -z "$(grep -F "removed    $skill_link" "$work/out")"
+    case "$own" in
+      link) check test "$(readlink "$t/$skill_link")" = ../../elsewhere ;;
+      dangling) check test "$(readlink "$t/$skill_link")" = ../../nowhere ;;
+      file) check test "$(cat "$t/$skill_link")" = ours ;;
+    esac
+  fi
+  git -C "$kit" checkout -q "$head"
+done
+
+it "a dropped skill's link is not removed through a .claude or .claude/skills symlink"
+for at in .claude .claude/skills; do
+  new_target
+  check install "$t"
+  rm -rf -- "$t/.claude"
+  mkdir -p "$work/links-$n/skills"
+  ln -s ../../.agents/skills/github-issue-e2e "$work/links-$n/skills/github-issue-e2e"
+  if [ "$at" = .claude ]; then
+    ln -s "$work/links-$n" "$t/.claude"
+  else
+    mkdir "$t/.claude"
+    ln -s "$work/links-$n/skills" "$t/.claude/skills"
+  fi
+  git -C "$kit" checkout -q "$dropskill"
+  check install "$t"
+  check test -L "$work/links-$n/skills/github-issue-e2e"
+  check test "$(ls -A "$work/links-$n/skills")" = github-issue-e2e
+  check contains "$work/out" "kept       .claude/skills (a symlink"
+  git -C "$kit" checkout -q "$head"
+done
+
+it "a dropped file that is gone, a dangling link or a link to a directory is handled without a refusal"
+for state in gone dangling dirlink; do
+  new_target
+  check install "$t"
+  p=.github/ISSUE_TEMPLATE/config.yml
+  rm -- "$t/$p"
+  case "$state" in
+    dangling) ln -s nowhere "$t/$p" ;;
+    dirlink) mkdir -p "$t/elsewhere"; ln -s ../../elsewhere "$t/$p" ;;
+  esac
+  git -C "$kit" checkout -q "$dropped"
+  check install "$t"
+  check test ! -L "$t/$p"
+  check test ! -e "$t/$p"
+  if [ "$state" = gone ]; then
+    check test -z "$(grep -F "removed    $p" "$work/out")"
+  else
+    check contains "$work/out" "removed    $p (no longer in the kit)"
+  fi
+  git -C "$kit" checkout -q "$head"
+done
+
+it "a lock whose ref is another branch's commit removes nothing it lists"
+git -C "$kit" checkout -q -B side "$head"
+printf '.github/workflows/ours.yml\n' >> "$kit/kit-manifest.txt"
+mkdir -p "$kit/.github/workflows" && echo "ours: true" > "$kit/.github/workflows/ours.yml"
+git -C "$kit" add -A && git -C "$kit" commit -q -m "list one more workflow"
+side=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q "$head"
+new_target
+check install "$t"
+echo "ours: true" > "$t/.github/workflows/ours.yml"
+sed -i.bak "s/\"ref\": \"$head\"/\"ref\": \"$side\"/" "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/workflows/pr-review.yml",' '    ".github/workflows/ours.yml",'
+check grep -qxF '    ".github/workflows/ours.yml",' "$t/.github/gh-agent-kit.lock"
+check install "$t"
+check contains "$work/out" "is not in the history of this clone's commit"
+check test -f "$t/.github/workflows/ours.yml"
+
+it "a lock whose ref has no manifest removes nothing, and the install goes on"
+git -C "$kit" checkout -q -B nomanifest "$head"
+git -C "$kit" rm -q -- kit-manifest.txt && git -C "$kit" commit -q -m "no manifest"
+nomanifest=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q "$head" -- kit-manifest.txt && git -C "$kit" commit -q -m "the manifest again"
+again=$(git -C "$kit" rev-parse HEAD)
+new_target
+git -C "$kit" checkout -q "$head"
+check install "$t"
+sed -i.bak "s/\"ref\": \"$head\"/\"ref\": \"$nomanifest\"/" "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+git -C "$kit" checkout -q "$again"
+check install "$t"
+check contains "$work/out" "the lock's kit ref $nomanifest is not in the history"
+check contains "$t/.github/gh-agent-kit.lock" "\"ref\": \"$again\","
+git -C "$kit" checkout -q "$head"
+
+it "a lock from before the issue forms choice installs the kit's forms"
+new_target
+check install "$t"
+sed -i.bak '/"issue_forms"/d' "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+check install "$t"
+check contains "$t/.github/gh-agent-kit.lock" '"issue_forms": "kit",'
+
+it "with its own forms, the target's seed file is still its own"
+new_target
+mkdir -p "$t/.github"
+echo "ours" > "$t/.github/security-review-instructions.md"
+check install --issue-forms=own "$t"
+check test "$(cat "$t/.github/security-review-instructions.md")" = ours
+check contains "$work/out" "kept       .github/security-review-instructions.md (seed file"
+
+it "with its own forms, a form the manifest seeds is no seed in the lock"
+git -C "$kit" checkout -q -B seedform "$head"
+sed -i.bak 's|^\.github/ISSUE_TEMPLATE/config\.yml$|seed .github/ISSUE_TEMPLATE/config.yml|' "$kit/kit-manifest.txt"
+rm -f "$kit/kit-manifest.txt.bak"
+git -C "$kit" commit -q -am "seed a form"
+new_target
+check install --issue-forms=own "$t"
+check contains "$t/.github/gh-agent-kit.lock" '"seeds": [".github/security-review-instructions.md"],'
+git -C "$kit" checkout -q "$head"
+
+it "the lock is written again when its ref, dirty state, issue forms or paths change"
+# A later commit with the same paths.
+new_target
+check install "$t"
+git -C "$kit" checkout -q "$samepaths"
+check install "$t"
+check contains "$work/out" "wrote      .github/gh-agent-kit.lock"
+check contains "$t/.github/gh-agent-kit.lock" "\"ref\": \"$samepaths\","
+git -C "$kit" checkout -q "$head"
+# Clean to dirty and back, at the same commit.
+new_target
+check install "$t"
+echo "# local" >> "$kit/.github/workflows/pr-review.yml"
+check env KIT_ALLOW_DIRTY=1 "$kit/install.sh" "$t" > "$work/out" 2>&1
+check contains "$t/.github/gh-agent-kit.lock" '"dirty": true,'
+git -C "$kit" checkout -q -- .github/workflows/pr-review.yml
+check install "$t"
+check contains "$t/.github/gh-agent-kit.lock" '"dirty": false,'
+# A manifest without forms: the choice alone changes.
+git -C "$kit" checkout -q -B noforms "$head"
+sed -i.bak '/^\.github\/ISSUE_TEMPLATE\//d' "$kit/kit-manifest.txt"
+rm -f "$kit/kit-manifest.txt.bak"
+git -C "$kit" commit -q -am "no forms"
+new_target
+check install "$t"
+check install --issue-forms=own "$t"
+check contains "$work/out" "wrote      .github/gh-agent-kit.lock"
+check contains "$t/.github/gh-agent-kit.lock" '"issue_forms": "own",'
+git -C "$kit" checkout -q "$head"
+# A path dropped from the lock by hand.
+new_target
+check install "$t"
+sed -i.bak '/^    "\.github\/scripts\/mcp-server\.mjs",$/d' "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+check install "$t"
+check contains "$work/out" "wrote      .github/gh-agent-kit.lock"
+check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/mcp-server.mjs",'
+
+it "only the kit's skills are linked into .claude/skills"
+new_target
+check install "$t"
+check test "$(ls -A "$t/.claude/skills" | LC_ALL=C sort)" = "$(manifest_paths | sed -n 's|^\.agents/skills/\([^/]*\)/SKILL\.md$|\1|p' | LC_ALL=C sort)"
+
+it "a lock path outside the target is never removed, even when its ref's manifest listed it"
+# An ancestor kit commit whose manifest lists ../outside.txt, and the
+# lock edited to name it: the update must not reach out of the target.
+git -C "$kit" checkout -q -B outside "$head"
+printf '../outside.txt\n' >> "$kit/kit-manifest.txt"
+git -C "$kit" commit -q -am "list a path outside the target"
+outside_ref=$(git -C "$kit" rev-parse HEAD)
+git -C "$kit" checkout -q "$head" -- kit-manifest.txt
+git -C "$kit" commit -q -m "drop it again"
+new_target
+check install "$t"
+echo "keep me" > "$work/outside.txt"
+sed -i.bak "s/\"ref\": \"[0-9a-f]*\"/\"ref\": \"$outside_ref\"/" "$t/.github/gh-agent-kit.lock"
+rm -f "$t/.github/gh-agent-kit.lock.bak"
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/workflows/pr-review.yml",' '    "../outside.txt",'
+check contains "$t/.github/gh-agent-kit.lock" "\"ref\": \"$outside_ref\","
+check grep -qxF '    "../outside.txt",' "$t/.github/gh-agent-kit.lock"
+check install "$t"
+check test "$(cat "$work/outside.txt")" = "keep me"
+check test -z "$(grep -F "outside.txt" "$work/out")"
+git -C "$kit" checkout -q "$head"
+
+it "a second install keeps the kit's links as unchanged and lists no new file"
+new_target
+check install "$t"
+git -C "$t" add -A && git -C "$t" commit -q -m "install the kit"
+check install "$t"
+check grep -qx "unchanged  .claude/skills/github-pr-review" "$work/out"
+check test -z "$(grep -F "kept       .claude/skills/github-pr-review" "$work/out")"
+check test -z "$(grep -x "new:" "$work/out")"
+
+it "a file at a skill's link name is kept, and the install goes on"
+new_target
+mkdir -p "$t/.claude/skills"
+echo "ours" > "$t/.claude/skills/github-pr-review"
+check install "$t"
+check test "$(cat "$t/.claude/skills/github-pr-review")" = ours
+check contains "$work/out" "kept       .claude/skills/github-pr-review (not the kit's symlink"
+check test -f "$t/.github/gh-agent-kit.lock"
+
+it "a .claude/skills that is a symlink is not linked into"
+new_target
+mkdir -p "$t/.claude" "$work/skills-elsewhere-$n"
+ln -s "$work/skills-elsewhere-$n" "$t/.claude/skills"
+check install "$t"
+check test -z "$(ls -A "$work/skills-elsewhere-$n")"
+check contains "$work/out" "kept       .claude/skills (a symlink"
+
+it "a block doc with a second start marker inside its block is refused"
+new_target
+git -C "$kit" checkout -q "$head"
+insert_before "$kit/docs/agents-md-block.md" '<!-- gh-agent-kit:work-tracking:end -->' '<!-- gh-agent-kit:work-tracking:start -->'
+check test "$(grep -cxF '<!-- gh-agent-kit:work-tracking:start -->' "$kit/docs/agents-md-block.md")" = 2
+check test "$(KIT_ALLOW_DIRTY=1 "$kit/install.sh" "$t" > "$work/out" 2>&1; echo $?)" = 2
+check contains "$work/out" "docs/agents-md-block.md has no single block between its markers"
+git -C "$kit" checkout -q -- docs/agents-md-block.md
+
+it "two start markers, two end markers or an end marker alone are skipped"
+skipped "$agents_md"$'\n\n<!-- gh-agent-kit:work-tracking:start -->\n<!-- gh-agent-kit:work-tracking:start -->\n<!-- gh-agent-kit:work-tracking:end -->' "its markers are not one start followed by one end"
+skipped "$agents_md"$'\n\n<!-- gh-agent-kit:work-tracking:start -->\n<!-- gh-agent-kit:work-tracking:end -->\n<!-- gh-agent-kit:work-tracking:end -->' "its markers are not one start followed by one end"
+skipped "$agents_md"$'\n\n<!-- gh-agent-kit:work-tracking:end -->' "its markers are not one start followed by one end"
+
+it "the block goes before the first of several later headings"
+new_target
+printf '%s\n\n## Later\n\n## Last\n' "$agents_md" > "$t/AGENTS.md"
+check install "$t"
+{ printf '%s\n\n' "$agents_md"; kit_block; printf '\n## Later\n\n## Last\n'; } > "$work/expected"
+check cmp -s "$work/expected" "$t/AGENTS.md"
+
+it "a fence left open after the section's end is no reason to skip"
+new_target
+printf '%s\n\n## Later\n\n```sh\nnpm test\n' "$agents_md" > "$t/AGENTS.md"
+check install "$t"
+{ printf '%s\n\n' "$agents_md"; kit_block; printf '\n## Later\n\n```sh\nnpm test\n'; } > "$work/expected"
+check cmp -s "$work/expected" "$t/AGENTS.md"
+
+it "a fence closes only on a bare line of its own character, and a backtick fence's info has no backtick"
+# Inside a backtick fence, a tilde line and a fence line with text after
+# it close nothing; a ``` line whose info has a backtick opens nothing (it
+# starts the setext heading's paragraph), a ~~~ line whose info has one
+# opens a fence.
+new_target
+body=$'```\n~~~\n## Inside\n``` x\n## Inside too\n```\n\n``` a`b\nLater\n-----\n'
+printf '%s\n\n%s' "$agents_md" "$body" > "$t/AGENTS.md"
+check install "$t"
+{ printf '%s\n\n```\n~~~\n## Inside\n``` x\n## Inside too\n```\n\n' "$agents_md"; kit_block; printf '\n``` a`b\nLater\n-----\n'; } > "$work/expected"
+check cmp -s "$work/expected" "$t/AGENTS.md"
+new_target
+body=$'~~~ a`b\n## Inside\n~~~\n\n## Later\n'
+printf '%s\n\n%s' "$agents_md" "$body" > "$t/AGENTS.md"
+check install "$t"
+{ printf '%s\n\n~~~ a`b\n## Inside\n~~~\n\n' "$agents_md"; kit_block; printf '\n## Later\n'; } > "$work/expected"
+check cmp -s "$work/expected" "$t/AGENTS.md"
+
+it "a blank line ends a list item, so a setext heading after it ends the section"
+new_target
+printf '%s\n\n- item\n\nLater\n-----\n' "$agents_md" > "$t/AGENTS.md"
+check install "$t"
+{ printf '%s\n\n- item\n\n' "$agents_md"; kit_block; printf '\nLater\n-----\n'; } > "$work/expected"
+check cmp -s "$work/expected" "$t/AGENTS.md"
+
+# cp stand-in that fails on cp -p (AGENTS.md's copy), so the block write
+# fails after the kit files are written.
+mkdir -p "$work/cpfail"
+real_cp=$(command -v cp)
+printf '#!/bin/sh\n[ "$1" = -p ] && { echo "cp: failed" >&2; exit 1; }\nexec "%s" "$@"\n' "$real_cp" > "$work/cpfail/cp"
+"$real_chmod" 0755 "$work/cpfail/cp"
+
+it "a failed AGENTS.md write stops the install and leaves no temporary file"
+new_target
+check test "$(PATH="$work/cpfail:$PATH" "$kit/install.sh" "$t" > "$work/out" 2>&1; echo $?)" = 1
+check contains "$work/out" "cp: failed"
+check test "$(cat "$t/AGENTS.md")" = "$agents_md"
+check test -z "$(temp_files "$t")"
 
 echo "$passes passed, $failures failed"
 [ "$failures" -eq 0 ]

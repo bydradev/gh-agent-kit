@@ -133,3 +133,17 @@ test("a label it cannot read stops the script instead of passing for absent", (t
   assert.match(r.stderr, /could not read the label docs: gh: Server Error \(HTTP 502\)/);
   assert.deepEqual(r.writes, []);
 });
+
+test("--migrate deletes a dropped label no issue carries, and writes to no issue", (t) => {
+  const r = sync(
+    t,
+    [
+      { match: "^api repos/acme/widgets/labels/blocked ", stdout: "" },
+      { match: "^api repos/acme/widgets/labels/(docs|ready) ", ...missing },
+      { match: "^api --paginate repos/acme/widgets/issues\\?labels=blocked&state=all&per_page=100 ", json: [] },
+    ],
+    "--migrate",
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.writes, ["api --method DELETE repos/acme/widgets/labels/blocked --silent"]);
+});

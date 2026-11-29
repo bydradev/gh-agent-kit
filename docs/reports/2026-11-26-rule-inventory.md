@@ -16,6 +16,7 @@ files first:
 | 1 | `.github/scripts/mcp-server.mjs`, `.github/workflows/pr-review.yml` | `1ddf71c` |
 | 2 | `.github/workflows/security-scan.yml` | `05436e8` |
 | 3 | `.github/workflows/issue-triage.yml`, `.github/workflows/pr-issue-link.yml`, `.github/workflows/kit-update-check.yml` | `7bb6abf` |
+| 4 | `install.sh`, `.github/scripts/sync-labels.sh`, `.github/scripts/public-content.mjs`, `.github/workflows/public-content.yml`, `.github/workflows/test.yml`, `.github/workflows/pr-title-check.yml`, `.github/workflows/release-please.yml`, and the rules #108 added to the five workflows above | `7645813` |
 
 Phase 1's files are the same at both commits. Phase 1's sections stand as
 they merged. Phase 2's review found kinds of line the script had skipped (a
@@ -33,6 +34,15 @@ they are listed in sections of their own after phase 3's.
 After phase 3's commit, #108 changed the settings read step of all five
 workflows and added rules to `pr-review.yml`. Those rules are not in the
 sections below; phase 4 counts them, against the later commit it pins.
+
+Phase 4 counts a rule #108 added as one on a line #108 added or changed
+(`git diff 7bb6abf 7645813`), with its line at `7645813`; the earlier
+sections stand as they merged. The files of phases 1 to 3 are otherwise
+the same at phase 4's commit. Phase 4's review found kinds of line the
+script had skipped, which add 13 rows to `pr-review.yml`,
+`security-scan.yml`, `issue-triage.yml`, `kit-update-check.yml` and
+`mcp-server.mjs`; they are listed in sections of their own after phase
+4's.
 
 **In short (phase 1):** of 1,209 rules, 1,149 are caught by a test, 11
 of them by a time limit (the test never ends: an endless loop, or a
@@ -115,6 +125,41 @@ guard stops its step, printing its own error alone; and that the review's
 skip steps fail when a lookup fails. The
 pass-on step's test now runs it in every workflow that has it.
 
+**In short (phase 4):** of 700 rules, 675 are caught by a test, 15 of
+them by a time limit and 52 through a copy of their step. The 25 left are
+listed with the reason:
+
+| Reason | `install.sh` | `public-content.mjs` | `public-content.yml` | `pr-review.yml` (#108) |
+| --- | --- | --- | --- | --- |
+| Equivalent: switching it off changes nothing the code can do | 13 | 7 | 1 | 1 |
+| Not a rule: only the error output changes | 3 | 0 | 0 | 0 |
+
+Of the 96 rules #108 added, 95 are caught, 52 of them in the four copies
+of the settings read step through their twin in `pr-review.yml`; the other
+is equivalent. The 13 rows phase 4 added to the earlier phases' files are
+caught.
+`sync-labels.sh`, `pr-title-check.yml` and `release-please.yml` have
+every rule caught; `test.yml` has none of the kinds this page counts.
+
+The tests this phase added cover, among others: the installer's
+unknown option and untracked kit file; a dropped skill's link, kept when
+the name is the target's own or sits behind a `.claude` symlink; links
+for the kit's skills only; a dropped file that is gone or a symlink; a
+lock whose ref is another branch's commit or lacks a manifest, that
+predates the issue forms choice, or that names a path outside the
+target; when the lock is written again; the block document's second
+start marker; marker counts, headings and fences in `AGENTS.md`; a
+failed `AGENTS.md` write; `sync-labels.sh --migrate` on a dropped label
+no issue carries; the public-content check's raw strings, `\x` and
+escaped `?`, an escape outside a string, an example domain's subdomain, a
+lone attribution line, a bare `^!` or a range missing an end, a deleted file, a missing final
+newline, an unprintable name and an import with no script path; every
+`if:` of `public-content.yml`, `pr-title-check.yml` and
+`release-please.yml`, and the release credentials step; and that each
+settings value the read step refuses prints its own error alone; and that
+the review's issue tool refuses an issue whose API URL names no
+repository.
+
 ## What counts as a rule
 
 A rule is each operand of a condition that decides a failure, a skip, a
@@ -157,7 +202,22 @@ practice, each of these is switched off on its own:
   `while` condition, forced to true (`1`) and to false (`0`), each operand
   of its `&&` and `||` chains, set as above, and each `next`, `exit`,
   `print` and `printf`, made a no-op, as is the print of a pattern with
-  no action (given an empty one) and `awk 1` (made `awk 0`).
+  no action (given an empty one) and `awk 1` (made `awk 0`). From phase 4,
+also each arm of a `case` statement written on one line, given a pattern
+nothing matches; the condition of a command list in a `case` arm's body;
+an assignment whose command substitution decides a list
+(`x=$(cmd) || continue`), forced to true and to false; and a restore by
+`git` with options before `checkout`; each skip statement in an arm of a
+one-line `case` and in the body of an `if` written on one line; the
+condition and skip statements of a command list in the body of a `for` or
+`while` written on one line; a file command inside an `if` condition,
+made a no-op while the condition stays; each command of a `{ }` group a
+pipe reads, and an array append a later loop reads, made a no-op; and in
+JavaScript, each operand of an `&&` or `||` chain a `return` gives when
+the chain holds a comparison or predicate. A shell script (`install.sh`,
+`sync-labels.sh`) is read as one `run:` block, its `exit 2` refusals
+counted with its other failures; an `awk` program's `#` comments and a
+function's head are not read as patterns.
 
 ## How it was checked
 
@@ -200,6 +260,16 @@ rule in such a step that no test catches counts as caught when the same
 rule in its twin is, and its row names the twin. The comparison itself
 still counts for neither.
 
+In phase 4, `install.sh` and the tests that run it install from committed
+history, so each mutant was committed in its worktree, the tests run, and
+the worktree reset to the pinned commit. One mutant (the refusal of a
+target that is not a git repository, switched off) let the installer take
+the worktree itself for the target and write a lock there; after each
+mutant the worktree's kit paths are now put back as they were, and the
+`install.sh` rows were swept again after that. An installer test's failure
+names a scratch path that changes from run to run, so a kill counted as
+repeated when a test of the same title failed again.
+
 
 The `if:` tests use an evaluator in `tests/helpers/expression.mjs` that
 follows the expressions reference for the forms `pr-review.yml` and
@@ -227,7 +297,13 @@ own, as the rule list above says.
 - A value an expression computes outside a condition: a `${{ }}` default,
   a `??` fallback, a value chosen with `&&` and `||` that is not a
   condition.
-- A rule in a script a step writes with a here-document.
+- A rule in a script a step writes with a here-document. In phase 4 that
+  is most of `pr-title-check.yml`: its user-visible line check is a Python
+  program, gh-repo-bootstrapper's template, which that repository tests
+  (`tests/test_user_visible_line.py`, read 2026-11-29); this page counts
+  the workflow's own `if:` rules. The operator chose on 2026-11-29 to keep
+  it out of this inventory; bydradev/gh-repo-bootstrapper#307 asks for a
+  rule-level inventory there, where the code can change.
 - Whether a mutant is equivalent is a judgement, given with its reason.
 
 ## Rules by file
@@ -243,6 +319,23 @@ own, as the rule list above says.
 | `.github/workflows/kit-update-check.yml` | 196 | 191 | 5 |
 | `.github/workflows/pr-review.yml`, rows found in phase 3 | 72 | 72 | 0 |
 | `.github/workflows/security-scan.yml`, rows found in phase 3 | 98 | 95 | 3 |
+| `install.sh` | 366 | 350 | 16 |
+| `.github/scripts/sync-labels.sh` | 38 | 38 | 0 |
+| `.github/scripts/public-content.mjs` | 171 | 164 | 7 |
+| `.github/workflows/public-content.yml` | 11 | 10 | 1 |
+| `.github/workflows/test.yml` | 0 | 0 | 0 |
+| `.github/workflows/pr-title-check.yml` | 8 | 8 | 0 |
+| `.github/workflows/release-please.yml` | 10 | 10 | 0 |
+| `.github/workflows/pr-review.yml`, rules #108 added | 44 | 43 | 1 |
+| `.github/workflows/issue-triage.yml`, rules #108 added | 13 | 13 | 0 |
+| `.github/workflows/pr-issue-link.yml`, rules #108 added | 13 | 13 | 0 |
+| `.github/workflows/kit-update-check.yml`, rules #108 added | 13 | 13 | 0 |
+| `.github/workflows/security-scan.yml`, rules #108 added | 13 | 13 | 0 |
+| `.github/workflows/pr-review.yml`, rows found in phase 4 | 4 | 4 | 0 |
+| `.github/workflows/security-scan.yml`, rows found in phase 4 | 4 | 4 | 0 |
+| `.github/workflows/issue-triage.yml`, rows found in phase 4 | 1 | 1 | 0 |
+| `.github/workflows/kit-update-check.yml`, rows found in phase 4 | 2 | 2 | 0 |
+| `.github/scripts/mcp-server.mjs`, rows found in phase 4 | 2 | 2 | 0 |
 
 ### `.github/workflows/pr-review.yml`
 
@@ -3612,5 +3705,898 @@ own, as the rule list above says.
 | 2175 | sh failure statement | `exit 1` | `:` | `security-scan.test.mjs`: "the run fails without a results file or a completed review in it" |
 | 2179 | sh failure statement | `exit 1` | `:` | `security-scan.test.mjs`: "the run fails without a results file or a completed review in it" |
 | 2264 | sh failure statement | `exit 1` | `:` | `workflow-fail-closed.test.mjs`: "security-scan.yml: a base that moved the pull request's diff after the scan records nothing" |
+
+</details>
+
+### `install.sh`
+
+366 rules: 350 caught (9 of them by a time limit), 16 left with the reason given.
+
+<details><summary>Every rule of <code>install.sh</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 39 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "the installer refuses a bad target" |
+| 44 | sh while whole | `[ "$#" -gt 0 ]` | `true` | `install.test.sh`: "--check exits 2 where an install would be refused, and on bad arguments" |
+| 44 | sh while whole | `[ "$#" -gt 0 ]` | `false` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 46 | sh case arm | `--check` | `__mutant_never__` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 47 | sh case arm | `--issue-forms=kit \| --issue-forms=own` | `__mutant_never__` | `install.test.sh`: "with BSD chmod, an install writes the kit files and the lock with their modes" |
+| 48 | sh case arm | `-*` | `__mutant_never__` | `install.test.sh`: "an unknown option is refused with the usage, even when a directory has its name" |
+| 49 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 49 | sh skip statement | `break` | `:` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 54 | sh if \|\| operand | `[ -z "$target" ]` | `false` | Equivalent: an empty target also fails `[ ! -d "$target" ]`, the next operand, so it is refused with the usage either way |
+| 54 | sh if whole | `[ -z "$target" ] \|\| [ ! -d "$target" ] \|\| [ "$#" -gt 1 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 54 | sh if whole | `[ -z "$target" ] \|\| [ ! -d "$target" ] \|\| [ "$#" -gt 1 ]` | `false` | `install.test.sh`: "the installer refuses a bad target" |
+| 54 | sh if \|\| operand | `[ ! -d "$target" ]` | `false` | `install.test.sh`: "the installer refuses a bad target" |
+| 54 | sh if \|\| operand | `[ "$#" -gt 1 ]` | `false` | `install.test.sh`: "--check exits 2 where an install would be refused, and on bad arguments" |
+| 65 | sh if whole | `! target_top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 65 | sh if whole | `! target_top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 67 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "the installer refuses a bad target" |
+| 70 | sh if whole | `[ "$target_top" != "$target" ]` | `true` | `install.test.sh`: "an install at the target's top prints no note about a subdirectory" |
+| 70 | sh if whole | `[ "$target_top" != "$target" ]` | `false` | `install.test.sh`: "a subdirectory of a target installs at its top" |
+| 74 | sh if whole | `[ "$target" = "$(git -C "$kit" rev-parse --show-toplevel)" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 74 | sh if whole | `[ "$target" = "$(git -C "$kit" rev-parse --show-toplevel)" ]` | `false` | `install.test.sh`: "the installer refuses a bad target" |
+| 76 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "the installer refuses a bad target" |
+| 81 | sh while whole | `IFS= read -r line` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 81 | sh while whole | `IFS= read -r line` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 82 | sh case arm | `''\|'#'*` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 82 | sh skip statement | `continue` | `:` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 84 | sh case arm | `"seed "*` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 85 | sh case arm | `/*\|*..*\|*' '*` | `__mutant_never__` | `install.test.sh`: "a manifest path outside the target, absolute or with a space is refused before anything is written" |
+| 85 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a manifest path outside the target, absolute or with a space is refused before anything is written" |
+| 86 | sh list condition | `[ -f "$kit/$line" ]` | `true` | `install.test.sh`: "a manifest path the clone lacks is refused before anything is written" |
+| 86 | sh list condition | `[ -f "$kit/$line" ]` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 86 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a manifest path the clone lacks prints its own error alone" |
+| 87 | sh output statement | `paths+=("$line")` | `:` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 88 | sh list condition | `[ "$seed" -eq 0 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 88 | sh list condition | `[ "$seed" -eq 0 ]` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 98 | sh list condition | `git -C "$kit" ls-files --error-unmatch -- "$p" >/dev/null 2>&1` | `true` | `install.test.sh`: "a listed file the clone does not track is refused as uncommitted" |
+| 98 | sh list condition | `git -C "$kit" ls-files --error-unmatch -- "$p" >/dev/null 2>&1` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 101 | sh if whole | `[ -n "$untracked$modified" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 101 | sh if whole | `[ -n "$untracked$modified" ]` | `false` | `install.test.sh`: "a dirty kit clone is refused, or recorded with KIT_ALLOW_DIRTY=1" |
+| 102 | sh if whole | `[ "${KIT_ALLOW_DIRTY:-}" = "1" ]` | `true` | `install.test.sh`: "a dirty kit clone is refused, or recorded with KIT_ALLOW_DIRTY=1" |
+| 102 | sh if whole | `[ "${KIT_ALLOW_DIRTY:-}" = "1" ]` | `false` | `install.test.sh`: "a dirty kit clone is refused, or recorded with KIT_ALLOW_DIRTY=1" |
+| 108 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a dirty kit clone is refused, or recorded with KIT_ALLOW_DIRTY=1" |
+| 112 | sh list condition | `[ "$p" = "$1" ]` | `true` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 112 | sh list condition | `[ "$p" = "$1" ]` | `false` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 112 | sh skip statement | `return 0` | `:` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 112 | sh failure statement | `return 1` | `:` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 121 | sh list condition | `[ "$check" -eq 0 ]` | `true` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 121 | sh list condition | `[ "$check" -eq 0 ]` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 121 | sh skip statement | `return 0` | `:` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 123 | sh if \|\| operand | `! cp -- "$kit/$1" "$tmp"` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh if whole | `! cp -- "$kit/$1" "$tmp" \|\| ! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0…` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh if whole | `! cp -- "$kit/$1" "$tmp" \|\| ! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0…` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh output statement | `cp -- "$kit/$1" "$tmp"` | `:` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh if \|\| operand | `! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0644 "$tmp" ;; esac` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh case arm | `*.sh` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 123 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "a fresh install gives scripts 0755 and every other kit file and the lock 0644" |
+| 124 | sh output statement | (before `rm -f -- "$tmp"`) | `: ` | `install.test.sh`: "a chmod failure stops the install and leaves no temporary file" |
+| 125 | sh failure statement | `exit 1` | `:` | Not a rule: only the error output changes. The temporary file was just removed, so the `mv` of it that follows fails with an error of its own and stops the install under `set -e` with the same status 1, and the same files left |
+| 127 | sh output statement | (before `mv -f -- "$tmp" "$target/$1"`) | `: ` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 135 | sh while whole | `[ -n "$rel" ]` | `true` | `install.test.sh`: the test never ends, caught by the time limit |
+| 135 | sh while whole | `[ -n "$rel" ]` | `false` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 137 | sh list && operand | `[ "$part" = "$rel" ]` | `true` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 137 | sh list whole | `[ "$part" = "$rel" ] && rel=""` | `true` | `install.test.sh`: the test never ends, caught by the time limit |
+| 137 | sh list whole | `[ "$part" = "$rel" ] && rel=""` | `false` | `install.test.sh`: the test never ends, caught by the time limit |
+| 137 | sh list && operand | `rel=""` | `true` | `install.test.sh`: the test never ends, caught by the time limit |
+| 139 | sh if whole | `[ -L "$dir" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 139 | sh if whole | `[ -L "$dir" ]` | `false` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 141 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 143 | sh if && operand | `[ -n "$rel" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 143 | sh if whole | `[ -n "$rel" ] && [ -e "$dir" ] && [ ! -d "$dir" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 143 | sh if whole | `[ -n "$rel" ] && [ -e "$dir" ] && [ ! -d "$dir" ]` | `false` | `install.test.sh`: "a file where the kit needs a directory is refused before anything is written" |
+| 143 | sh if && operand | `[ -e "$dir" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 143 | sh if && operand | `[ ! -d "$dir" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 145 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a file where the kit needs a directory is refused before anything is written" |
+| 163 | sh if && operand | `[ -e "$lock" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 163 | sh if whole | `[ -e "$lock" ] && [ ! -f "$lock" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 163 | sh if whole | `[ -e "$lock" ] && [ ! -f "$lock" ]` | `false` | `install.test.sh`: "a lock that is not a regular file is refused before anything is written" |
+| 163 | sh if && operand | `[ ! -f "$lock" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 165 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a lock that is not a regular file is refused before anything is written" |
+| 170 | sh if whole | `[ -f "$lock" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 170 | sh if whole | `[ -f "$lock" ]` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 173 | sh if && operand | `[ -n "$old_ref" ]` | `true` | Equivalent: with no ref, `git merge-base --is-ancestor "" HEAD` fails too, so the next operand decides the same |
+| 173 | sh if whole | `[ -n "$old_ref" ] && git -C "$kit" merge-base --is-ancestor "$old_ref" HEAD 2>/d…` | `true` | `install.test.sh`: "a lock whose ref is not in the clone's history removes nothing" |
+| 173 | sh if whole | `[ -n "$old_ref" ] && git -C "$kit" merge-base --is-ancestor "$old_ref" HEAD 2>/d…` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 173 | sh if && operand | `git -C "$kit" merge-base --is-ancestor "$old_ref" HEAD 2>/dev/null` | `true` | `install.test.sh`: "a lock whose ref is another branch's commit removes nothing it lists" |
+| 174 | sh if && operand | `git -C "$kit" cat-file -e "$old_ref:kit-manifest.txt" 2>/dev/null` | `true` | `install.test.sh`: "a lock whose ref has no manifest removes nothing, and the install goes on" |
+| 181 | sh while whole | `IFS= read -r line` | `true` | `install.test.sh`: the test never ends, caught by the time limit |
+| 181 | sh while whole | `IFS= read -r line` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 182 | sh case arm | `/*\|*..*\|''` | `__mutant_never__` | `install.test.sh`: "a lock path outside the target is never removed, even when its ref's manifest listed it" |
+| 182 | sh skip statement | `continue` | `:` | `install.test.sh`: "a lock path outside the target is never removed, even when its ref's manifest listed it" |
+| 183 | sh list condition | `printf '%s\n' "$old_manifest" \| grep -qxF -- "$line"` | `true` | `install.test.sh`: "a lock whose ref is not in the clone's history removes nothing" |
+| 183 | sh list condition | `printf '%s\n' "$old_manifest" \| grep -qxF -- "$line"` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 183 | sh skip statement | `continue` | `:` | `install.test.sh`: "a lock whose ref is not in the clone's history removes nothing" |
+| 189 | sh if && operand | `[ -z "$lock_forms" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 189 | sh if whole | `[ -z "$lock_forms" ] && grep -q '"issue_forms"' "$lock"` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 189 | sh if whole | `[ -z "$lock_forms" ] && grep -q '"issue_forms"' "$lock"` | `false` | `install.test.sh`: "a lock whose issue_forms the installer cannot read is refused unless the flag decides" |
+| 189 | sh if && operand | `grep -q '"issue_forms"' "$lock"` | `true` | `install.test.sh`: "a lock from before the issue forms choice installs the kit's forms" |
+| 194 | sh case arm | `kit:* \| own:*` | `__mutant_never__` | `install.test.sh`: "with BSD chmod, an install writes the kit files and the lock with their modes" |
+| 195 | sh case arm | `:kit \| :own` | `__mutant_never__` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 196 | sh case arm | `:` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 197 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "a lock whose issue_forms the installer cannot read is refused unless the flag decides" |
+| 199 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a lock whose issue_forms the installer cannot read is refused unless the flag decides" |
+| 204 | sh case arm | `.github/ISSUE_TEMPLATE/*` | `__mutant_never__` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 204 | sh skip statement | `return 0` | `:` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 204 | sh failure statement | `return 1` | `:` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 206 | sh if whole | `[ "$forms" = own ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 206 | sh if whole | `[ "$forms" = own ]` | `false` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 209 | sh if whole | `is_form "$p"` | `true` | `install.test.sh`: "with BSD chmod, an install writes the kit files and the lock with their modes" |
+| 209 | sh if whole | `is_form "$p"` | `false` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 214 | sh list condition | `is_form "$p"` | `true` | `install.test.sh`: "with its own forms, the target's seed file is still its own" |
+| 214 | sh list condition | `is_form "$p"` | `false` | `install.test.sh`: "with its own forms, a form the manifest seeds is no seed in the lock" |
+| 224 | sh list condition | `[ "$q" = "$p" ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 224 | sh list condition | `[ "$q" = "$p" ]` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 224 | sh skip statement | `break` | `:` | Equivalent: `keep` stays 1 for the rest of the loop, as nothing sets it back; only the time spent changes |
+| 225 | sh list condition | `[ "$keep" -eq 1 ]` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 225 | sh list condition | `[ "$keep" -eq 1 ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 225 | sh skip statement | `continue` | `:` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 226 | sh if && operand | `[ "$forms" = own ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 226 | sh if whole | `[ "$forms" = own ] && is_form "$p"` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 226 | sh if whole | `[ "$forms" = own ] && is_form "$p"` | `false` | `install.test.sh`: "with BSD chmod, an install writes the kit files and the lock with their modes" |
+| 226 | sh if && operand | `is_form "$p"` | `true` | `install.test.sh`: "with its own forms, an update still removes a dropped skill" |
+| 227 | sh skip statement | `continue` | `:` | `install.test.sh`: "with BSD chmod, an install writes the kit files and the lock with their modes" |
+| 229 | sh if whole | `printf '%s\n' "$previous_seeds" \| grep -qxF -- "$p"` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 229 | sh if whole | `printf '%s\n' "$previous_seeds" \| grep -qxF -- "$p"` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 238 | sh list && operand | `[ ! -L "$target/.claude" ]` | `true` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 238 | sh list whole | `[ ! -L "$target/.claude" ] && [ ! -L "$target/.claude/skills" ]` | `true` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 238 | sh list whole | `[ ! -L "$target/.claude" ] && [ ! -L "$target/.claude/skills" ]` | `false` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 238 | sh list && operand | `[ ! -L "$target/.claude/skills" ]` | `true` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 248 | sh file write | `"$block_file"` | `/dev/null` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 249 | sh if \|\| operand | `[ "$(head -n 1 "$block_file")" != "$block_start" ]` | `false` | Equivalent: the `sed` range prints from the start marker, so whatever it prints begins with it; when it prints nothing, the end-marker operand fails as well |
+| 249 | sh if whole | `[ "$(head -n 1 "$block_file")" != "$block_start" ] \|\| [ "$(tail -n 1 "$block_fil…` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 249 | sh if whole | `[ "$(head -n 1 "$block_file")" != "$block_start" ] \|\| [ "$(tail -n 1 "$block_fil…` | `false` | `install.test.sh`: "a broken block doc is refused before the target changes" |
+| 249 | sh if \|\| operand | `[ "$(tail -n 1 "$block_file")" != "$block_end" ]` | `false` | `install.test.sh`: "a broken block doc is refused before the target changes" |
+| 250 | sh if \|\| operand | `[ "$(grep -cxF -- "$block_start" "$block_file")" -ne 1 ]` | `false` | `install.test.sh`: "a block doc with a second start marker inside its block is refused" |
+| 252 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a broken block doc is refused before the target changes" |
+| 258 | sh if && operand | `[ -e "$target/$p" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 258 | sh if whole | `[ -e "$target/$p" ] && [ ! -f "$target/$p" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 258 | sh if whole | `[ -e "$target/$p" ] && [ ! -f "$target/$p" ]` | `false` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 258 | sh if && operand | `[ ! -f "$target/$p" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 260 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a symlink or non-file on a managed path is refused before anything is written" |
+| 266 | sh if && operand | `[ -e "$target/$p" ]` | `true` | `install.test.sh`: "a dropped file that is gone, a dangling link or a link to a directory is handled without a refusal" |
+| 266 | sh if whole | `[ -e "$target/$p" ] && [ ! -f "$target/$p" ] && [ ! -L "$target/$p" ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 266 | sh if whole | `[ -e "$target/$p" ] && [ ! -f "$target/$p" ] && [ ! -L "$target/$p" ]` | `false` | `install.test.sh`: "a directory where the kit removes a dropped file is refused before anything is removed" |
+| 266 | sh if && operand | `[ ! -f "$target/$p" ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 266 | sh if && operand | `[ ! -L "$target/$p" ]` | `true` | `install.test.sh`: "a dropped file that is gone, a dangling link or a link to a directory is handled without a refusal" |
+| 268 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a directory where the kit removes a dropped file is refused before anything is removed" |
+| 275 | sh if \|\| operand | `[ -e "$target/$p" ]` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 275 | sh if whole | `[ -e "$target/$p" ] \|\| [ -L "$target/$p" ]` | `true` | `install.test.sh`: "a dropped file that is gone, a dangling link or a link to a directory is handled without a refusal" |
+| 275 | sh if whole | `[ -e "$target/$p" ] \|\| [ -L "$target/$p" ]` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 275 | sh if \|\| operand | `[ -L "$target/$p" ]` | `false` | `install.test.sh`: "a dropped file that is gone, a dangling link or a link to a directory is handled without a refusal" |
+| 276 | sh if whole | `[ "$check" -eq 0 ]` | `true` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 276 | sh if whole | `[ "$check" -eq 0 ]` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 277 | sh output statement | (before `rm -f -- "$target/$p"`) | `: ` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
+| 285 | sh list condition | `skills_dir` | `true` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 285 | sh list condition | `skills_dir` | `false` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 285 | sh skip statement | `continue` | `:` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 288 | sh if && operand | `[ -L "$link" ]` | `true` | Equivalent: `readlink` of a name that is not a symlink prints nothing, so the comparison with the link target fails as the `-L` test does |
+| 288 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "../../.agents/skills/$name" ]` | `true` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 288 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "../../.agents/skills/$name" ]` | `false` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 288 | sh if && operand | `[ "$(readlink -- "$link")" = "../../.agents/skills/$name" ]` | `true` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 289 | sh list condition | `[ "$check" -eq 1 ]` | `true` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 289 | sh list condition | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 289 | sh output statement | (before `rm -f -- "$link"`) | `: ` | `install.test.sh`: "an update removes a dropped skill's link, and --check only reports it" |
+| 291 | sh elif \|\| operand | `[ -L "$link" ]` | `false` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 291 | sh elif whole | `[ -L "$link" ] \|\| [ -e "$link" ]` | `true` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 291 | sh elif whole | `[ -L "$link" ] \|\| [ -e "$link" ]` | `false` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 291 | sh elif \|\| operand | `[ -e "$link" ]` | `false` | `install.test.sh`: "a dropped skill's name the target uses itself is kept: its own link, a dangling one, a file" |
+| 302 | sh list condition | `[ "$check" -eq 1 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 302 | sh list condition | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 303 | sh if && operand | `[ -e "$target/$p" ]` | `true` | Equivalent: `cmp -s` with a missing target file fails, as the `-e` test does |
+| 303 | sh if whole | `[ -e "$target/$p" ] && cmp -s -- "$kit/$p" "$target/$p"` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 303 | sh if whole | `[ -e "$target/$p" ] && cmp -s -- "$kit/$p" "$target/$p"` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 303 | sh if && operand | `cmp -s -- "$kit/$p" "$target/$p"` | `true` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 309 | sh elif && operand | `[ -e "$target/$p" ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 309 | sh elif whole | `[ -e "$target/$p" ] && is_seed "$p"` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 309 | sh elif whole | `[ -e "$target/$p" ] && is_seed "$p"` | `false` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 309 | sh elif && operand | `is_seed "$p"` | `true` | `install.test.sh`: "a seed file is the target's own; any other kit file is replaced" |
+| 311 | sh elif whole | `[ -e "$target/$p" ]` | `true` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 311 | sh elif whole | `[ -e "$target/$p" ]` | `false` | `install.test.sh`: "--check reports an edited file and a lost exec bit without fixing them" |
+| 351 | awk if \|\| operand | `c == "'"` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 351 | awk if whole | `c == "'" \|\| c == "~"` | `1` | `install.test.sh`: the test never ends, caught by the time limit |
+| 351 | awk if whole | `c == "'" \|\| c == "~"` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 351 | awk if \|\| operand | `c == "~"` | `0` | `kit-update-check.test.mjs`: "the compare step finds the block install.sh writes current" |
+| 351 | awk while whole | `substr(l, n + 1, 1) == c` | `1` | `install.test.sh`: the test never ends, caught by the time limit |
+| 351 | awk while whole | `substr(l, n + 1, 1) == c` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 353 | awk if whole | `fence` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 353 | awk if whole | `fence` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 354 | awk if && operand | `c == fc` | `1` | `install.test.sh`: "a fence closes only on a bare line of its own character, and a backtick fence's info has no backtick" |
+| 354 | awk if whole | `c == fc && n >= fl && rest ~ /^[ \t]*$/` | `1` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 354 | awk if whole | `c == fc && n >= fl && rest ~ /^[ \t]*$/` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 354 | awk if && operand | `n >= fl` | `1` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 354 | awk if && operand | `rest ~ /^[ \t]*$/` | `1` | `install.test.sh`: "a fence closes only on a bare line of its own character, and a backtick fence's info has no backtick" |
+| 356 | awk skip statement | `next` | `;` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 358 | awk if && operand | `n >= 3` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 358 | awk if whole | `n >= 3 && !(c == "'" && index(rest, "'"))` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 358 | awk if whole | `n >= 3 && !(c == "'" && index(rest, "'"))` | `0` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 358 | awk if && operand | `!(c == "'" && index(rest, "'"))` | `1` | `install.test.sh`: "a fence closes only on a bare line of its own character, and a backtick fence's info has no backtick" |
+| 358 | awk if && operand | `c == "'"` | `1` | `install.test.sh`: "a fence closes only on a bare line of its own character, and a backtick fence's info has no backtick" |
+| 358 | awk if && operand | `index(rest, "'")` | `1` | `install.test.sh`: "markers and headings inside fenced code do not count" |
+| 358 | awk skip statement | `next` | `;` | Equivalent: the fence-opening line matches no marker or heading pattern, and the next line, inside the fence, clears what the paragraph rule set from it |
+| 360 | awk pattern whole | `$0 == s` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 360 | awk pattern whole | `$0 == s` | `0` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 360 | awk output statement | `print NR, "S"` | `;` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 361 | awk pattern whole | `$0 == e` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 361 | awk pattern whole | `$0 == e` | `0` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 361 | awk output statement | `print NR, "E"` | `;` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 362 | awk pattern whole | `$0 == "## Project specifics"` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 362 | awk pattern whole | `$0 == "## Project specifics"` | `0` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 362 | awk output statement | `print NR, "P"` | `;` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 363 | awk pattern whole | `$0 == "### Work tracking"` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 363 | awk pattern whole | `$0 == "### Work tracking"` | `0` | `install.test.sh`: "a Work tracking section without the markers is skipped, not replaced" |
+| 363 | awk output statement | `print NR, "W"` | `;` | `install.test.sh`: "a Work tracking section without the markers is skipped, not replaced" |
+| 364 | awk pattern && operand | `$0 != "## Project specifics"` | `1` | Equivalent: the Project specifics line printed as a heading too has its own line number, and only a heading after that line ends the section |
+| 364 | awk pattern whole | `$0 != "## Project specifics" && /^ ? ? ?##?([ \t]\|$)/` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 364 | awk pattern whole | `$0 != "## Project specifics" && /^ ? ? ?##?([ \t]\|$)/` | `0` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 364 | awk pattern && operand | `/^ ? ? ?##?([ \t]\|$)/` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 364 | awk output statement | `print NR, "H"` | `;` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 367 | awk pattern && operand | `prev != ""` | `1` | `install.test.sh`: "a setext heading indented up to three spaces ends the section, indented code does not" |
+| 367 | awk pattern whole | `prev != "" && /^ ? ? ?(-+\|=+)[ \t]*$/` | `1` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 367 | awk pattern whole | `prev != "" && /^ ? ? ?(-+\|=+)[ \t]*$/` | `0` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 367 | awk pattern && operand | `/^ ? ? ?(-+\|=+)[ \t]*$/` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 367 | awk output statement | `print pstart, "H"` | `;` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 367 | awk skip statement | `next` | `;` | Equivalent: a heading this would add comes right after a setext heading the scan already printed, and only the first heading after Project specifics is used |
+| 372 | awk pattern whole | `/^[ \t]*$/` | `1` | `install.test.sh`: "a line under a list item or a quote is no setext heading" |
+| 372 | awk pattern whole | `/^[ \t]*$/` | `0` | `install.test.sh`: "a blank line ends a list item, so a setext heading after it ends the section" |
+| 373 | awk pattern whole | `/^ ? ? ?(>\|[-*+][ \t]\|[0-9]+[.)][ \t])/` | `1` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 373 | awk pattern whole | `/^ ? ? ?(>\|[-*+][ \t]\|[0-9]+[.)][ \t])/` | `0` | `install.test.sh`: "a line under a list item or a quote is no setext heading" |
+| 376 | awk if && operand | `para` | `1` | Equivalent: a line that is not a paragraph line sets the paragraph start only while the previous line is no paragraph line, and the next paragraph line sets it again before a setext underline can read it |
+| 376 | awk if whole | `para && prev == ""` | `1` | `install.test.sh`: "a multi-line setext heading gets the block before its first line" |
+| 376 | awk if whole | `para && prev == ""` | `0` | `install.test.sh`: "a fence closes only on its own kind and length, and a setext heading ends the section" |
+| 376 | awk if && operand | `prev == ""` | `1` | `install.test.sh`: "a multi-line setext heading gets the block before its first line" |
+| 379 | awk if whole | `fence` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 379 | awk if whole | `fence` | `0` | `install.test.sh`: "a fence left open in Project specifics is skipped" |
+| 379 | awk output statement | `print NR, "F"` | `;` | `install.test.sh`: "a fence left open in Project specifics is skipped" |
+| 386 | sh list condition | `[ "$check" -eq 0 ]` | `true` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 386 | sh list condition | `[ "$check" -eq 0 ]` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 386 | sh skip statement | `return 0` | `:` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 388 | sh if \|\| operand | `! cp -p -- "$agents" "$tmp"` | `false` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 388 | sh if whole | `! cp -p -- "$agents" "$tmp" \|\| ! cat -- "$1" > "$tmp"` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 388 | sh if whole | `! cp -p -- "$agents" "$tmp" \|\| ! cat -- "$1" > "$tmp"` | `false` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 388 | sh output statement | `cp -p -- "$agents" "$tmp"` | `:` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 388 | sh if \|\| operand | `! cat -- "$1" > "$tmp"` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 388 | sh file write | `"$tmp"` | `/dev/null` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 389 | sh output statement | (before `rm -f -- "$tmp"`) | `: ` | `install.test.sh`: "a failed AGENTS.md write stops the install and leaves no temporary file" |
+| 390 | sh failure statement | `exit 1` | `:` | Not a rule: only the error output changes. The temporary file was just removed, so the `mv` of it that follows fails with an error of its own and stops the install under `set -e` with the same status 1, and the same files left |
+| 392 | sh output statement | (before `mv -f -- "$tmp" "$agents"`) | `: ` | `install.test.sh`: "a fresh install gives scripts 0755 and every other kit file and the lock 0644" |
+| 397 | sh if && operand | `[ -s "$agents" ]` | `true` | Equivalent: for an empty AGENTS.md, `tail -c 1` prints nothing, so the `-n` test fails as `-s` does |
+| 397 | sh if whole | `[ -s "$agents" ] && [ -n "$(tail -c 1 -- "$agents")" ]` | `true` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 397 | sh if whole | `[ -s "$agents" ] && [ -n "$(tail -c 1 -- "$agents")" ]` | `false` | `install.test.sh`: "the rest of AGENTS.md keeps its bytes, its mode and a missing final newline" |
+| 397 | sh if && operand | `[ -n "$(tail -c 1 -- "$agents")" ]` | `true` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 398 | sh list condition | `printf '%s' "$(cat -- "$new_agents")" > "$new_agents.tmp"` | `false` | `install.test.sh`: "the rest of AGENTS.md keeps its bytes, its mode and a missing final newline" |
+| 398 | sh list condition | `printf '%s' "$(cat -- "$new_agents")" > "$new_agents.tmp"` | `true` | `install.test.sh`: "the rest of AGENTS.md keeps its bytes, its mode and a missing final newline" |
+| 398 | sh file write | `"$new_agents.tmp"` | `/dev/null` | `install.test.sh`: "the rest of AGENTS.md keeps its bytes, its mode and a missing final newline" |
+| 398 | sh output statement | (before `mv -f -- "$new_agents.tmp" "$new_agents"`) | `: ` | `install.test.sh`: "the rest of AGENTS.md keeps its bytes, its mode and a missing final newline" |
+| 401 | sh if \|\| operand | `[ -L "$agents" ]` | `false` | `install.test.sh`: "a target without AGENTS.md, or with a symlink there, is skipped" |
+| 401 | sh if whole | `[ -L "$agents" ] \|\| [ ! -f "$agents" ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 401 | sh if whole | `[ -L "$agents" ] \|\| [ ! -f "$agents" ]` | `false` | `install.test.sh`: "a target without AGENTS.md, or with a symlink there, is skipped" |
+| 401 | sh if \|\| operand | `[ ! -f "$agents" ]` | `false` | `install.test.sh`: "a target without AGENTS.md, or with a symlink there, is skipped" |
+| 405 | awk pattern whole | `$2 == k` | `1` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 405 | awk pattern whole | `$2 == k` | `0` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 405 | awk output statement | `print $1` | `;` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 407 | sh if whole | `[ -n "$starts$ends" ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 407 | sh if whole | `[ -n "$starts$ends" ]` | `false` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 408 | sh if \|\| operand | `[ "$(printf '%s\n' "$starts" \| wc -l)" -ne 1 ]` | `false` | `install.test.sh`: "two start markers, two end markers or an end marker alone are skipped" |
+| 408 | sh if whole | `[ "$(printf '%s\n' "$starts" \| wc -l)" -ne 1 ] \|\| [ "$(printf '%s\n' "$ends" \| w…` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 408 | sh if whole | `[ "$(printf '%s\n' "$starts" \| wc -l)" -ne 1 ] \|\| [ "$(printf '%s\n' "$ends" \| w…` | `false` | `install.test.sh`: "unpaired or misordered markers are skipped" |
+| 408 | sh if \|\| operand | `[ "$(printf '%s\n' "$ends" \| wc -l)" -ne 1 ]` | `false` | `install.test.sh`: "two start markers, two end markers or an end marker alone are skipped" |
+| 409 | sh if \|\| operand | `[ -z "$starts" ]` | `false` | `install.test.sh`: "two start markers, two end markers or an end marker alone are skipped" |
+| 409 | sh if \|\| operand | `[ -z "$ends" ]` | `false` | `install.test.sh`: "unpaired or misordered markers are skipped" |
+| 409 | sh if \|\| operand | `[ "$starts" -ge "$ends" ]` | `false` | `install.test.sh`: "unpaired or misordered markers are skipped" |
+| 413 | awk pattern whole | `NR == a` | `1` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 413 | awk pattern whole | `NR == a` | `0` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 413 | awk while whole | `(getline l < f) > 0` | `1` | `install.test.sh`: the test never ends, caught by the time limit |
+| 413 | awk while whole | `(getline l < f) > 0` | `0` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 413 | awk output statement | `print l` | `;` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 414 | awk pattern && operand | `NR >= a` | `1` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 414 | awk pattern whole | `NR >= a && NR <= b` | `1` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 414 | awk pattern whole | `NR >= a && NR <= b` | `0` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 414 | awk pattern && operand | `NR <= b` | `1` | `install.test.sh`: "an edited block is reported by --check, then replaced, and a subsection after it is kept" |
+| 414 | awk skip statement | `next` | `;` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 415 | awk output statement | `print` | `;` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 418 | sh if whole | `cmp -s -- "$agents" "$new_agents"` | `true` | `install.test.sh`: "an edited block is reported by --check, then replaced, and a subsection after it is kept" |
+| 418 | sh if whole | `cmp -s -- "$agents" "$new_agents"` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 425 | sh elif whole | `[ "$(printf '%s\n' "$specifics" \| grep -c .)" -ne 1 ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 425 | sh elif whole | `[ "$(printf '%s\n' "$specifics" \| grep -c .)" -ne 1 ]` | `false` | `install.test.sh`: "a target without the Project specifics heading, or with two, is skipped" |
+| 427 | sh elif whole | `[ -n "$(kinds W)" ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 427 | sh elif whole | `[ -n "$(kinds W)" ]` | `false` | `install.test.sh`: "a Work tracking section without the markers is skipped, not replaced" |
+| 433 | awk pattern && operand | `$2 == "H"` | `1` | `install.test.sh`: "a fence left open in Project specifics is skipped" |
+| 433 | awk pattern whole | `$2 == "H" && $1 > p` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 433 | awk pattern whole | `$2 == "H" && $1 > p` | `0` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 433 | awk pattern && operand | `$1 > p` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 433 | awk output statement | `print $1` | `;` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 433 | awk skip statement | `exit` | `;` | `install.test.sh`: "the block goes before the first of several later headings" |
+| 434 | sh if && operand | `[ -n "$open_fence" ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 434 | sh if whole | `[ -n "$open_fence" ] && [ -z "$next_h" ]` | `true` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 434 | sh if whole | `[ -n "$open_fence" ] && [ -z "$next_h" ]` | `false` | `install.test.sh`: "a fence left open in Project specifics is skipped" |
+| 434 | sh if && operand | `[ -z "$next_h" ]` | `true` | `install.test.sh`: "a fence left open after the section's end is no reason to skip" |
+| 439 | awk if whole | `last != ""` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 439 | awk if whole | `last != ""` | `0` | `install.test.sh`: "an install puts the block at the end of the file when Project specifics is last" |
+| 439 | awk output statement | `print ""` | `;` | `install.test.sh`: "an install puts the block at the end of the file when Project specifics is last" |
+| 440 | awk while whole | `(getline l < f) > 0` | `1` | `install.test.sh`: the test never ends, caught by the time limit |
+| 440 | awk while whole | `(getline l < f) > 0` | `0` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 440 | awk output statement | `print l` | `;` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 443 | awk pattern whole | `NR == at` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 443 | awk pattern whole | `NR == at` | `0` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 443 | awk output statement | `print ""` | `;` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 444 | awk output statement | `print` | `;` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 445 | awk if whole | `!done` | `1` | `install.test.sh`: "an install puts the block at the end of Project specifics, before the next section" |
+| 445 | awk if whole | `!done` | `0` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 457 | sh if \|\| operand | `[ -L "$target/.claude" ]` | `false` | `install.test.sh`: "a .claude that is a file or a symlink is left alone, and the install goes on" |
+| 457 | sh if whole | `[ -L "$target/.claude" ] \|\| [ -L "$target/.claude/skills" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 457 | sh if whole | `[ -L "$target/.claude" ] \|\| [ -L "$target/.claude/skills" ]` | `false` | `install.test.sh`: "a .claude that is a file or a symlink is left alone, and the install goes on" |
+| 457 | sh if \|\| operand | `[ -L "$target/.claude/skills" ]` | `false` | `install.test.sh`: "a dropped skill's link is not removed through a .claude or .claude/skills symlink" |
+| 459 | sh elif \|\| operand | `{ [ -e "$target/.claude" ] && [ ! -d "$target/.claude" ]; }` | `false` | `install.test.sh`: "a .claude that is a file or a symlink is left alone, and the install goes on" |
+| 459 | sh elif whole | `{ [ -e "$target/.claude" ] && [ ! -d "$target/.claude" ]; } \ \|\| { [ -e "$target…` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 459 | sh elif whole | `{ [ -e "$target/.claude" ] && [ ! -d "$target/.claude" ]; } \ \|\| { [ -e "$target…` | `false` | `install.test.sh`: "a .claude that is a file or a symlink is left alone, and the install goes on" |
+| 459 | sh elif && operand | `[ -e "$target/.claude" ]` | `true` | `install.test.sh`: "a target without .claude/skills gets the directory and the links" |
+| 459 | sh elif && operand | `[ ! -d "$target/.claude" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 460 | sh elif \|\| operand | `{ [ -e "$target/.claude/skills" ] && [ ! -d "$target/.claude/skills" ]; }` | `false` | `install.test.sh`: "a .claude that is a file or a symlink is left alone, and the install goes on" |
+| 460 | sh elif && operand | `[ -e "$target/.claude/skills" ]` | `true` | `install.test.sh`: "a target without .claude/skills gets the directory and the links" |
+| 460 | sh elif && operand | `[ ! -d "$target/.claude/skills" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 463 | sh if whole | `[ ! -d "$target/.claude/skills" ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 463 | sh if whole | `[ ! -d "$target/.claude/skills" ]` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 464 | sh list condition | `[ "$check" -eq 1 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 464 | sh list condition | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 468 | sh case arm | `.agents/skills/*/SKILL.md` | `__mutant_never__` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 468 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "only the kit's skills are linked into .claude/skills" |
+| 468 | sh skip statement | `continue` | `:` | `install.test.sh`: "only the kit's skills are linked into .claude/skills" |
+| 475 | sh if && operand | `[ -L "$link" ]` | `true` | Equivalent: `readlink` of a name that is not a symlink prints nothing, so the comparison with the link target fails as the `-L` test does |
+| 475 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "$want" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 475 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "$want" ]` | `false` | `install.test.sh`: "a second install keeps the kit's links as unchanged and lists no new file" |
+| 475 | sh if && operand | `[ "$(readlink -- "$link")" = "$want" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 477 | sh elif && operand | `[ ! -L "$link" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 477 | sh elif whole | `[ ! -L "$link" ] && [ ! -e "$link" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 477 | sh elif whole | `[ ! -L "$link" ] && [ ! -e "$link" ]` | `false` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
+| 477 | sh elif && operand | `[ ! -e "$link" ]` | `true` | `install.test.sh`: "a file at a skill's link name is kept, and the install goes on" |
+| 478 | sh list condition | `[ "$check" -eq 1 ]` | `true` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 478 | sh list condition | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 478 | sh output statement | (before `ln -s -- "$want" "$link"`) | `: ` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 497 | sh if && operand | `[ -f "$lock" ]` | `true` | Equivalent: without a lock, the next operand, `grep` of the lock, fails |
+| 497 | sh if whole | `[ -f "$lock" ] && [ "$dirty" = false ] && [ "$lock_forms" = "$forms" ] \ && grep…` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 497 | sh if whole | `[ -f "$lock" ] && [ "$dirty" = false ] && [ "$lock_forms" = "$forms" ] \ && grep…` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 497 | sh if && operand | `[ "$dirty" = false ]` | `true` | `install.test.sh`: "the lock is written again when its ref, dirty state, issue forms or paths change" |
+| 497 | sh if && operand | `[ "$lock_forms" = "$forms" ]` | `true` | `install.test.sh`: "a lock from before the issue forms choice installs the kit's forms" |
+| 498 | sh if && operand | `grep -q "\"ref\": \"$ref\"" "$lock"` | `true` | `install.test.sh`: "a lock whose ref has no manifest removes nothing, and the install goes on" |
+| 498 | sh if && operand | `grep -q '"dirty": false' "$lock"` | `true` | `install.test.sh`: "the lock is written again when its ref, dirty state, issue forms or paths change" |
+| 499 | sh if && operand | `[ "$(sed -n 's/^ "\([^"]*\)",\{0,1\}$/\1/p' "$lock")" = "$(printf '%s\n' "${path…` | `true` | `install.test.sh`: "the lock is written again when its ref, dirty state, issue forms or paths change" |
+| 502 | sh if whole | `[ "$same_lock" -eq 1 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 502 | sh if whole | `[ "$same_lock" -eq 1 ]` | `false` | `install.test.sh`: "a second install changes nothing, the lock included" |
+| 505 | sh if whole | `[ "$check" -eq 0 ]` | `true` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 505 | sh if whole | `[ "$check" -eq 0 ]` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 509 | sh if \|\| operand | `! printf '%s' "$lock_body" > "$tmp"` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 509 | sh if whole | `! printf '%s' "$lock_body" > "$tmp" \|\| ! chmod 0644 "$tmp"` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 509 | sh if whole | `! printf '%s' "$lock_body" > "$tmp" \|\| ! chmod 0644 "$tmp"` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 509 | sh file write | `"$tmp"` | `/dev/null` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 509 | sh if \|\| operand | `! chmod 0644 "$tmp"` | `false` | `install.test.sh`: "a fresh install gives scripts 0755 and every other kit file and the lock 0644" |
+| 510 | sh output statement | (before `rm -f -- "$tmp"`) | `: ` | `install.test.sh`: "a chmod failure stops the install and leaves no temporary file" |
+| 511 | sh failure statement | `exit 1` | `:` | Not a rule: only the error output changes. The temporary file was just removed, so the `mv` of it that follows fails with an error of its own and stops the install under `set -e` with the same status 1, and the same files left |
+| 513 | sh output statement | (before `mv -f -- "$tmp" "$lock"`) | `: ` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 518 | sh if whole | `[ "$check" -eq 1 ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 518 | sh if whole | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 520 | sh if whole | `[ "$changes" -eq 0 ]` | `true` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 520 | sh if whole | `[ "$changes" -eq 0 ]` | `false` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 522 | sh skip statement | `exit 0` | `:` | `install.test.sh`: "--check on a current target exits 0 and writes nothing" |
+| 525 | sh failure statement | `exit 1` | `:` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
+| 540 | sh list condition | `[ -z "$untracked" ]` | `true` | `install.test.sh`: "a target without .claude/skills gets the directory and the links" |
+| 540 | sh list condition | `[ -z "$untracked" ]` | `false` | `install.test.sh`: "a second install keeps the kit's links as unchanged and lists no new file" |
+
+</details>
+
+### `.github/scripts/sync-labels.sh`
+
+38 rules: 38 caught (1 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/scripts/sync-labels.sh</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 18 | sh if whole | `[ "${1:-}" = "--migrate" ]` | `true` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 18 | sh if whole | `[ "${1:-}" = "--migrate" ]` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 50 | sh while whole | `IFS='\|' read -r -u 3 name colour description` | `true` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 50 | sh while whole | `IFS='\|' read -r -u 3 name colour description` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 51 | sh list condition | `[ -z "$name" ]` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 51 | sh list condition | `[ -z "$name" ]` | `true` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 51 | sh skip statement | `continue` | `:` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 54 | sh output statement | (before `gh label create "$name" --repo "$repo" --color "$colour" --d`) | `: ` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 58 | sh while whole | `IFS='\|' read -r -u 3 name replacement` | `true` | `sync-labels.test.mjs`: the test never ends, caught by the time limit |
+| 58 | sh while whole | `IFS='\|' read -r -u 3 name replacement` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 59 | sh list condition | `[ -z "$name" ]` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 59 | sh list condition | `[ -z "$name" ]` | `true` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 59 | sh skip statement | `continue` | `:` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 62 | sh if whole | `! err=$(gh api "repos/$repo/labels/$name" --silent 2>&1)` | `true` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 62 | sh if whole | `! err=$(gh api "repos/$repo/labels/$name" --silent 2>&1)` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 64 | sh case arm | `*"HTTP 404"*` | `__mutant_never__` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 64 | sh skip statement | `continue` | `:` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 65 | sh case arm | `*` | `__mutant_never__` | `sync-labels.test.mjs`: "a label it cannot read stops the script instead of passing for absent" |
+| 65 | sh failure statement | `exit 1` | `:` | `sync-labels.test.mjs`: "a label it cannot read stops the script instead of passing for absent" |
+| 68 | sh if whole | `[ "$migrate" -eq 0 ]` | `true` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 68 | sh if whole | `[ "$migrate" -eq 0 ]` | `false` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 70 | sh skip statement | `continue` | `:` | `sync-labels.test.mjs`: "it syncs the thirteen labels and only lists the dropped ones without --migrate" |
+| 78 | sh while whole | `read -r -u 4 n state typed` | `true` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 78 | sh while whole | `read -r -u 4 n state typed` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 79 | sh list condition | `[ -n "$n" ]` | `true` | `sync-labels.test.mjs`: "--migrate deletes a dropped label no issue carries, and writes to no issue" |
+| 79 | sh list condition | `[ -n "$n" ]` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 79 | sh skip statement | `continue` | `:` | `sync-labels.test.mjs`: "--migrate deletes a dropped label no issue carries, and writes to no issue" |
+| 83 | sh case arm | `blocked` | `__mutant_never__` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 83 | sh list condition | `[ "$state" = open ]` | `true` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 83 | sh list condition | `[ "$state" = open ]` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 85 | sh case arm | `docs` | `__mutant_never__` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 85 | sh list condition | `[ "$typed" = false ]` | `true` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 85 | sh list condition | `[ "$typed" = false ]` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 89 | sh if whole | `[ -n "$add" ]` | `true` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 89 | sh if whole | `[ -n "$add" ]` | `false` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 90 | sh output statement | (before `gh api --method POST "repos/$repo/issues/$n/labels" -f "labe`) | `: ` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 92 | sh output statement | (before `gh api --method DELETE "repos/$repo/issues/$n/labels/$name" `) | `: ` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+| 95 | sh output statement | (before `gh api --method DELETE "repos/$repo/labels/$name" --silent`) | `: ` | `sync-labels.test.mjs`: "--migrate moves every issue off a dropped label, then deletes it" |
+
+</details>
+
+### `.github/scripts/public-content.mjs`
+
+171 rules: 164 caught (5 of them by a time limit), 7 left with the reason given.
+
+<details><summary>Every rule of <code>.github/scripts/public-content.mjs</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 103 | js ternary test | `m` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 103 | js ternary test | `m` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 105 | js for test | `j < line.length` | `true` | `public-content.test.mjs`: the test never ends, caught by the time limit |
+| 105 | js for test | `j < line.length` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 107 | js if test | `quote` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 107 | js if test | `quote` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 108 | js if test | `scheme(j) >= 0` | `true` | `public-content.test.mjs`: the test never ends, caught by the time limit |
+| 108 | js if test | `scheme(j) >= 0` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 110 | js && operand (if) | `c === "\\"` | `true` | `public-content.test.mjs`: "an escape's address is found after a raw string, a \x escape and an escaped ?" |
+| 110 | js if test | `c === "\\" && raw` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 110 | js if test | `c === "\\" && raw` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 110 | js && operand (if) | `raw` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 112 | js if test | `c === "\\"` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 112 | js if test | `c === "\\"` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 118 | js if test | `u` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 118 | js if test | `u` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 119 | js if test | `x` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 119 | js if test | `x` | `false` | `public-content.test.mjs`: "an escape's address is found after a raw string, a \x escape and an escaped ?" |
+| 120 | js if test | `o` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 120 | js if test | `o` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 124 | js \|\| operand (if) | `code < 0x21` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 124 | js if test | `code < 0x21 \|\| [35, 47, 63].includes(code)` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 124 | js if test | `code < 0x21 \|\| [35, 47, 63].includes(code)` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 124 | js \|\| operand (if) | `[35, 47, 63].includes(code)` | `false` | `public-content.test.mjs`: "an escape's address is found after a raw string, a \x escape and an escaped ?" |
+| 128 | js && operand (if) | `code !== 92` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 128 | js if test | `code !== 92 && !/[A-Za-z0-9_.%+-]/.test(String.fromCharCode(code))` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 128 | js if test | `code !== 92 && !/[A-Za-z0-9_.%+-]/.test(String.fromCharCode(code))` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 128 | js && operand (if) | `!/[A-Za-z0-9_.%+-]/.test(String.fromCharCode(code))` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 130 | js if test | `line.startsWith(quote, j)` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 130 | js if test | `line.startsWith(quote, j)` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 133 | js if test | `/[ \t\r\n\f\v/?#]/.test(c)` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 133 | js if test | `/[ \t\r\n\f\v/?#]/.test(c)` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 138 | js \|\| operand (if) | `c === '"'` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 138 | js if test | `c === '"' \|\| c === "'" \|\| (c === "'" && prefix)` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 138 | js if test | `c === '"' \|\| c === "'" \|\| (c === "'" && prefix)` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 138 | js \|\| operand (if) | `c === "'"` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 138 | js && operand (if) | `c === "'"` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 138 | js \|\| operand (if) | `c === "'" && prefix` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 138 | js && operand (if) | `prefix` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 140 | js && operand (ternary) | `c !== "'"` | `true` | `public-content.test.mjs`: "an escape outside a string, a subdomain of an example domain and an address a - or _ only follows pass" |
+| 140 | js ternary test | `c !== "'" && line.startsWith(c.repeat(3), j)` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 140 | js ternary test | `c !== "'" && line.startsWith(c.repeat(3), j)` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 140 | js && operand (ternary) | `line.startsWith(c.repeat(3), j)` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 143 | js ternary test | `c === "'"` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 143 | js ternary test | `c === "'"` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 143 | js ternary test | `prefix` | `true` | `public-content.test.mjs`: "every tracked file passes" |
+| 143 | js ternary test | `prefix` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 146 | js skip statement | `continue;` | `;` | `public-content.test.mjs`: "finds each kind" |
+| 148 | js if test | `scheme(j) >= 0` | `true` | `public-content.test.mjs`: the test never ends, caught by the time limit |
+| 148 | js if test | `scheme(j) >= 0` | `false` | Equivalent: outside a string the URL state is never read; opening a string sets it to false, and the characters a scheme skips hold no quote |
+| 149 | js if test | `/[ \t\r\n\f\v'"'/?#]/.test(c)` | `true` | Equivalent: outside a string the URL state is never read; opening a string sets it to false |
+| 149 | js if test | `/[ \t\r\n\f\v'"'/?#]/.test(c)` | `false` | Equivalent: outside a string the URL state is never read; opening a string sets it to false |
+| 171 | js for test | `k !== -1` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 171 | js for test | `k !== -1` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 173 | js && operand (for) | `i >= 0` | `true` | `public-content.test.mjs`: "userinfoEnds finds the positions the user-information pattern matches before" |
+| 173 | js for test | `i >= 0 && SCHEME_CHAR.test(line[i])` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 173 | js for test | `i >= 0 && SCHEME_CHAR.test(line[i])` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 173 | js && operand (for) | `SCHEME_CHAR.test(line[i])` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 174 | js if test | `/[A-Za-z]/.test(line[i])` | `true` | `public-content.test.mjs`: "userinfoEnds finds the positions the user-information pattern matches before" |
+| 174 | js if test | `/[A-Za-z]/.test(line[i])` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 176 | js skip statement | `break;` | `;` | Equivalent: the loop only goes on setting the flag it has already set; only the time spent changes, and the runs it reads back over are bounded by the `:` before them |
+| 178 | js if test | `!letter` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 178 | js if test | `!letter` | `false` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 181 | js && operand (while) | `j < line.length` | `true` | `public-content.test.mjs`: the test never ends, caught by the time limit |
+| 181 | js while test | `j < line.length && USER_CHAR.test(line[j])` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 181 | js while test | `j < line.length && USER_CHAR.test(line[j])` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 181 | js && operand (while) | `USER_CHAR.test(line[j])` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 182 | js if test | `line[j] === ":"` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 182 | js if test | `line[j] === ":"` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 221 | js \|\| operand (expression) | `NOREPLY_LOCAL_PARTS.has(local)` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 222 | js \|\| operand (expression) | `NOREPLY_DOMAINS.some((allowed) => domain === allowed \|\| domain.endsWith('.${allo…` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 222 | js \|\| operand (callback) | `domain === allowed` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 222 | js callback test | `domain === allowed \|\| domain.endsWith('.${allowed}')` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 222 | js callback test | `domain === allowed \|\| domain.endsWith('.${allowed}')` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 222 | js \|\| operand (callback) | `domain.endsWith('.${allowed}')` | `false` | `public-content.test.mjs`: "an escape outside a string, a subdomain of an example domain and an address a - or _ only follows pass" |
+| 223 | js \|\| operand (expression) | `PUBLISHED_ADDRESSES.has('${local}@${domain}')` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 231 | js && operand (ternary) | `allowAttribution` | `true` | `public-content.test.mjs`: "allows the attribution block only at the top of a body" |
+| 231 | js ternary test | `allowAttribution && lines.length >= 2 && ATTRIBUTION.every((pattern, i) => patte…` | `true` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 231 | js ternary test | `allowAttribution && lines.length >= 2 && ATTRIBUTION.every((pattern, i) => patte…` | `false` | `public-content.test.mjs`: "allows the attribution block only at the top of a body" |
+| 232 | js && operand (ternary) | `lines.length >= 2` | `true` | `public-content.test.mjs`: "a one-line body that is the attribution marker alone is found, not passed over" |
+| 233 | js && operand (ternary) | `ATTRIBUTION.every((pattern, i) => pattern.test(lines[i].trim()))` | `true` | `public-content.test.mjs`: "never prints the matched text" |
+| 233 | js callback test | `pattern.test(lines[i].trim())` | `true` | `public-content.test.mjs`: "never prints the matched text" |
+| 233 | js callback test | `pattern.test(lines[i].trim())` | `false` | `public-content.test.mjs`: "allows the attribution block only at the top of a body" |
+| 238 | js if test | `index < skip` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 238 | js if test | `index < skip` | `false` | `public-content.test.mjs`: "allows the attribution block only at the top of a body" |
+| 241 | js callback test | `pattern.test(line)` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 241 | js callback test | `pattern.test(line)` | `false` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 242 | js && operand (if) | `line !== DEPENDABOT_FOOTER` | `true` | `public-content.test.mjs`: "allows only the exact public footer" |
+| 242 | js if test | `line !== DEPENDABOT_FOOTER && SIGNOFF.test(line)` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 242 | js if test | `line !== DEPENDABOT_FOOTER && SIGNOFF.test(line)` | `false` | `public-content-guard.test.mjs`: "a sign-off that is not the public footer is refused, and the refusal names it" |
+| 242 | js && operand (if) | `SIGNOFF.test(line)` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 244 | js && operand (if) | `line !== DEPENDABOT_FOOTER` | `true` | `public-content.test.mjs`: "allows only the exact public footer" |
+| 244 | js if test | `line !== DEPENDABOT_FOOTER && [ ...line.matchAll(EMAIL), ...line.matchAll(EMAIL_…` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 244 | js if test | `line !== DEPENDABOT_FOOTER && [ ...line.matchAll(EMAIL), ...line.matchAll(EMAIL_…` | `false` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 245 | js && operand (if) | `[ ...line.matchAll(EMAIL), ...line.matchAll(EMAIL_WHOLE), ...(() => { const foun…` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 250 | js \|\| operand (if) | `!line.includes("\\")` | `false` | Equivalent: without a backslash no escape starts a candidate, so the loop finds nothing; the early return only saves time |
+| 250 | js if test | `!line.includes("\\") \|\| !line.includes("@")` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 250 | js if test | `!line.includes("\\") \|\| !line.includes("@")` | `false` | Equivalent: without a backslash no escape starts a candidate, and without an `@` the address pattern cannot match; the early return only saves time |
+| 250 | js \|\| operand (if) | `!line.includes("@")` | `false` | Equivalent: without an `@` the address pattern cannot match at any start; the early return only saves time |
+| 252 | js if test | `url` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 252 | js if test | `url` | `false` | `public-content.test.mjs`: "lets public text through" |
+| 255 | js if test | `!m` | `true` | `public-content.test.mjs`: "finds each kind" |
+| 255 | js if test | `!m` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 260 | js && operand (expression) | `line[end] === "-"` | `true` | `public-content.test.mjs`: "an escape outside a string, a subdomain of an example domain and an address a - or _ only follows pass" |
+| 260 | js && operand (expression) | `/[A-Za-z0-9]/.test(line[end + 1] ?? "")` | `true` | `public-content.test.mjs`: "an escape outside a string, a subdomain of an example domain and an address a - or _ only follows pass" |
+| 267 | js callback test | `(match.continued ? !NOREPLY_LOCAL_PARTS.has(match[1].toLowerCase()) : privateAdd…` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 267 | js callback test | `(match.continued ? !NOREPLY_LOCAL_PARTS.has(match[1].toLowerCase()) : privateAdd…` | `false` | `public-content-guard.test.mjs`: "zero-width spaces neither hide a detail from the check nor join one into allowed text" |
+| 267 | js ternary test | `match.continued` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 267 | js ternary test | `match.continued` | `false` | `public-content.test.mjs`: "finds each kind" |
+| 267 | js && operand (callback) | `match.continued ? !NOREPLY_LOCAL_PARTS.has(match[1].toLowerCase()) : privateAddr…` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 269 | js && operand (callback) | `!afterUserinfo(match.index)` | `true` | `public-content.test.mjs`: "lets public text through" |
+| 284 | js for test | `i + 1 < fields.length` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 284 | js for test | `i + 1 < fields.length` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 291 | js ternary test | `at < 0` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 291 | js ternary test | `at < 0` | `false` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 292 | js && operand (return) | `base` | `true` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 292 | js \|\| operand (return) | `base && head && !head.startsWith(".")` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 292 | js && operand (return) | `head` | `true` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 292 | js && operand (return) | `!head.startsWith(".")` | `true` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 292 | js && operand (expression) | `value.endsWith("^!")` | `true` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 292 | js \|\| operand (return) | `value.endsWith("^!") && value.length > 2` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 292 | js && operand (expression) | `value.length > 2` | `true` | `public-content.test.mjs`: "--files refuses a bare ^! with no revision" |
+| 301 | js if test | `!commit` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 301 | js if test | `!commit` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 306 | js for test | `fields[i]` | `true` | `public-content.test.mjs`: the test never ends, caught by the time limit |
+| 306 | js for test | `fields[i]` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 311 | js ternary test | `/^[RC]\d+$/.test(status)` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 311 | js ternary test | `/^[RC]\d+$/.test(status)` | `false` | `public-content.test.mjs`: "reads files commit by commit" |
+| 312 | js if test | `/^D+$/.test(status)` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 312 | js if test | `/^D+$/.test(status)` | `false` | `public-content.test.mjs`: "--files counts no deleted file, numbers lines after a missing final newline, and hides a name it cannot print" |
+| 323 | js if test | `header` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 323 | js if test | `header` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 326 | js && operand (if) | `columns` | `true` | `public-content.test.mjs`: "checks the lines a range adds to files" |
+| 326 | js if test | `columns && !line.startsWith("\\") && !line.slice(0, columns).includes("-")` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 326 | js if test | `columns && !line.startsWith("\\") && !line.slice(0, columns).includes("-")` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 326 | js && operand (if) | `!line.startsWith("\\")` | `true` | `public-content.test.mjs`: "--files counts no deleted file, numbers lines after a missing final newline, and hides a name it cannot print" |
+| 326 | js && operand (if) | `!line.slice(0, columns).includes("-")` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 327 | js if test | `line.slice(0, columns) === "+".repeat(columns)` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 327 | js if test | `line.slice(0, columns) === "+".repeat(columns)` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 328 | js ternary test | `diffLines[index + 1].startsWith("\\ No newline")` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 328 | js ternary test | `diffLines[index + 1].startsWith("\\ No newline")` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 345 | js if test | `!match` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 345 | js if test | `!match` | `false` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 349 | js && operand (if) | `match[1] === "files"` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 349 | js if test | `match[1] === "files" && !fileRange(match[2])` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 349 | js if test | `match[1] === "files" && !fileRange(match[2])` | `false` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 349 | js && operand (if) | `!fileRange(match[2])` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 355 | js if test | `pending.length === 0` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 355 | js if test | `pending.length === 0` | `false` | `public-content.test.mjs`: "refuses no argument, an unknown one or --files without a range" |
+| 360 | js if test | `option === "title"` | `true` | `public-content.test.mjs`: "reads files commit by commit" |
+| 360 | js if test | `option === "title"` | `false` | `public-content.test.mjs`: "never prints the matched text" |
+| 361 | js if test | `option === "pr-body"` | `true` | `public-content.test.mjs`: "accepts repository references with or without the former name list" |
+| 361 | js if test | `option === "pr-body"` | `false` | `public-content.test.mjs`: "never prints the matched text" |
+| 362 | js if test | `option === "text"` | `true` | `public-content.test.mjs`: "accepts repository references with or without the former name list" |
+| 362 | js if test | `option === "text"` | `false` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 363 | js if test | `option === "range"` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 363 | js if test | `option === "range"` | `false` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 374 | js if test | `option !== "files"` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 374 | js if test | `option !== "files"` | `false` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 376 | js if test | `EXEMPT_FILES.has(file)` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 376 | js if test | `EXEMPT_FILES.has(file)` | `false` | `public-content.test.mjs`: "checks the lines a range adds to files" |
+| 380 | js \|\| operand (ternary) | `inName.length` | `false` | `public-content.test.mjs`: "checks the lines a range adds to files" |
+| 380 | js ternary test | `inName.length \|\| !PRINTABLE_PATH.test(file)` | `true` | `public-content.test.mjs`: "checks the public footer through text, body, range and file entrypoints" |
+| 380 | js ternary test | `inName.length \|\| !PRINTABLE_PATH.test(file)` | `false` | `public-content.test.mjs`: "checks the lines a range adds to files" |
+| 380 | js \|\| operand (ternary) | `!PRINTABLE_PATH.test(file)` | `false` | `public-content.test.mjs`: "--files counts no deleted file, numbers lines after a missing final newline, and hides a name it cannot print" |
+| 391 | js if test | `findings.length` | `true` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 391 | js if test | `findings.length` | `false` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 403 | js && operand (if) | `process.argv[1]` | `true` | `public-content.test.mjs`: "importing the script with no script path runs nothing" |
+| 403 | js if test | `process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.met…` | `true` | `public-content.test.mjs`: "importing the script with no script path runs nothing" |
+| 403 | js if test | `process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.met…` | `false` | `public-content-guard.test.mjs`: "post_report is refused, unposted, while the check finds something, and posts once reworded" |
+| 403 | js && operand (if) | `fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)` | `true` | `public-content.test.mjs`: "tests/public-content.test.mjs" |
+
+</details>
+
+### `.github/workflows/public-content.yml`
+
+11 rules: 10 caught (0 of them by a time limit), 1 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/public-content.yml</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 28 | if: \|\| operand | `github.event_name == 'push'` | `false` | Equivalent: on a push the event has no pull request, so `github.event.pull_request.merged` reads null, and GitHub's `==` turns null and false both into 0, so the other operand already runs the job |
+| 28 | if: whole | `github.event_name == 'push' \|\| github.event.pull_request.merged == false` | `true` | `repo-workflow-conditions.test.mjs`: "public-content: the job runs on a push and an open pull request, not a merged one's edit" |
+| 28 | if: whole | `github.event_name == 'push' \|\| github.event.pull_request.merged == false` | `false` | `repo-workflow-conditions.test.mjs`: "public-content: the job runs on a push and an open pull request, not a merged one's edit" |
+| 28 | if: \|\| operand | `github.event.pull_request.merged == false` | `false` | `repo-workflow-conditions.test.mjs`: "public-content: the job runs on a push and an open pull request, not a merged one's edit" |
+| 41 | if: whole | `github.event_name == 'pull_request'` | `true` | `repo-workflow-conditions.test.mjs`: "public-content: a pull request's run checks its text, a push's run its commits" |
+| 41 | if: whole | `github.event_name == 'pull_request'` | `false` | `repo-workflow-conditions.test.mjs`: "public-content: a pull request's run checks its text, a push's run its commits" |
+| 47 | sh file write | `"$RUNNER_TEMP/body.md"` | `/dev/null` | `public-content.test.mjs`: "the pull request step checks the title, the body and each commit" |
+| 54 | if: whole | `github.event_name == 'push'` | `true` | `repo-workflow-conditions.test.mjs`: "public-content: a pull request's run checks its text, a push's run its commits" |
+| 54 | if: whole | `github.event_name == 'push'` | `false` | `repo-workflow-conditions.test.mjs`: "public-content: a pull request's run checks its text, a push's run its commits" |
+| 59 | sh if whole | `git cat-file -e "$BEFORE^{commit}" 2>/dev/null` | `true` | `public-content.test.mjs`: "the push step checks the pushed commits, or the one commit when before is unknown" |
+| 59 | sh if whole | `git cat-file -e "$BEFORE^{commit}" 2>/dev/null` | `false` | `public-content.test.mjs`: "the push step checks the pushed commits, or the one commit when before is unknown" |
+
+</details>
+
+### `.github/workflows/test.yml`
+
+No rules: its steps run the tests and Prettier, with no condition, skip, route or written output of the kinds above.
+
+### `.github/workflows/pr-title-check.yml`
+
+8 rules: 8 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/pr-title-check.yml</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 32 | if: && operand | `github.event.pull_request.merged == false` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 32 | if: whole | `github.event.pull_request.merged == false && github.event.pull_request.user.logi…` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 32 | if: whole | `github.event.pull_request.merged == false && github.event.pull_request.user.logi…` | `false` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 33 | if: && operand | `github.event.pull_request.user.login != 'dependabot[bot]'` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 34 | if: && operand | `!(startsWith(github.head_ref, 'release-please--') && github.event.pull_request.u…` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 34 | if: && operand | `startsWith(github.head_ref, 'release-please--')` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 35 | if: && operand | `github.event.pull_request.user.type == 'Bot'` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+| 36 | if: && operand | `github.event.pull_request.head.repo.full_name == github.repository` | `true` | `repo-workflow-conditions.test.mjs`: "pr-title-check: the job skips merged, Dependabot's and Release Please's own pull requests" |
+
+</details>
+
+### `.github/workflows/release-please.yml`
+
+10 rules: 10 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/release-please.yml</code></summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 48 | sh if && operand | `[ "$HAS_CLIENT_ID" = true ]` | `true` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 48 | sh if whole | `[ "$HAS_CLIENT_ID" = true ] && [ "$HAS_APP_KEY" = true ]` | `true` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 48 | sh if whole | `[ "$HAS_CLIENT_ID" = true ] && [ "$HAS_APP_KEY" = true ]` | `false` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 48 | sh if && operand | `[ "$HAS_APP_KEY" = true ]` | `true` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 49 | sh output statement | (before `echo "configured=true" >> "$GITHUB_OUTPUT"`) | `: ` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 52 | sh output statement | (before `echo "configured=false" >> "$GITHUB_OUTPUT"`) | `: ` | `release-please.test.mjs`: "release-please: the credentials step reports configured only when both are set" |
+| 58 | if: whole | `steps.credentials.outputs.configured == 'true'` | `true` | `release-please.test.mjs`: "release-please: the token and release steps run only when the credentials are configured" |
+| 58 | if: whole | `steps.credentials.outputs.configured == 'true'` | `false` | `release-please.test.mjs`: "release-please: the token and release steps run only when the credentials are configured" |
+| 68 | if: whole | `steps.credentials.outputs.configured == 'true'` | `true` | `release-please.test.mjs`: "release-please: the token and release steps run only when the credentials are configured" |
+| 68 | if: whole | `steps.credentials.outputs.configured == 'true'` | `false` | `release-please.test.mjs`: "release-please: the token and release steps run only when the credentials are configured" |
+
+</details>
+
+### `.github/workflows/pr-review.yml`, rules #108 added
+
+44 rules: 43 caught (0 of them by a time limit), 1 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/pr-review.yml</code> that #108 added</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 110 | job output | `${{ steps.pass.outputs.KIT_REVIEW_SKILLS }}` | `''` | `kit-settings.test.mjs`: "each settings job hands on every value its pass step wrote" |
+| 165 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `true` | `kit-settings.test.mjs`: "a line the kit does not read fails the run, naming the line but never printing it" |
+| 165 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `false` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 205 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | `kit-settings.test.mjs`: "a --- is skipped only before the first setting" |
+| 205 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `true` | `kit-settings.test.mjs`: "a --- is skipped only before the first setting" |
+| 205 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `false` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 205 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 207 | sh failure statement | `exit 1` | `:` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 228 | sh if \|\| operand | `! [[ "$v" =~ ^$item*$ ]]` | `false` | `kit-settings.test.mjs`: "a variable that is not one word fails before it reaches GITHUB_ENV" |
+| 228 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `true` | `kit-settings.test.mjs`: "the file sets what no variable does, and a variable wins" |
+| 228 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `false` | `kit-settings.test.mjs`: "a variable that is not one word fails before it reaches GITHUB_ENV" |
+| 228 | sh if \|\| operand | `{ [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }` | `false` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 228 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | `kit-settings.test.mjs`: "the file sets what no variable does, and a variable wins" |
+| 228 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | `kit-settings.test.mjs`: "only the list setting takes commas, from the file or a variable" |
+| 393 | sh if whole | `[ -n "$SKILLS" ]` | `true` | `model-provider.test.mjs`: "pr-review.yml: the provider sets which model names the settings step takes" |
+| 393 | sh if whole | `[ -n "$SKILLS" ]` | `false` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 394 | sh if whole | `! [[ "$SKILLS" =~ ^$skill(,$skill)*$ ]]` | `true` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 394 | sh if whole | `! [[ "$SKILLS" =~ ^$skill(,$skill)*$ ]]` | `false` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 396 | sh failure statement | `exit 1` | `:` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 400 | sh if whole | `[ "${#s}" -gt 64 ]` | `true` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 400 | sh if whole | `[ "${#s}" -gt 64 ]` | `false` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 402 | sh failure statement | `exit 1` | `:` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 406 | sh output statement | (before `echo "KIT_REVIEW_SKILLS=$SKILLS" >> "$GITHUB_ENV"`) | `: ` | `pr-review-step-rules.test.mjs`: "KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to GITHUB_ENV" |
+| 733 | sh if whole | `[ -n "${KIT_REVIEW_SKILLS:-}" ]` | `true` | `pr-review-rules.test.mjs`: "the reviewer's rules and server come from the base, and no CLAUDE.md is left to load" |
+| 733 | sh if whole | `[ -n "${KIT_REVIEW_SKILLS:-}" ]` | `false` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 735 | sh if whole | `! [[ "$KIT_REVIEW_SKILLS" =~ ^$skill(,$skill)*$ ]]` | `true` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 735 | sh if whole | `! [[ "$KIT_REVIEW_SKILLS" =~ ^$skill(,$skill)*$ ]]` | `false` | `pr-review-rules.test.mjs`: "a name that is not a skill name stops the step before anything is removed" |
+| 737 | sh failure statement | `exit 1` | `:` | `pr-review-rules.test.mjs`: "a name that is not a skill name stops the step before anything is removed" |
+| 748 | sh list condition | `type=$(git cat-file -t "origin/$BASE:$p" 2>/dev/null)` | `{ type=$(git cat-file -t "origin/$BASE:$p" 2>/dev/null); true; }` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
+| 748 | sh list condition | `type=$(git cat-file -t "origin/$BASE:$p" 2>/dev/null)` | `{ type=$(git cat-file -t "origin/$BASE:$p" 2>/dev/null); false; }` | `pr-review-rules.test.mjs`: "a listed skill the base commits as a symlink, or under one, warns instead of logging a first adoption" |
+| 748 | sh skip statement | `break` | `:` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
+| 749 | sh if whole | `[ "$type" != tree ]` | `true` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 749 | sh if whole | `[ "$type" != tree ]` | `false` | `pr-review-rules.test.mjs`: "a listed skill the base commits as a symlink, or under one, warns instead of logging a first adoption" |
+| 749 | sh skip statement | `break` | `:` | Equivalent: git does not resolve a path under a file or symlink, so the next component's lookup fails and the `|| break` on the line before stops the loop with the same `notdir`; after the last component the loop ends anyway |
+| 751 | sh if whole | `[ -n "$notdir" ]` | `true` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 751 | sh if whole | `[ -n "$notdir" ]` | `false` | `pr-review-rules.test.mjs`: "a listed skill the base commits as a symlink, or under one, warns instead of logging a first adoption" |
+| 753 | sh elif whole | `git cat-file -e "origin/$BASE:.agents/skills/$s/SKILL.md" 2>/dev/null` | `true` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
+| 753 | sh elif whole | `git cat-file -e "origin/$BASE:.agents/skills/$s/SKILL.md" 2>/dev/null` | `false` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 754 | sh output statement | `restore+=(".agents/skills/$s")` | `:` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 756 | sh elif whole | `git cat-file -e "HEAD:.agents/skills/$s" 2>/dev/null` | `true` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
+| 756 | sh elif whole | `git cat-file -e "HEAD:.agents/skills/$s" 2>/dev/null` | `false` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
+| 769 | sh group command | (before `printf '%s\0' "$d"`) | `: ` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
+| 785 | sh output statement | (before `git --attr-source="origin/$BASE" checkout "origin/$BASE" -- `) | `: ` | `pr-review-rules.test.mjs`: "the reviewer's rules and server come from the base, and no CLAUDE.md is left to load" |
+| 793 | sh output statement | (before `xargs -0 -r rm -rf --`) | `: ` | `pr-review-rules.test.mjs`: "the reviewer's rules and server come from the base, and no CLAUDE.md is left to load" |
+
+</details>
+
+### `.github/workflows/issue-triage.yml`, rules #108 added
+
+13 rules: 13 caught (0 of them by a time limit, 13 through a copy of their step), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/issue-triage.yml</code> that #108 added</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 157 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 157 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 193 | sh failure statement | `exit 1` | `:` | its copy at `.github/workflows/pr-review.yml` line 201, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 197 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 197 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 197 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 197 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if \|\| operand | `! [[ "$v" =~ ^$item*$ ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if \|\| operand | `{ [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 220 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+
+</details>
+
+### `.github/workflows/pr-issue-link.yml`, rules #108 added
+
+13 rules: 13 caught (0 of them by a time limit, 13 through a copy of their step), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/pr-issue-link.yml</code> that #108 added</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 115 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 115 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 151 | sh failure statement | `exit 1` | `:` | its copy at `.github/workflows/pr-review.yml` line 201, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 155 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 155 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 155 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 155 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if \|\| operand | `! [[ "$v" =~ ^$item*$ ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if \|\| operand | `{ [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 178 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+
+</details>
+
+### `.github/workflows/kit-update-check.yml`, rules #108 added
+
+13 rules: 13 caught (0 of them by a time limit, 13 through a copy of their step), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/kit-update-check.yml</code> that #108 added</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 122 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 122 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 158 | sh failure statement | `exit 1` | `:` | its copy at `.github/workflows/pr-review.yml` line 201, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 162 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 162 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 162 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 162 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if \|\| operand | `! [[ "$v" =~ ^$item*$ ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if \|\| operand | `{ [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 185 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+
+</details>
+
+### `.github/workflows/security-scan.yml`, rules #108 added
+
+13 rules: 13 caught (0 of them by a time limit, 13 through a copy of their step), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/security-scan.yml</code> that #108 added</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 162 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 162 | sh if whole | `[[ "$lists" == *" $1 "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 165, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 198 | sh failure statement | `exit 1` | `:` | its copy at `.github/workflows/pr-review.yml` line 201, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 202 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 202 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 202 | sh if whole | `[[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 202 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 205, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if \|\| operand | `! [[ "$v" =~ ^$item*$ ]]` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if whole | `! [[ "$v" =~ ^$item*$ ]] \|\| { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]…` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if \|\| operand | `{ [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }` | `false` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if && operand | `[[ "$v" == *,* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+| 225 | sh if && operand | `[[ "$lists" != *" $name "* ]]` | `true` | its copy at `.github/workflows/pr-review.yml` line 228, which "the five workflows run the same read step, over names it knows" holds to this step byte for byte |
+
+</details>
+
+### `.github/workflows/pr-review.yml`, rows found in phase 4
+
+4 rules: 4 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/pr-review.yml</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 765 | sh group command | (before `printf '%s\0' .agents/skills/review-guidelines/SKILL.md \`) | `: ` | `pr-review-rules.test.mjs`: "the reviewer's rules and server come from the base, and no CLAUDE.md is left to load" |
+| 771 | sh group command | (before `git ls-tree -r -z --name-only "origin/$BASE" \| grep -zE '(^\|`) | `: ` | `pr-review-rules.test.mjs`: "the reviewer's rules and server come from the base, and no CLAUDE.md is left to load" |
+| 1835 | sh list condition | `permission=$(gh api --method GET "repos/$REPO/collaborators/$login/permission" -…` | `{ permission=$(gh api --method GET "repos/$REPO/collaborators/$login/permission"…` | `pr-review-no-verdict.test.mjs`: "a failed access lookup still records, as the refusal step did not refuse" |
+| 1835 | sh list condition | `permission=$(gh api --method GET "repos/$REPO/collaborators/$login/permission" -…` | `{ permission=$(gh api --method GET "repos/$REPO/collaborators/$login/permission"…` | `pr-review-no-verdict.test.mjs`: "an event by an actor without write access keeps the verdict" |
+
+</details>
+
+### `.github/workflows/security-scan.yml`, rows found in phase 4
+
+4 rules: 4 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/security-scan.yml</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 658 | sh group command | (before `printf '%s\0' .github/security-review-instructions.md \`) | `: ` | `security-scan.test.mjs`: "the scan's rules come from the base, and no CLAUDE.md is left to load" |
+| 661 | sh group command | (before `git ls-tree -r -z --name-only "origin/$BASE" \| grep -zE '(^\|`) | `: ` | `security-scan.test.mjs`: "the scan's rules come from the base, and no CLAUDE.md is left to load" |
+| 703 | sh list condition | `entry=$(git ls-tree "origin/$BASE" -- "$f")` | `{ entry=$(git ls-tree "origin/$BASE" -- "$f"); true; }` | `security-scan-log-content.test.mjs`: "a base that cannot be read leaves the check unusable, naming the first path" |
+| 703 | sh list condition | `entry=$(git ls-tree "origin/$BASE" -- "$f")` | `{ entry=$(git ls-tree "origin/$BASE" -- "$f"); false; }` | `security-scan-log-content.test.mjs`: "an executable check is a regular file too, and the .mjs check wins over the .py one" |
+
+</details>
+
+### `.github/workflows/issue-triage.yml`, rows found in phase 4
+
+1 rules: 1 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/issue-triage.yml</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 600 | sh skip statement | `continue` | `:` | `public-content-install.test.mjs`: "triage takes the Python check when there is no Node one, and none when neither exists" |
+
+</details>
+
+### `.github/workflows/kit-update-check.yml`, rows found in phase 4
+
+2 rules: 2 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/kit-update-check.yml</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 289 | sh list condition | `[ "$x" = "$1" ]` | `true` | `kit-update-check.test.mjs`: "the compare step reports each changed, added and removed file" |
+| 289 | sh list condition | `[ "$x" = "$1" ]` | `false` | `kit-update-check.test.mjs`: "the compare step reports each changed, added and removed file" |
+
+</details>
+
+### `.github/scripts/mcp-server.mjs`, rows found in phase 4
+
+2 rules: 2 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/scripts/mcp-server.mjs</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 579 | js && operand (return) | `Boolean(m)` | `true` | `review-screen.test.mjs`: "the review's issue tool refuses an issue whose API URL names no repository" |
+| 579 | js && operand (return) | `m[1].toLowerCase() === repo.toLowerCase()` | `true` | `review-screen.test.mjs`: "the review's issue tools refuse an issue transferred to another repository" |
 
 </details>

@@ -303,6 +303,7 @@ test("only the list setting takes commas, from the file or a variable", { skip: 
     const r = read(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts));
     assert.match(r.stdout, message, JSON.stringify(opts));
+    oneError(r.stdout, JSON.stringify(opts));
   }
 });
 
