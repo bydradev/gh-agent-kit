@@ -405,4 +405,5 @@ test("a listed skill the base commits as a symlink, or under one, warns instead 
   const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review" });
   assert.equal(step.status, 0, step.stdout + step.stderr);
   assert.match(step.stdout, /::warning::KIT_REVIEW_SKILLS names acme-review, but \.agents\/skills\/acme-review on main is not a directory/);
+  assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
 });
