@@ -752,8 +752,16 @@ jobs:
               echo "::warning::KIT_REVIEW_SKILLS names $s, but $notdir on $BASE is not a directory (a symlink or a file), so the skill is not read from $BASE; commit it there as a real directory"
             elif git cat-file -e "origin/$BASE:.agents/skills/$s/SKILL.md" 2>/dev/null; then
               restore+=(".agents/skills/$s")
-              base_skills+=("$s")
-              echo "review skill $s: the copy on $BASE"
+              entry=$(git ls-tree "origin/$BASE" -- ".agents/skills/$s/SKILL.md")
+              case "${entry%% *}" in
+                100644|100755)
+                  base_skills+=("$s")
+                  echo "review skill $s: the copy on $BASE"
+                  ;;
+                *)
+                  echo "::warning::KIT_REVIEW_SKILLS names $s, but its SKILL.md on $BASE is not a regular file, so the restored skill cannot be read"
+                  ;;
+              esac
             elif git cat-file -e "HEAD:.agents/skills/$s" 2>/dev/null; then
               echo "review skill $s: not on $BASE, so the pull request's copy (a first adoption)"
             else

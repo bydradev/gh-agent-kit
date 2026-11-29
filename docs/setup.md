@@ -313,7 +313,9 @@ KIT_REVIEW_SKILLS: acme-code-review
   the base branch, not a symlink to one: git does not follow a link the
   base commits, so a skill whose directory, `.agents/skills` or `.agents`
   is a link or a file there is not read from the base, and the run's log
-  warns.
+  warns. If the directory exists but its `SKILL.md` is a symlink or a
+  directory, the workflow still restores it and warns. The prompt lists
+  only restored skills with a regular `SKILL.md`.
 - **Symlinks.** A skill directory, or a parent of one, that the pull
   request made a symlink is unlinked before the restore, leaving its
   target untouched, and every symlink left in the checkout is removed

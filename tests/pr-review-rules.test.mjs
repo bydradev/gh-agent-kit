@@ -407,3 +407,30 @@ test("a listed skill the base commits as a symlink, or under one, warns instead 
   assert.match(step.stdout, /::warning::KIT_REVIEW_SKILLS names acme-review, but \.agents\/skills\/acme-review on main is not a directory/);
   assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m);
 });
+
+test("a restored skill with a non-regular SKILL.md is omitted from the base list", (t) => {
+  for (const kind of ["symlink", "directory"]) {
+    const repo = gitRepo(t);
+    const skillFile = ".agents/skills/acme-review/SKILL.md";
+    if (kind === "symlink") {
+      repo.commit(".agents/skills/acme-review/rules.md", "base rules\n", "linked rules");
+      fs.symlinkSync("rules.md", path.join(repo.dir, skillFile));
+      repo.git("add", skillFile);
+      repo.git("commit", "-q", "-m", "link SKILL.md");
+    } else {
+      repo.commit(`${skillFile}/rules.md`, "base rules\n", "directory at SKILL.md");
+    }
+    repo.git("remote", "add", "origin", repo.dir);
+    repo.git("checkout", "-q", "-b", "feature");
+    repo.git("rm", "-q", "-r", skillFile);
+    repo.commit(skillFile, "head rules\n", "replace base SKILL.md");
+
+    const step = runRules(t, repo.dir, { KIT_REVIEW_SKILLS: "acme-review" });
+    assert.equal(step.status, 0, step.stdout + step.stderr);
+    assert.match(step.stdout, /but its SKILL.md on main is not a regular file/, kind);
+    assert.match(step.githubEnv, /^KIT_BASE_REVIEW_SKILLS=$/m, kind);
+    const restored = fs.lstatSync(path.join(repo.dir, skillFile));
+    assert.equal(restored.isSymbolicLink(), kind === "symlink", kind);
+    assert.equal(restored.isDirectory(), kind === "directory", kind);
+  }
+});
