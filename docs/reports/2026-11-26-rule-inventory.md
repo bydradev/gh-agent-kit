@@ -39,9 +39,9 @@ Phase 4 counts a rule #108 added as one on a line #108 added or changed
 (`git diff 7bb6abf 7645813`), with its line at `7645813`; the earlier
 sections stand as they merged. The files of phases 1 to 3 are otherwise
 the same at phase 4's commit. Phase 4's review found kinds of line the
-script had skipped, which add four rows to `pr-review.yml` and
-`security-scan.yml`; they are listed in sections of their own after
-phase 4's.
+script had skipped, which add five rows to `pr-review.yml`,
+`security-scan.yml` and `issue-triage.yml`; they are listed in sections
+of their own after phase 4's.
 
 **In short (phase 1):** of 1,209 rules, 1,149 are caught by a test, 11
 of them by a time limit (the test never ends: an endless loop, or a
@@ -124,18 +124,19 @@ guard stops its step, printing its own error alone; and that the review's
 skip steps fail when a lookup fails. The
 pass-on step's test now runs it in every workflow that has it.
 
-**In short (phase 4):** of 680 rules, 657 are caught by a test, 15 of
-them by a time limit and 52 through a copy of their step. The 23 left are
+**In short (phase 4):** of 685 rules, 661 are caught by a test, 15 of
+them by a time limit and 52 through a copy of their step. The 24 left are
 listed with the reason:
 
-| Reason | `install.sh` | `public-content.mjs` | `public-content.yml` |
-| --- | --- | --- | --- |
-| Equivalent: switching it off changes nothing the code can do | 12 | 7 | 1 |
-| Not a rule: only the error output changes | 3 | 0 | 0 |
+| Reason | `install.sh` | `public-content.mjs` | `public-content.yml` | `pr-review.yml` (#108) |
+| --- | --- | --- | --- | --- |
+| Equivalent: switching it off changes nothing the code can do | 12 | 7 | 1 | 1 |
+| Not a rule: only the error output changes | 3 | 0 | 0 | 0 |
 
-All 93 rules #108 added are caught, 52 of them in the four copies of the
-settings read step through their twin in `pr-review.yml`, and so are the
-four rows phase 4 added to `pr-review.yml` and `security-scan.yml`.
+Of the 94 rules #108 added, 93 are caught, 52 of them in the four copies
+of the settings read step through their twin in `pr-review.yml`; the other
+is equivalent. The five rows phase 4 added to `pr-review.yml`,
+`security-scan.yml` and `issue-triage.yml` are caught.
 `sync-labels.sh`, `pr-title-check.yml` and `release-please.yml` have
 every rule caught; `test.yml` has none of the kinds this page counts.
 
@@ -203,7 +204,8 @@ also each arm of a `case` statement written on one line, given a pattern
 nothing matches; the condition of a command list in a `case` arm's body;
 an assignment whose command substitution decides a list
 (`x=$(cmd) || continue`), forced to true and to false; and a restore by
-`git` with options before `checkout`. A shell script (`install.sh`,
+`git` with options before `checkout`; and each skip statement in an arm
+of a one-line `case` and in the body of an `if` written on one line. A shell script (`install.sh`,
 `sync-labels.sh`) is read as one `run:` block, its `exit 2` refusals
 counted with its other failures; an `awk` program's `#` comments and a
 function's head are not read as patterns.
@@ -308,20 +310,21 @@ own, as the rule list above says.
 | `.github/workflows/kit-update-check.yml` | 196 | 191 | 5 |
 | `.github/workflows/pr-review.yml`, rows found in phase 3 | 72 | 72 | 0 |
 | `.github/workflows/security-scan.yml`, rows found in phase 3 | 98 | 95 | 3 |
-| `install.sh` | 354 | 339 | 15 |
+| `install.sh` | 358 | 343 | 15 |
 | `.github/scripts/sync-labels.sh` | 38 | 38 | 0 |
 | `.github/scripts/public-content.mjs` | 166 | 159 | 7 |
 | `.github/workflows/public-content.yml` | 11 | 10 | 1 |
 | `.github/workflows/test.yml` | 0 | 0 | 0 |
 | `.github/workflows/pr-title-check.yml` | 8 | 8 | 0 |
 | `.github/workflows/release-please.yml` | 10 | 10 | 0 |
-| `.github/workflows/pr-review.yml`, rules #108 added | 41 | 41 | 0 |
+| `.github/workflows/pr-review.yml`, rules #108 added | 42 | 41 | 1 |
 | `.github/workflows/issue-triage.yml`, rules #108 added | 13 | 13 | 0 |
 | `.github/workflows/pr-issue-link.yml`, rules #108 added | 13 | 13 | 0 |
 | `.github/workflows/kit-update-check.yml`, rules #108 added | 13 | 13 | 0 |
 | `.github/workflows/security-scan.yml`, rules #108 added | 13 | 13 | 0 |
 | `.github/workflows/pr-review.yml`, rows found in phase 4 | 2 | 2 | 0 |
 | `.github/workflows/security-scan.yml`, rows found in phase 4 | 2 | 2 | 0 |
+| `.github/workflows/issue-triage.yml`, rows found in phase 4 | 1 | 1 | 0 |
 
 ### `.github/workflows/pr-review.yml`
 
@@ -3696,7 +3699,7 @@ own, as the rule list above says.
 
 ### `install.sh`
 
-354 rules: 339 caught (9 of them by a time limit), 15 left with the reason given.
+358 rules: 343 caught (9 of them by a time limit), 15 left with the reason given.
 
 <details><summary>Every rule of <code>install.sh</code></summary>
 
@@ -3726,6 +3729,7 @@ own, as the rule list above says.
 | 81 | sh while whole | `IFS= read -r line` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
 | 81 | sh while whole | `IFS= read -r line` | `false` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
 | 82 | sh case arm | `''\|'#'*` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
+| 82 | sh skip statement | `continue` | `:` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
 | 84 | sh case arm | `"seed "*` | `__mutant_never__` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
 | 85 | sh case arm | `/*\|*..*\|*' '*` | `__mutant_never__` | `install.test.sh`: "a manifest path outside the target, absolute or with a space is refused before anything is written" |
 | 85 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a manifest path outside the target, absolute or with a space is refused before anything is written" |
@@ -3785,6 +3789,7 @@ own, as the rule list above says.
 | 181 | sh while whole | `IFS= read -r line` | `true` | `install.test.sh`: the test never ends, caught by the time limit |
 | 181 | sh while whole | `IFS= read -r line` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
 | 182 | sh case arm | `/*\|*..*\|''` | `__mutant_never__` | `install.test.sh`: "a lock path outside the target is never removed, even when its ref's manifest listed it" |
+| 182 | sh skip statement | `continue` | `:` | `install.test.sh`: "a lock path outside the target is never removed, even when its ref's manifest listed it" |
 | 183 | sh list condition | `printf '%s\n' "$old_manifest" \| grep -qxF -- "$line"` | `true` | `install.test.sh`: "a lock whose ref is not in the clone's history removes nothing" |
 | 183 | sh list condition | `printf '%s\n' "$old_manifest" \| grep -qxF -- "$line"` | `false` | `install.test.sh`: "an update removes a file the kit dropped and keeps a dropped seed" |
 | 183 | sh skip statement | `continue` | `:` | `install.test.sh`: "a lock whose ref is not in the clone's history removes nothing" |
@@ -3798,6 +3803,7 @@ own, as the rule list above says.
 | 197 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "a lock whose issue_forms the installer cannot read is refused unless the flag decides" |
 | 199 | sh failure statement | `exit 2` | `:` | `install.test.sh`: "a lock whose issue_forms the installer cannot read is refused unless the flag decides" |
 | 204 | sh case arm | `.github/ISSUE_TEMPLATE/*` | `__mutant_never__` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
+| 204 | sh skip statement | `return 0` | `:` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
 | 204 | sh failure statement | `return 1` | `:` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
 | 206 | sh if whole | `[ "$forms" = own ]` | `true` | `install.test.sh`: "a fresh install copies every manifest file and writes the lock" |
 | 206 | sh if whole | `[ "$forms" = own ]` | `false` | `install.test.sh`: "--issue-forms=own leaves the target's forms alone, and the lock keeps the choice" |
@@ -4017,6 +4023,7 @@ own, as the rule list above says.
 | 464 | sh list condition | `[ "$check" -eq 1 ]` | `false` | `install.test.sh`: "--check on an empty target exits 1, lists the install and writes nothing" |
 | 468 | sh case arm | `.agents/skills/*/SKILL.md` | `__mutant_never__` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
 | 468 | sh case arm | `*` | `__mutant_never__` | `install.test.sh`: "only the kit's skills are linked into .claude/skills" |
+| 468 | sh skip statement | `continue` | `:` | `install.test.sh`: "only the kit's skills are linked into .claude/skills" |
 | 475 | sh if && operand | `[ -L "$link" ]` | `true` | Equivalent: `readlink` of a name that is not a symlink prints nothing, so the comparison with the link target fails as the `-L` test does |
 | 475 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "$want" ]` | `true` | `install.test.sh`: "skills are linked into a real .claude/skills, and a link of the target's own stays" |
 | 475 | sh if whole | `[ -L "$link" ] && [ "$(readlink -- "$link")" = "$want" ]` | `false` | `install.test.sh`: "a second install keeps the kit's links as unchanged and lists no new file" |
@@ -4353,7 +4360,7 @@ No rules: its steps run the tests and Prettier, with no condition, skip, route o
 
 ### `.github/workflows/pr-review.yml`, rules #108 added
 
-41 rules: 41 caught (0 of them by a time limit), 0 left with the reason given.
+42 rules: 41 caught (0 of them by a time limit), 1 left with the reason given.
 
 <details><summary>Every rule of <code>.github/workflows/pr-review.yml</code> that #108 added</summary>
 
@@ -4392,6 +4399,7 @@ No rules: its steps run the tests and Prettier, with no condition, skip, route o
 | 748 | sh skip statement | `break` | `:` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
 | 749 | sh if whole | `[ "$type" != tree ]` | `true` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
 | 749 | sh if whole | `[ "$type" != tree ]` | `false` | `pr-review-rules.test.mjs`: "a listed skill the base commits as a symlink, or under one, warns instead of logging a first adoption" |
+| 749 | sh skip statement | `break` | `:` | Equivalent: git does not resolve a path under a file or symlink, so the next component's lookup fails and the `|| break` on the line before stops the loop with the same `notdir`; after the last component the loop ends anyway |
 | 751 | sh if whole | `[ -n "$notdir" ]` | `true` | `pr-review-rules.test.mjs`: "a listed repository review skill is read from the base, as a whole directory" |
 | 751 | sh if whole | `[ -n "$notdir" ]` | `false` | `pr-review-rules.test.mjs`: "a listed skill the base commits as a symlink, or under one, warns instead of logging a first adoption" |
 | 753 | sh elif whole | `git cat-file -e "origin/$BASE:.agents/skills/$s/SKILL.md" 2>/dev/null` | `true` | `pr-review-rules.test.mjs`: "a first adoption keeps the head's copy of a listed skill the base lacks" |
@@ -4522,5 +4530,17 @@ No rules: its steps run the tests and Prettier, with no condition, skip, route o
 | --- | --- | --- | --- | --- |
 | 703 | sh list condition | `entry=$(git ls-tree "origin/$BASE" -- "$f")` | `{ entry=$(git ls-tree "origin/$BASE" -- "$f"); true; }` | `security-scan-log-content.test.mjs`: "a base that cannot be read leaves the check unusable, naming the first path" |
 | 703 | sh list condition | `entry=$(git ls-tree "origin/$BASE" -- "$f")` | `{ entry=$(git ls-tree "origin/$BASE" -- "$f"); false; }` | `security-scan-log-content.test.mjs`: "an executable check is a regular file too, and the .mjs check wins over the .py one" |
+
+</details>
+
+### `.github/workflows/issue-triage.yml`, rows found in phase 4
+
+1 rules: 1 caught (0 of them by a time limit), 0 left with the reason given.
+
+<details><summary>Every rule of <code>.github/workflows/issue-triage.yml</code> found in phase 4</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 600 | sh skip statement | `continue` | `:` | `public-content-install.test.mjs`: "triage takes the Python check when there is no Node one, and none when neither exists" |
 
 </details>
