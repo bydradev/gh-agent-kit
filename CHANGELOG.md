@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1](https://github.com/bydradev/gh-agent-kit/compare/v0.9.0...v0.9.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* explain bot-issue text withholding after triage questions ([#120](https://github.com/bydradev/gh-agent-kit/issues/120)) ([bb08547](https://github.com/bydradev/gh-agent-kit/commit/bb08547a4c8b3efed3c43fd05e70d0e4dd56cf8e))
+* **triage:** recognize stop-and-ask rules under any heading ([#118](https://github.com/bydradev/gh-agent-kit/issues/118)) ([4305097](https://github.com/bydradev/gh-agent-kit/commit/430509761e4d31e4d9e261cbed5f26851be32bca))
+
 ## [0.9.0](https://github.com/bydradev/gh-agent-kit/compare/v0.8.0...v0.9.0) (2026-11-29)
 
 
