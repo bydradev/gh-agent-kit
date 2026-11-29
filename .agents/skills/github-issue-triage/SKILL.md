@@ -128,8 +128,11 @@ nothing in the issue can.
    that proves them.
 
    ### Risks and stop-and-ask items
-   - Anything that touches an AGENTS.md *Stop and ask* item, production,
-     data, or a product invariant, with the rule quoted.
+   - Flag anything that touches production, data, a product invariant, or
+     any rule `AGENTS.md` identifies as stop-and-ask, regardless of the
+     section heading. This includes a generated section such as
+     `## Cloudflare deployment` whose introduction identifies its rules as
+     stop-and-ask items. Quote the applicable rule.
 
    ### Related
    - #<n> (duplicate? depends on? superseded by?)
