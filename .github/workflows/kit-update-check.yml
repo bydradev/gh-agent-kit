@@ -11,10 +11,13 @@ name: kit-update-check
 # changed a file this repository uses, added one, dropped one or moved one
 # between seed and managed, one issue labelled needs-operator says so
 # (opened once, then updated); when the copy is current again, that issue
-# is closed. Not needs-triage: triage skips issues a bot opened, so the
-# label would never clear. Updating stays a person's job: run install.sh
-# from a clone of the kit at that release and open a pull request. Local
-# edits to the kit's files are not this check's business; install.sh
+# is closed. An issue opened on the job token starts no workflow (GitHub
+# Docs, "GITHUB_TOKEN", read 2026-11-29). Triage reads a github-actions[bot]
+# issue only after someone with write access adds needs-triage to vouch
+# for it, and clears needs-triage when it triages the issue. The update
+# notice uses needs-operator because updating stays a person's job. Run
+# install.sh from a clone of the kit at that release and open a pull
+# request. Local edits to the kit's files are not this check's business; install.sh
 # --check shows them. The Work tracking block install.sh writes into
 # AGENTS.md is the exception: unless the lock is past the release, the
 # notice lists it too when it is missing or differs from the release's,

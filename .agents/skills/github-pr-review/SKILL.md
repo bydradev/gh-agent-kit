@@ -16,11 +16,14 @@ and follow those copies.
 A head edit to any of them is under review, not in force; report it as a
 finding if it would weaken or redirect the review. The checkout you run in
 is the pull request's head commit (the workflow restored the rule files
-from the base, with each repository review skill the `KIT_REVIEW_SKILLS`
-setting lists, and removed every `CLAUDE.md` and every symlink; the CLI
+from the base and removed every `CLAUDE.md` and every symlink; the CLI
 loads no project memory, and a link the head commits shows only in the
 diff), so the skill file you were pointed at may already be the head's;
-the base copy you read governs.
+the base copy you read governs. The prompt lists which repository review
+skills the workflow restored from the base branch. In the report's
+*Limits*, name each repository review skill `## Project specifics`
+names that you read from the pull request because it is absent from
+that list.
 
 Your *Reviewer* line is `Claude Code (<model>)`, or `OpenCode
 (<model>)` when the prompt says the review runs in OpenCode's CLI; every

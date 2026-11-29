@@ -729,7 +729,7 @@ jobs:
           # settings job checked the names; they are checked again here, as
           # this step removes what they name, so none can leave
           # .agents/skills.
-          skills=() restore=()
+          skills=() restore=() base_skills=()
           if [ -n "${KIT_REVIEW_SKILLS:-}" ]; then
             skill='[a-z0-9]+(-[a-z0-9]+)*'
             if ! [[ "$KIT_REVIEW_SKILLS" =~ ^$skill(,$skill)*$ ]]; then
@@ -752,6 +752,7 @@ jobs:
               echo "::warning::KIT_REVIEW_SKILLS names $s, but $notdir on $BASE is not a directory (a symlink or a file), so the skill is not read from $BASE; commit it there as a real directory"
             elif git cat-file -e "origin/$BASE:.agents/skills/$s/SKILL.md" 2>/dev/null; then
               restore+=(".agents/skills/$s")
+              base_skills+=("$s")
               echo "review skill $s: the copy on $BASE"
             elif git cat-file -e "HEAD:.agents/skills/$s" 2>/dev/null; then
               echo "review skill $s: not on $BASE, so the pull request's copy (a first adoption)"
@@ -833,6 +834,8 @@ jobs:
             echo "PUBLIC_CONTENT_CHECK=$dest" >> "$GITHUB_ENV"
             break
           done
+          base_skill_names=$(IFS=,; printf '%s' "${base_skills[*]}")
+          printf 'KIT_BASE_REVIEW_SKILLS=%s\n' "$base_skill_names" >> "$GITHUB_ENV"
       # The reviewer's Read follows a symlink the head commits, to a runner
       # file outside the checkout (the runner's credentials), whose text a
       # finding would then carry into a comment. A link that resolves inside
@@ -1296,7 +1299,7 @@ jobs:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
           DISABLE_AUTOUPDATER: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-          PROMPT: "Read .agents/skills/github-pr-review/SKILL.md and follow it to review ${{ github.repository }} pull request ${{ github.event.pull_request.number || github.event.inputs.pr }}; this run was started by the ${{ (github.event.action == 'edited' && github.event.changes.base != null && 'edited-base') || (github.event.action == 'edited' && github.event.changes.title != null && github.event.changes.body == null && 'edited-title') || github.event.action || 'dispatch' }} event."
+          PROMPT: "Read .agents/skills/github-pr-review/SKILL.md and follow it to review ${{ github.repository }} pull request ${{ github.event.pull_request.number || github.event.inputs.pr }}; this run was started by the ${{ (github.event.action == 'edited' && github.event.changes.base != null && 'edited-base') || (github.event.action == 'edited' && github.event.changes.title != null && github.event.changes.body == null && 'edited-title') || github.event.action || 'dispatch' }} event. Repository review skills restored from the base branch: ${{ env.KIT_BASE_REVIEW_SKILLS || '(none)' }}."
           RESULT: ${{ runner.temp }}/claude-result.json
         run: |
           if [ "$KIT_REVIEW_PROVIDER" = opencode-go ]; then
@@ -1420,7 +1423,7 @@ jobs:
         if: env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'opencode'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          PROMPT: "Read .agents/skills/github-pr-review/SKILL.md and follow it to review ${{ github.repository }} pull request ${{ github.event.pull_request.number || github.event.inputs.pr }}; this run was started by the ${{ (github.event.action == 'edited' && github.event.changes.base != null && 'edited-base') || (github.event.action == 'edited' && github.event.changes.title != null && github.event.changes.body == null && 'edited-title') || github.event.action || 'dispatch' }} event. The review runs in OpenCode's CLI."
+          PROMPT: "Read .agents/skills/github-pr-review/SKILL.md and follow it to review ${{ github.repository }} pull request ${{ github.event.pull_request.number || github.event.inputs.pr }}; this run was started by the ${{ (github.event.action == 'edited' && github.event.changes.base != null && 'edited-base') || (github.event.action == 'edited' && github.event.changes.title != null && github.event.changes.body == null && 'edited-title') || github.event.action || 'dispatch' }} event. Repository review skills restored from the base branch: ${{ env.KIT_BASE_REVIEW_SKILLS || '(none)' }}. The review runs in OpenCode's CLI."
           RESULT: ${{ runner.temp }}/opencode-events.jsonl
         run: |
           if [ -z "$OPENCODE_API_KEY" ]; then

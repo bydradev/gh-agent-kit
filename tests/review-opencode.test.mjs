@@ -179,12 +179,14 @@ test("pr-review.yml: the OpenCode install checks the binary before installing it
   assert.deepEqual(pin(FILE), pin("issue-triage.yml"));
 });
 
-test("pr-review.yml: both runners get the same prompt, and OpenCode's says where it runs", () => {
+test("pr-review.yml: both runners get the same base skill list, and OpenCode's prompt says where it runs", () => {
   const prompts = workflow()
     .split("\n")
     .filter((l) => l.trim().startsWith('PROMPT: "Read .agents/skills/github-pr-review/SKILL.md'))
     .map((l) => l.trim());
   assert.equal(prompts.length, 2);
+  const baseSkills = "Repository review skills restored from the base branch: ${{ env.KIT_BASE_REVIEW_SKILLS || '(none)' }}.";
+  assert.ok(prompts[0].includes(baseSkills));
   assert.equal(prompts[1], prompts[0].slice(0, -1) + ' The review runs in OpenCode\'s CLI."');
 });
 
