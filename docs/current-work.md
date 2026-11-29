@@ -8,18 +8,6 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
-### Rule inventory, closing out (2026-11-29)
-
-[#94](https://github.com/bydradev/gh-agent-kit/issues/94): every rule of
-the workflows, the MCP server and the installer, each switched off alone
-against the tests, is in [the rule inventory](reports/2026-11-26-rule-inventory.md),
-in four phases (#104, #105, #109 and phase 4's pull request, which closes
-the issue). Left after it merges: time the `test` job's steps on that pull
-request's merge and reopen
-[#106](https://github.com/bydradev/gh-agent-kit/issues/106) with the
-timings, as the operator asked on 2026-11-28. The mutation script stays
-out of the repository.
-
 ### Triage for issues the reviewer files (2026-11-25)
 
 [#80](https://github.com/bydradev/gh-agent-kit/issues/80): an issue
