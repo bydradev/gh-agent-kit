@@ -160,6 +160,12 @@ settings value the read step refuses prints its own error alone; and that
 the review's issue tool refuses an issue whose API URL names no
 repository.
 
+**Follow-up (#111):** four of the five additional commands in
+`pr-review.yml` are caught by tests. The fifth is equivalent. The sweep
+used `7f7fc9f` and included brace groups whose opening brace shares a line
+with other code. The four grouped writes in `kit-update-check.yml`
+already have rows in phase 3.
+
 ## What counts as a rule
 
 A rule is each operand of a condition that decides a failure, a skip, a
@@ -290,6 +296,12 @@ output goes to a file is switched off twice over: the whole group made a
 no-op, as the group's write, and each command in it made a no-op on its
 own, as the rule list above says.
 
+For #111 a supplemental generator parsed the shell in each workflow's
+`run:` steps and both shell scripts, and found the brace groups whose
+output goes to a file or feeds a pipe. Each newly listed command was
+replaced with `:` by itself. Each named test passed before the change and
+failed on two runs with that change alone.
+
 ## What this does not cover
 
 - The content of a pattern (a regular expression, a glob, a jq path) or
@@ -336,6 +348,7 @@ own, as the rule list above says.
 | `.github/workflows/issue-triage.yml`, rows found in phase 4 | 1 | 1 | 0 |
 | `.github/workflows/kit-update-check.yml`, rows found in phase 4 | 2 | 2 | 0 |
 | `.github/scripts/mcp-server.mjs`, rows found in phase 4 | 2 | 2 | 0 |
+| `.github/workflows/pr-review.yml`, rows found in #111 | 5 | 4 | 1 |
 
 ### `.github/workflows/pr-review.yml`
 
@@ -4598,5 +4611,21 @@ No rules: its steps run the tests and Prettier, with no condition, skip, route o
 | --- | --- | --- | --- | --- |
 | 579 | js && operand (return) | `Boolean(m)` | `true` | `review-screen.test.mjs`: "the review's issue tool refuses an issue whose API URL names no repository" |
 | 579 | js && operand (return) | `m[1].toLowerCase() === repo.toLowerCase()` | `true` | `review-screen.test.mjs`: "the review's issue tools refuse an issue transferred to another repository" |
+
+</details>
+
+### `.github/workflows/pr-review.yml`, rows found in #111
+
+5 rules at `7f7fc9f`. Four are caught by tests and one is equivalent.
+
+<details><summary>Every rule of <code>.github/workflows/pr-review.yml</code> found in #111</summary>
+
+| Line | Kind | Rule | Switched off as | Caught by, or why not |
+| --- | --- | --- | --- | --- |
+| 444 | sh group command | `gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs" -f branch="$HEAD_REF" -F per_page=100` | `:` | `pr-review-body-edit.test.mjs`: "a run in flight on the branch defers the early skip" |
+| 445 | sh group command | `gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs" -f head_sha="$HEAD" -F per_page=100` | `:` | `pr-review-body-edit.test.mjs`: "a run in flight on the head under an older branch name defers the early skip" |
+| 446 | sh group command | `gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs" -f event=workflow_dispatch -F per_page=100` | `:` | `pr-review-body-edit.test.mjs`: "a dispatched review in flight defers the early skip" |
+| 1032 | sh group command | `grep -E '^Head reviewed: [0-9a-f]{40}$'` | `:` | `pr-review-step-rules.test.mjs`: "the push skip counts only completed, unskipped runs other than this one" |
+| 1032 | sh group command | `true` | `:` | Equivalent. Each command produces no output and returns success when `grep` fails. |
 
 </details>
