@@ -404,6 +404,25 @@ test("post_report refuses a long body until every page was served, and says whic
   assert.ok(posts(carried)[0].stdin.endsWith(LINES_OF(f, { closes: "#9" })));
 });
 
+test("post_report names every unread page of a long body in one refusal", async (t) => {
+  const f = reviewFixture(t);
+  const server = await reviewing(t, f, [prRule(f.pull({ body: `${"x".repeat(60000)}\n\nCloses #9` })), postRule("u")]);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, true, r.text);
+  assert.match(
+    r.text,
+    /^the pull request's title and body come in 3 pages and this run was served page 1 only; nothing posted\. Call pr with page: 2, then page: 3, read them, then post again/,
+  );
+  assert.equal((await server.call("pr", { page: 2 })).isError, false);
+  const again = await server.call("post_report", { body: BODY });
+  assert.equal(again.isError, true, again.text);
+  assert.match(again.text, /this run was served pages 1 and 2 only; nothing posted\. Call pr with page: 3, read it, then post again/);
+  assert.equal((await server.call("pr", { page: 3 })).isError, false);
+  const ok = await server.call("post_report", { body: BODY });
+  assert.equal(ok.isError, false, ok.text);
+  assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f, { closes: "#9" })));
+});
+
 test("a body edited between its pages starts the count again", async (t) => {
   const f = reviewFixture(t);
   const edited = `${LONG}\n\nFixes #10`;

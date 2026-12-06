@@ -863,7 +863,7 @@ const issueText = (i) =>
 const reviewTools = {
   pr: {
     description:
-      "The pull request: number, title, closes (the issues the body closes, in the forms GitHub links, this repository's as #n), base (the branch this run diffs against, fixed when it started), base_sha (that branch's commit the diff is against), head (the commit this run checked out and diffs), live_head and live_base (the pull request's head and base now; when either differs, or the base moved in a way that changes the pull request's diff (its merge base with the head), or the pull request closed or went back to draft, the run is stale and post_report, inline_comment and file_issue refuse), draft, author, state, and last the body; page 1 carries every field but a long body, which comes in pages. post_report refuses until this run was served every page of the current title and body. The server keeps the title and closes it served last: post_report writes them into the report's Title reviewed and Closes reviewed lines, with base, base_sha and head in Base reviewed and Head reviewed.",
+      "The pull request: number, title, closes (the issues the body closes, in the forms GitHub links, this repository's as #n), base (the branch this run diffs against, fixed when it started), base_sha (that branch's commit the diff is against), head (the commit this run checked out and diffs), live_head and live_base (the pull request's head and base now; when either differs, or the base moved in a way that changes the pull request's diff (its merge base with the head), or the pull request closed or went back to draft, the run is stale and post_report, inline_comment and file_issue refuse), draft, author, state, and last the body; page 1 carries every field but a long body, which comes in pages (unless the closing references alone fill a page, and then every page must be read anyway). post_report refuses until this run was served every page of the current title and body. The server keeps the title and closes it served last: post_report writes them into the report's Title reviewed and Closes reviewed lines, with base, base_sha and head in Base reviewed and Head reviewed.",
     schema: { type: "object", properties: { ...pageProp }, additionalProperties: false },
     run: ({ page }) => {
       const p = getJson(`repos/${repo}/pulls/${pr}`);
@@ -877,7 +877,8 @@ const reviewTools = {
       const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
       const read = { title: sha256(p.title ?? ""), body: sha256(p.body ?? "") };
       // The body last, after every short field: page 1 carries the closing
-      // references post_report writes, however long the body is.
+      // references post_report writes, however long the body is (unless the
+      // references alone fill a page, and then every page must be read anyway).
       const value = {
         number: p.number,
         title: p.title,
@@ -1366,7 +1367,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head", or a word ending in one, and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), or until pr has served every page of a long title and body (it names the page to read), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
+      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head", or a word ending in one, and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), or until pr has served every page of a long title and body (it names every page still to read), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
     schema: {
       type: "object",
       properties: { body: { type: "string" } },
@@ -1413,9 +1414,11 @@ const reviewTools = {
       const pages = runState.pr_pages || { of: 1, served: [] };
       const unread = [];
       for (let n = 1; n <= pages.of; n++) if (!pages.served.includes(n)) unread.push(n);
+      const list = (ns) =>
+        ns.length > 1 ? `${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}` : `${ns[0]}`;
       if (unread.length)
         return fail(
-          `the pull request's title and body come in ${pages.of} pages and this run was served ${pages.served.length ? `page ${pages.served.join(", ")} only` : "none of them"}; nothing posted. Call pr with page: ${unread[0]}, read it, then post again`,
+          `the pull request's title and body come in ${pages.of} pages and this run was served ${pages.served.length ? `page${pages.served.length > 1 ? "s" : ""} ${list(pages.served)} only` : "none of them"}; nothing posted. Call pr with ${unread.map((n) => `page: ${n}`).join(", then ")}, read ${unread.length > 1 ? "them" : "it"}, then post again`,
         );
       // Each line quieted as the body is, and kept in the state file as
       // posted, so the workflow can tell the server's lines from others.
