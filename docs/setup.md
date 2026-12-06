@@ -414,8 +414,15 @@ output), any errors and the model's last message, so a failed run says why.
 
 ### When a model run fails
 
-The step that runs the model ends a failed run with one annotation, which
-names the cause as one of these classes, after `cause:`:
+A run that reached the model and failed ends its step with one annotation,
+which names the cause as one of these classes, after `cause:`. The
+annotations for a step that stopped before the model ran, or that the
+workflow stopped for a reason of its own, name no class and say what
+happened instead: a missing key secret, a model or effort setting the
+pinned OpenCode does not list or offer, OpenCode's model list that could
+not be read, OpenCode's server that did not start (the scan and its
+verification), and a run the MCP server closed on a private repository
+name.
 
 | Class | What it covers |
 | --- | --- |
@@ -434,14 +441,24 @@ public-content handling treats as before. The classifier is written into
 the run's temporary directory by the workflow (*Write the model-error
 classifier*), never read from the checkout. It reads the structured fields
 where the CLI gives them: Claude Code's `subtype` and OpenCode's error
-name, `statusCode` and `isRetryable` (OpenCode 1.19.3's `APIError` and
-`ProviderAuthError`, `packages/core/src/v1/session.ts`, read 2026-12-07).
-Claude Code's result has no status field, so there, and for an OpenCode
-error without a status code, the error's text decides, by patterns taken
-from Claude Code's [error reference](https://code.claude.com/docs/en/errors)
-(read 2026-12-07) and the errors seen from Go; text they do not match is
-*other*. How Claude Code words an error in its print-mode result is
-unverified beyond that page and may change with a new pin.
+name, `statusCode`, `metadata.code` and `isRetryable` (OpenCode 1.19.3's
+`APIError` and `ProviderAuthError`, `packages/core/src/v1/session.ts`,
+`packages/opencode/src/session/message-v2.ts` and
+`packages/opencode/src/provider/error.ts`, read 2026-12-07). Without a
+status code, an error whose `metadata.code` names one of OpenCode's own
+transport errors (a reset connection, a failed decompression, a header
+time-out, a broken response stream) is a passing error. `isRetryable` alone
+does not make one, since 1.19.3 sets it for every in-stream error it does
+not recognise, but an error marked not retryable is never passing. Go
+starts every upstream error with "Upstream request failed", so that prefix
+says nothing about the cause. Claude Code's result has no status field, so
+there, and for an OpenCode error without a status code, the error's text
+decides, by patterns taken from Claude Code's [error
+reference](https://code.claude.com/docs/en/errors) (read 2026-12-07) and the
+errors seen from Go; an explicit `API Error: 4xx` other than 429 is never
+passing, whatever numbers its message holds, and text the patterns do not
+match is *other*. How Claude Code words an error in its print-mode result
+is unverified beyond that page and may change with a new pin.
 
 On OpenCode, the review, the scan, its verification and triage carry a
 capacity refusal and a passing error on in the same session ([OpenCode
@@ -452,6 +469,9 @@ server's state file (the scan and its verification post nothing), on a
 capacity refusal, an overload or server error or a rate limit, runs once
 more a minute later; a second failure is final. Any other failed run,
 including a refused key, no credit or an unknown model, is not run again.
+The rerun, its minute's wait included, is not checked against the job's
+time limit: a job that runs out of time during it ends with GitHub's own
+time-out message, not one of these classes.
 
 ## Costs
 
@@ -741,10 +761,11 @@ allows (all read 2026-10-26 unless a date is given):
   fails](#when-a-model-run-fails)). 1.19.3 has already retried such a
   request itself for about a minute, so the run carries on in the same
   session, told why, after a wait of 60, 120 and then 180 seconds, on a
-  row of its own that a served step starts again, at most three times in
-  a step and only while the wait fits the same time limit and reserve as
-  the capacity carry-on. After the third, or once a wait no longer fits,
-  the step fails. A refused key, no credit, an unknown model and any error
+  row of its own that a served step starts again: up to three carry-ons
+  after the first attempt in a step, one for each of those waits, and only
+  while the wait fits the same time limit and reserve as the capacity
+  carry-on. When the third carry-on fails too, or once a wait no longer
+  fits, the step fails. A refused key, no credit, an unknown model and any error
   the classifier does not know fail at once. The capacity carry-on itself
   is unchanged.
 - The review's prompt says it runs in OpenCode's CLI, so the report's
