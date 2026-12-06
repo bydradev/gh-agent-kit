@@ -475,10 +475,13 @@ jobs:
           BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
           # The issue numbers a closing keyword references, in the forms
           # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL.
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -902,10 +905,13 @@ jobs:
           BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
           # The issue numbers a closing keyword references, in the forms
           # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL.
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -1766,15 +1772,22 @@ jobs:
           base_now=$(jq -r .base.sha <<<"$pr")
           got_base_sha=$(printf '%s\n' "$reports" | grep '^Base reviewed:' | sed -E 's/^Base reviewed: [^[:space:]]+ at //')
           if [ "$got_base_sha" != "$base_now" ] && [ "$got_base_sha" != "" ]; then
-            mb_reviewed=$(gh api --method GET "repos/$REPO/compare/$got_base_sha...$want_head" --jq .merge_base_commit.sha 2>/dev/null || echo none)
-            mb_now=$(gh api --method GET "repos/$REPO/compare/$base_now...$want_head" --jq .merge_base_commit.sha 2>/dev/null || echo live)
+            # Both merge bases, or the run fails: a lookup that failed
+            # shows no change, so it must not supersede the run (nor pass
+            # it).
+            mb_reviewed=$(gh api --method GET "repos/$REPO/compare/$got_base_sha...$want_head" --jq .merge_base_commit.sha 2>/dev/null) || mb_reviewed=""
+            mb_now=$(gh api --method GET "repos/$REPO/compare/$base_now...$want_head" --jq .merge_base_commit.sha 2>/dev/null) || mb_now=""
+            if ! [[ "$mb_reviewed" =~ ^[0-9a-f]{40}$ && "$mb_now" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::the merge base of $want_head with the reviewed base $got_base_sha or with the pull request's base $base_now could not be looked up, so whether the base change changed the diff is unknown"
+              exit 1
+            fi
             if [ "$mb_reviewed" = "$mb_now" ]; then
               want_base="$(jq -r .base.ref <<<"$pr") at $got_base_sha"
             fi
           fi
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -1787,6 +1800,19 @@ jobs:
           got_title=${got_title//"$zwsp"/}
           if [ "$got_closes" != "$want_closes" ] || [ "$got_base" != "$want_base" ] || [ "$got_title" != "$want_title" ] || [ "$got_head" != "$want_head" ]; then
             if [ -n "$posted" ]; then
+              # The server keeps the SHA-256 of the title and body its
+              # Title and Closes reviewed lines came from. When the pull
+              # request's are still those, a line that differs is no change
+              # but the server and refs() reading one text two ways: that
+              # fails the run, and never supersedes it.
+              read_title=$(jq -r '.pr_read.title // empty' "$STATE")
+              read_body=$(jq -r '.pr_read.body // empty' "$STATE")
+              live_title=$(jq -j '.title // ""' <<<"$pr" | sha256sum | cut -d ' ' -f 1)
+              live_body=$(jq -j '.body // ""' <<<"$pr" | sha256sum | cut -d ' ' -f 1)
+              if { [ "$got_closes" != "$want_closes" ] || [ "$got_title" != "$want_title" ]; } && [ "$read_title" = "$live_title" ] && [ "$read_body" = "$live_body" ]; then
+                echo "::error::parser disagreement: the pull request's title and body are the ones the server read, but its reviewed lines differ from this check's reading of them: closes [$got_closes] vs [$want_closes], title [$got_title] vs [$want_title]"
+                exit 1
+              fi
               differ=""
               [ "$got_closes" = "$want_closes" ] || differ="$differ, closing references"
               [ "$got_base" = "$want_base" ] || differ="$differ, base"

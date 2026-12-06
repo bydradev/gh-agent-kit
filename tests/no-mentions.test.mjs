@@ -160,15 +160,20 @@ test("the report check compares the reviewed lines without the zero-width spaces
   assert.equal(based.status, 0, based.stdout + based.stderr);
 });
 
-test("post_report writes the title the pr tool read, not a Title reviewed line of the body's", async (t) => {
+test("post_report writes the title the pr tool read, and keeps the body's Title reviewed line as quiet, neutralised text", async (t) => {
   const f = review(t);
   const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
   assert.equal((await server.call("pr")).isError, false);
   const r = await server.call("post_report", { body: report(f, "@octocat and @acme/everyone") });
   assert.equal(r.isError, false, r.text);
   const [posted] = sent(server);
-  assert.ok(posted.includes(`\nTitle reviewed: feat: thank @${Z}dra\n`), posted);
-  assert.ok(!posted.includes("octocat"), posted);
+  assert.deepEqual(
+    posted.split("\n").filter((l) => l.startsWith("Title reviewed:")),
+    [`Title reviewed: feat: thank @${Z}dra`],
+    posted,
+  );
+  assert.ok(posted.includes(`Title r\u2060eviewed: @${Z}octocat and @${Z}acme/everyone\n`), posted);
+  assert.ok(!/@octocat|@acme/.test(posted), posted);
 });
 
 // A title with a line separator (U+2028) is left out: the server cannot

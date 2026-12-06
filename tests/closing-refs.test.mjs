@@ -37,7 +37,32 @@ const CASES = [
     "resolves HTTPS://GITHUB.COM/o/r/issues/22",
     ["resolves HTTPS://GITHUB.COM/o/r/issues/22"],
   ],
+  // Beyond ASCII, as refs() reads in the C locale it pins: a space is one
+  // of the six ASCII ones, \b's word characters are ASCII, -i folds ASCII
+  // letters only. Under C.UTF-8, before the pin, GNU grep read the first
+  // five, the long s and the next four the other way.
+  ["an ideographic space after the keyword", "Fixes\u3000#5", []],
+  ["an em space after the keyword", "Fixes\u2003#5", []],
+  ["a thin space after a second keyword", "FIXES #21 and Fixes\u2009#22", ["#21"]],
+  ["a line separator after the keyword", "Fixes\u2028#5", []],
+  ["an ideographic space after the colon", "fixes:\u3000#19", []],
+  ["a long s in the keyword", "clo\u017fes #4", []],
+  ["an accented letter before the keyword", "\u00e9fixes #9", ["#9"]],
+  ["a CJK character before the keyword", "\u65e5\u672cfixes #8", ["#8"]],
+  ["a sharp s before the keyword", "\u00dffixes #16", ["#16"]],
+  ["an Arabic-Indic digit before the keyword", "\u0660fixes #18", ["#18"]],
+  ["a superscript digit before the keyword", "\u00b2fixes #10", ["#10"]],
+  ["a no-break space after the keyword", "Fixes\u00a0#5", []],
+  ["a full-width letter in the keyword", "\uff26ixes #11", []],
+  ["a ligature in the keyword", "\ufb01xes #6", []],
+  ["Arabic-Indic digits in the number", "fixes #\u0661\u0662", []],
+  ["an accented letter after the number", "Fixes #17\u00e9", ["#17"]],
+  ["an accented letter in a repository name", "fixes acme/w\u00eddget#4", []],
+  ["a zero-width space before the keyword", "x\u200bfixes #20", ["#20"]],
 ];
+// The ambient locales refs() runs under in the test: its output must not
+// depend on them.
+const LOCALES = [{}, { LANG: "C.UTF-8" }, { LC_ALL: "C.UTF-8" }, { LC_ALL: "en_US.UTF-8" }, { LC_ALL: "C" }];
 
 // The pr tool's closes for each body, from one server.
 async function serverRefs(t) {
@@ -94,14 +119,16 @@ test("the server's closing references and the workflow's refs() agree on every c
   });
   for (const step of STEPS) {
     const script = refsOf(step);
-    for (const [name, body, want] of CASES) {
-      const r = runStep(tempDir(t), script, { BODY: body, REPO: "acme/widgets" });
-      assert.equal(r.status, 0, `${step}: ${name}: ${r.stderr}`);
-      const got = r.stdout.split("\n").filter(Boolean);
-      // sort -u orders by the locale; the server by code unit. The line
-      // the server writes is compared as a set, so the order is not part
-      // of the agreement.
-      assert.deepEqual([...got].sort(), [...want].sort(), `${step}: ${name}`);
-    }
+    for (const locale of LOCALES)
+      for (const [name, body, want] of CASES) {
+        const r = runStep(tempDir(t), script, { BODY: body, REPO: "acme/widgets", ...locale });
+        const where = `${step}: ${JSON.stringify(locale)}: ${name}`;
+        assert.equal(r.status, 0, `${where}: ${r.stderr}`);
+        const got = r.stdout.split("\n").filter(Boolean);
+        // sort -u orders by the locale; the server by code unit. The line
+        // the server writes is compared as a set, so the order is not part
+        // of the agreement.
+        assert.deepEqual([...got].sort(), [...want].sort(), where);
+      }
   }
 });

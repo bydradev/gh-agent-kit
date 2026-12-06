@@ -449,13 +449,30 @@ function hasCommit(ref) {
     return false;
   }
 }
+// The base commit a report this server posted recorded, from its own
+// Base reviewed line, or null. post_report writes the four reviewed lines
+// as one block directly before the run marker, so that block is read, and
+// no line elsewhere in the body (the model's text, which a server from
+// before that posted unneutralised). A report from before #132 has no
+// such block unless the model wrote its lines last; its server accepted
+// exactly one line starting "Base reviewed:" (lines split on "\n" alone),
+// and only with the base the run diffed against, so that one line is read.
+const SERVER_BLOCK =
+  /\n\nCloses reviewed: [^\n]*\nBase reviewed: [^\s]+ at ([0-9a-f]{40})\nTitle reviewed: [^\n]*\nHead reviewed: [0-9a-f]{40}\n\n<!-- pr-review run [0-9]+\.[0-9]+ -->\n?$/;
+function reportBase(body) {
+  const block = SERVER_BLOCK.exec(body);
+  if (block) return block[1];
+  const lines = body.split("\n").filter((l) => l.startsWith("Base reviewed:"));
+  const one = lines.length === 1 && /^Base reviewed: \S+ at ([0-9a-f]{40})$/.exec(lines[0]);
+  return one ? one[1] : null;
+}
 // A base commit gone from the checkout (the base branch force-pushed, or
 // merged and deleted) is fetched by sha, but only one a report this
 // server posted on this pull request (by github-actions[bot], with
 // post_report's run marker) recorded as its Base reviewed commit; since
-// post_report accepts only the base the run diffed against on that line,
-// that is a commit an earlier run had as its base, not one the model
-// picked. GitHub served a commit no branch
+// post_report writes only the base the run diffed against on that line
+// (and before #132 accepted no other), that is a commit an earlier run
+// had as its base, not one the model picked. GitHub served a commit no branch
 // reaches but a refs/pull/<n>/head ref does when tested on 2026-10-22; one
 // no ref reaches at all may be refused ("not our ref"). The job token
 // goes to git through its environment only, as the workflow's fetches pass
@@ -463,7 +480,6 @@ function hasCommit(ref) {
 function fetchReviewedBase(sha) {
   if (!/^[0-9a-f]{40}$/.test(sha))
     return "only a full 40-character sha can be fetched (pass the Base reviewed line's)";
-  const recorded = new RegExp(`^Base reviewed: \\S+ at ${sha}$`, "m");
   const posted = /\n<!-- pr-review run [0-9]+\.[0-9]+ -->\n?$/;
   let found = false;
   for (let page = 1; !found; page++) {
@@ -472,8 +488,8 @@ function fetchReviewedBase(sha) {
       (c) =>
         c.user &&
         c.user.login === "github-actions[bot]" &&
-        recorded.test(c.body || "") &&
-        posted.test(c.body || ""),
+        posted.test(c.body || "") &&
+        reportBase(c.body) === sha,
     );
     if (raw.length < 100) break;
   }
@@ -515,15 +531,18 @@ function fetchReviewedBase(sha) {
   return hasCommit(sha) ? null : "fetching it by sha did not bring it in";
 }
 // The issue numbers a pull request body closes, as the workflow's refs()
-// reads them, step for step, so the server and the workflow agree on one
-// list (a test runs one set of cases through both): grep -oiE with the
+// reads them, so the server and the workflow agree on one list (a test
+// runs one set of cases, ASCII and not, through both): grep -oiE with the
 // pattern below, line by line, then its three seds, then this
 // repository's own name dropped (case-insensitively), sorted and unique.
-// grep's \b and [[:space:]] are the runner's UTF-8 locale's: a letter,
-// digit or underscore before the keyword is no boundary, and the space
-// never crosses a line.
+// refs() runs grep with LC_ALL=C, so whatever the runner's locale:
+// \b's word characters are ASCII letters, digits and underscore (any
+// other character before the keyword is a boundary), [[:space:]] is the
+// six ASCII spaces (none crosses a line here), and -i folds ASCII letters
+// only. Hence no u flag: with it, i would fold "ſ" to "s" and "K" (the
+// Kelvin sign) to "k".
 const CLOSING_REF =
-  /(?<![\p{L}\p{N}_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t\v\f\r]+(?:(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/)[0-9]+/giu;
+  /(?<![A-Za-z0-9_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t\v\f\r]+(?:(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/)[0-9]+/gi;
 function closingRefs(body) {
   const found = [];
   for (const line of String(body ?? "").split("\n"))
@@ -548,22 +567,29 @@ const sameRefs = (a, b) => a.length === b.length && a.every((r, i) => r === b[i]
 // The four reviewed lines, which post_report writes itself from what the
 // run read: the title and closing references the pr tool last served
 // (kept in the state file), the base branch and commit this run diffed
-// against, and the head it checked out. A line of the model's that starts
-// like one of them (in any case, after any indent, quote, list or
-// emphasis marker) is dropped, and so is any "<!-- pr-review" marker it
-// wrote, so the report carries the server's lines and marker alone.
-const REVIEWED_LIKE = /^[\s>*_+-]*(closes|base|title|head) reviewed\b/i;
-function withoutReviewedLines(body) {
-  let out = body
-    .split("\n")
-    .filter((l) => !REVIEWED_LIKE.test(l))
-    .join("\n");
-  for (let prev; prev !== out;) {
-    prev = out;
-    out = out.replace(/<!--\s*pr-review[\s\S]*?-->/g, "").replace(/<!--\s*pr-review/g, "");
-  }
-  return out;
-}
+// against, and the head it checked out. The model's text is kept as it
+// wrote it, but neutralised so that no reader takes any of it for one of
+// those lines or for the run marker: every "reviewed", in any case, gets
+// a word joiner (U+2060, which GitHub does not show) after its "r", and
+// the "<" of every "<!--" before "pr-review" (in any case, past any space)
+// becomes "&lt;", which GitHub shows as "<". Both count a word written
+// with zero-width characters between its letters (U+200B to U+200D,
+// U+2060, U+FEFF) as the word. The readers look for "Closes reviewed:"
+// and the other three, and for "<!-- pr-review", as written: the
+// workflow's report check and its three skip steps (grep),
+// fetchReviewedBase, and the pre-#132 report check; none drops a word
+// joiner or decodes a character reference before it matches, and one that
+// drops zero-width spaces (U+200B) first still finds neither. Neither
+// change can make a new match: what is inserted holds no "<" and splits
+// the one word all four lines share.
+const ZW = "[\\u200b-\\u200d\\u2060\\ufeff]*";
+const spread = (word) => [...word].join(ZW);
+const REVIEWED_WORD = new RegExp(`r(?=${ZW}${spread("eviewed")})`, "gi");
+const MARKER_OPEN = new RegExp(
+  `<(?=${ZW}${spread("!--")}[\\s\\u200b-\\u200d\\u2060\\ufeff]*${spread("pr-review")})`,
+  "gi",
+);
+const neutralised = (body) => body.replace(REVIEWED_WORD, "$&\u2060").replace(MARKER_OPEN, "&lt;");
 // The issue tools read this repository only. A closing reference to
 // another repository's issue is named in the report as not read.
 const NOT_READ =
@@ -825,8 +851,17 @@ const reviewTools = {
       const p = getJson(`repos/${repo}/pulls/${pr}`);
       const closes = closingRefs(p.body);
       // What the report's Title and Closes reviewed lines will say: what
-      // this run read, not what the pull request says when it posts.
-      record({ pr_title: p.title, pr_closes: closes });
+      // this run read, not what the pull request says when it posts. With
+      // the SHA-256 of the title and of the body (UTF-8, as served) they
+      // came from: the workflow's report check supersedes the run only for
+      // a change it can show, and a title or body with those digests is
+      // no change.
+      const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
+      record({
+        pr_title: p.title,
+        pr_closes: closes,
+        pr_read: { title: sha256(p.title ?? ""), body: sha256(p.body ?? "") },
+      });
       return text(
         {
           number: p.number,
@@ -1297,7 +1332,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      "Post the round's report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out, and drops any line of the body's that starts like one of them. It refuses when pr was not called in this run, or when the pull request's title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow's report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.",
+      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: each "reviewed" in it gets an invisible word joiner after its "r", and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, or when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
     schema: {
       type: "object",
       properties: { body: { type: "string" } },
@@ -1309,8 +1344,7 @@ const reviewTools = {
       if (typeof body !== "string" || body.trim() === "")
         return fail("body must be non-empty text");
       // Line endings as the workflow's grep reads them.
-      body = withoutReviewedLines(body.replace(/\r\n?/g, "\n")).trimEnd();
-      if (body.trim() === "") return fail("body must be non-empty text besides the reviewed lines");
+      body = neutralised(body.replace(/\r\n?/g, "\n")).trimEnd();
       // The workflow checks the report's lines against the live pull
       // request, so a stale run must end without a report. The reason is
       // kept in the state file, where the workflow's report check finds

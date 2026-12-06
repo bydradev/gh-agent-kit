@@ -6,6 +6,7 @@
 // with the scan are in workflow-guards.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ghCalls, gitRepo, root, startServer, stubGh, tempDir } from "./helpers/server.mjs";
@@ -189,10 +190,19 @@ function reportCheck(t, comments, pull = PULL, rules = [], { state, script, env 
   };
 }
 // The state file of a server that writes the reviewed lines: the lines as
-// it posted them.
-const posted = (over = {}) => {
+// it posted them, and the digests of the title and body its pr tool read
+// (PULL's unless given).
+const sha256 = (s) => crypto.createHash("sha256").update(s, "utf8").digest("hex");
+const posted = (over = {}, read = PULL) => {
   const [closes, base, title, head] = reviewed(over);
-  return { report: true, inline: 0, issues: 0, comment: false, posted: { closes, base, title, head } };
+  return {
+    report: true,
+    inline: 0,
+    issues: 0,
+    comment: false,
+    pr_read: { title: sha256(read.title), body: sha256(read.body ?? "") },
+    posted: { closes, base, title, head },
+  };
 };
 
 test("pr-review.yml: the report check passes a report whose reviewed lines match the pull request", (t) => {
@@ -298,6 +308,65 @@ test("pr-review.yml: a base commit that moved is accepted only when the merge ba
   });
   assert.equal(movedServer.status, 0, movedServer.stdout + movedServer.stderr);
   assert.equal(movedServer.reason, "the pull request's base changed after the report was posted");
+});
+
+test("pr-review.yml: a merge base that cannot be looked up fails the run, and never supersedes it", (t) => {
+  const reviewedBase = "d".repeat(40);
+  const lines = reviewed({ base: `Base reviewed: main at ${reviewedBase}` });
+  const lookup = (reviewedAnswer, nowAnswer) => [
+    { match: `^api --method GET repos/acme/widgets/compare/${reviewedBase}\\.\\.\\.${HEAD} `, ...reviewedAnswer },
+    { match: `^api --method GET repos/acme/widgets/compare/${BASE_SHA}\\.\\.\\.${HEAD} `, ...nowAnswer },
+  ];
+  const ok = { stdout: `${"e".repeat(40)}\n` };
+  const failed = { status: 1, stderr: "HTTP 404: Not Found\n" };
+  for (const [name, rules] of [
+    ["the reviewed base's lookup failed", lookup(failed, ok)],
+    ["the pull request's base's lookup failed", lookup(ok, failed)],
+    ["both failed", lookup(failed, failed)],
+    ["one answered no commit", lookup({ stdout: "null\n" }, ok)],
+  ])
+    for (const state of [posted({ base: `Base reviewed: main at ${reviewedBase}` }), undefined]) {
+      const r = reportCheck(t, [bot(1, report(lines))], PULL, rules, { state });
+      const where = `${name}, ${state ? "server lines" : "legacy"}`;
+      assert.equal(r.status, 1, `${where}: ${r.stdout}${r.stderr}`);
+      assert.match(
+        r.stdout,
+        /::error::the merge base of a{40} with the reviewed base d{40} or with the pull request's base b{40} could not be looked up/,
+        where,
+      );
+      oneError(r.stdout);
+      assert.equal(r.superseded, false, where);
+    }
+});
+
+// The server's digests of the title and body its lines came from: when the
+// pull request's are still those, a line that differs from this check's
+// reading is the two parsers disagreeing, not a change, and fails the run.
+test("pr-review.yml: lines that differ from a title and body the server read unchanged fail as a parser disagreement", (t) => {
+  // Bodies whose bytes a shell would change on the way to a digest: a
+  // trailing newline, CRLF, characters beyond ASCII.
+  const bodies = ["Closes #12", "Closes #12\n\n", "Closes #12\r\nna\u00efve \u2013 ok\u3000\n"];
+  for (const body of bodies) {
+    const pull = { ...PULL, body };
+    for (const [what, over] of [
+      ["closes", { closes: "Closes reviewed: #12, #99" }],
+      ["title", { title: "Title reviewed: fix: page the listing again" }],
+    ]) {
+      const r = reportCheck(t, [bot(1, report(reviewed(over)))], pull, [], { state: posted(over, pull) });
+      const where = `${what}: ${JSON.stringify(body)}`;
+      assert.equal(r.status, 1, `${where}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stdout, /::error::parser disagreement: the pull request's title and body are the ones the server read/, where);
+      oneError(r.stdout);
+      assert.equal(r.superseded, false, where);
+      // The same lines, after the body or the title changed since the
+      // server read them: a change it can show, so the run is superseded.
+      for (const read of [{ ...pull, body: `${body} edited` }, { ...pull, title: "fix: an older title" }]) {
+        const changed = reportCheck(t, [bot(1, report(reviewed(over)))], pull, [], { state: posted(over, read) });
+        assert.equal(changed.status, 0, `${where}: ${changed.stdout}${changed.stderr}`);
+        assert.ok(changed.superseded, where);
+      }
+    }
+  }
 });
 
 // ---------- the server-written lines and a superseded run (#132) ----------

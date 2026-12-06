@@ -1054,19 +1054,35 @@ The report ends with four *reviewed* lines, which the server writes, not
 the model: `Title reviewed` and `Closes reviewed` are the title and the
 closing references the `pr` tool last served in the run, `Base reviewed`
 the base branch and commit the run diffed against, and `Head reviewed` the
-commit it checked out. A line of the model's that looks like one of them
-is dropped. The server refuses to post when the run never called `pr`, or
-when the pull request's title or closing references changed since `pr`
-served them (the model reads `pr` again and checks the change first). The
-report check then compares the four lines with the pull request as it is
-when the run ends.
+commit it checked out. The model's text is posted as it wrote it, but
+neutralised so that nothing reads any of it as one of those lines or as
+the report's run marker: each "reviewed" in it gets an invisible word
+joiner (U+2060) after its "r", and the `<` of a `<!--` before `pr-review`
+is posted as `&lt;` (GitHub shows `<`, but `&lt;` inside code). A
+`range_diff` fetch of a gone base reads the `Base reviewed` line in the
+server's block before the run marker only (or, in a report from before
+this, the one such line its server accepted). The server refuses to post
+when the run never called `pr`, or when the pull request's title or
+closing references changed since `pr` served them (the model reads `pr`
+again and checks the change first). The report check then compares the
+four lines with the pull request as it is when the run ends. The server
+and the workflow read closing references the same way, as `grep` does in
+the C locale, whatever the runner's locale: ASCII spaces, word characters
+and case only.
 
 A run ends **superseded**, not failed, when the pull request changed under
 it: the server refused its report because the pull request was closed,
 went back to draft, was retargeted, got a new head, or had its base move
 in a way that changes the diff; or its report was posted and the title,
 the closing references, the base (by the same merge-base rule) or the head
-changed before the check. Such a run passes, and records `action_required`
+changed before the check. The change has to be one the check can show:
+the server keeps the SHA-256 of the title and body its lines came from,
+and when the pull request's are still those, a `Title reviewed` or
+`Closes reviewed` line that differs from the check's reading is the
+server and the workflow parsing one text two ways, which fails the run
+("parser disagreement"). So does a merge-base lookup that fails: the base
+counts as changed only when both lookups answered and the merge bases
+differ. A superseded run passes, and records `action_required`
 ("Superseded: the pull request changed during the review", with the
 reason) on the head it reviewed, never its report's verdict: it leaves the
 verdict to the next run. The event that made the change starts that run
