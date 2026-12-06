@@ -230,17 +230,28 @@ triage results, final-head coverage, and model jobs that failed, reached
 their time limit or were superseded, with their minutes and step
 durations. It makes GET requests only and needs Node 18 or later and a
 token that can read the repositories (`GITHUB_TOKEN`, `GH_TOKEN` or
-`gh auth token`). Neither file is in `kit-manifest.txt`, so no target
-gets them.
+`gh auth token --hostname github.com`), including their Actions runs
+and check runs. Neither file is in `kit-manifest.txt`, so no target gets
+them.
 
 ```sh
 node scripts/outcomes.mjs --repos-file=<list> --since=2026-10-21 --until=2026-12-04 \
-  --cache=<scratch directory>
+  --cache=<scratch directory outside this repository>
 ```
 
-The output is aggregated and names no repository, so it can be quoted
-here. `--per-repo` adds a row per repository, naming it: keep that output
-local, keep the list of repositories out of this repository too, and
-delete the cache directory when done. `--json` prints the figures as JSON.
+The list file holds one `owner/name` a line; `#` starts a comment. The
+output is aggregated and names no repository, so it can be quoted here;
+an error names a repository only by its place in the list. `--per-repo`
+adds a row per repository, naming it: keep that output local, and keep
+the list of repositories out of this repository too. `--json` prints the
+figures as JSON.
+
+The cache keeps every successful response, which for a private
+repository means its pull request and issue bodies, comments and branch
+names. Put it outside this repository (the script refuses a directory
+inside a git work tree) and delete it when done. Failed responses are not
+cached, so a repository the token could not read is read again on a
+rerun; start a fresh cache for a later run or another token, since a
+cached response is the repository as it was.
 The baseline the script gave for 2026-10-21 to 2026-12-04 is in
 `docs/current-work.md`.

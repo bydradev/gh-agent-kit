@@ -9,22 +9,30 @@
 // READ-ONLY: every request this script makes is a GET (`api.get` refuses any
 // other method); it posts, edits and deletes nothing. It needs Node 18 or
 // later for the built-in `fetch` and has no other dependency. The token is
-// GITHUB_TOKEN or GH_TOKEN, else the one `gh auth token` prints; it is held
-// in memory, sent only to api.github.com and never written to disk or logs.
-// --cache=DIR keeps each raw response in DIR so a rerun does not fetch it
-// again; the token is not part of what is kept.
+// GITHUB_TOKEN or GH_TOKEN, else the one `gh auth token --hostname
+// github.com` prints; it is held in memory and never written to disk or
+// logs. It is sent only to api.github.com: redirects are followed by hand,
+// and a redirect to any other host is refused.
+//
+// --cache=DIR keeps each successful raw response in DIR so a rerun does not
+// fetch it again. The cache holds the repositories' pull request and issue
+// bodies and comments, so DIR must be outside any git work tree (the script
+// refuses one inside) and deleted when done. Failed responses are not
+// cached, so a rerun after the token gains access reads again.
 //
 // By default the output is aggregated over all repositories and names none,
-// so it can be quoted in a public repository. --per-repo adds one row per
-// repository, naming it: keep that output local when a repository is
-// private. A repository the token cannot read is counted as unreadable (and
-// named with --per-repo), never dropped silently.
+// so it can be quoted in a public repository; error messages name no
+// repository either (they give its place in the list). --per-repo adds one
+// row per repository, naming it: keep that output local when a repository
+// is private. A repository the token cannot read is counted as unreadable
+// (and named with --per-repo), never dropped silently; runs whose jobs, and
+// cancelled jobs whose annotations, could not be read are counted too.
 //
 // The window: pull requests and issues created from --since to --until
 // (whole UTC days); reports, triage comments and merges dated after --until
 // are left out; Actions runs created in the window. A pull request's scan
 // record is one comment the workflow edits after each scan, so it gives the
-// latest scan's outcome, not every scan.
+// latest scan's outcome, not every scan. Percentiles are nearest-rank.
 //
 // How the API reports a job that reached its time limit, and one cancelled
 // because a newer run superseded it (checked 2026-12-07):
@@ -46,8 +54,9 @@
 //   This script reads the annotations of every cancelled model job and
 //   classifies it by them; a cancelled job with neither annotation is
 //   counted as "cancelled (by hand or other)", and one whose annotations
-//   could not be read as "cancelled (unclassified)". A "timed_out"
-//   conclusion, should the API give one, counts as timed out.
+//   could not be read as "cancelled (unclassified)": for those the API
+//   could not tell the two apart, and the output says how many there are.
+//   A "timed_out" conclusion, should the API give one, counts as timed out.
 
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -64,6 +73,7 @@ export const WORKFLOWS = ["pr-review", "security-scan", "issue-triage"];
 export const MODEL_STEP =
   /^((Run the review|Run the scan|Verify the candidate findings|Run the triage)( on OpenCode)?|Run anthropics\/claude-code-security-review@[0-9a-f]+)$/;
 const API = "https://api.github.com";
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 // ---------------------------------------------------------------- API client
 
@@ -73,21 +83,27 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
   let calls = 0;
   let cached = 0;
   const keyFile = (url) => cacheDir && path.join(cacheDir, crypto.createHash("sha256").update(url).digest("hex") + ".json");
+  const onApi = (url) => {
+    if (!url.startsWith(API + "/")) throw new Error(`refusing a request outside ${API}`);
+  };
 
   async function get(url, { method = "GET" } = {}) {
     if (method !== "GET") throw new Error("outcomes.mjs makes GET requests only");
     const full = url.startsWith("http") ? url : API + url;
-    if (!full.startsWith(API + "/")) throw new Error(`refusing a request outside ${API}`);
+    onApi(full);
     const file = keyFile(full);
     if (file && fs.existsSync(file)) {
       cached++;
       return JSON.parse(fs.readFileSync(file, "utf8"));
     }
+    let target = full;
+    let redirects = 0;
     for (let attempt = 0; ; attempt++) {
       let res;
       try {
-        res = await fetchImpl(full, {
+        res = await fetchImpl(target, {
           method: "GET",
+          redirect: "manual",
           headers: {
             accept: "application/vnd.github+json",
             "x-github-api-version": "2022-11-28",
@@ -96,18 +112,32 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
           },
         });
       } catch (err) {
+        // main() takes repository names out of the message.
         if (attempt >= 5) throw err;
         await wait(2 ** attempt * 1000);
         continue;
       }
       calls++;
       const h = (n) => (res.headers && res.headers.get ? res.headers.get(n) : null);
+      // A renamed repository redirects within the API host; anything else
+      // is refused, so the token never leaves it.
+      if (REDIRECTS.has(res.status) && h("location")) {
+        if (++redirects > 5) throw new Error("too many redirects");
+        target = new URL(h("location"), target).href;
+        try {
+          onApi(target);
+        } catch {
+          throw new Error(`refusing a redirect outside ${API}`);
+        }
+        attempt = -1;
+        continue;
+      }
       const remaining = h("x-ratelimit-remaining");
       const reset = Number(h("x-ratelimit-reset"));
       const text = await res.text();
       const secondary = (res.status === 403 || res.status === 429) && (h("retry-after") || /rate limit/i.test(text));
       if (secondary) {
-        if (attempt >= 8) throw new Error(`rate limited on ${full}`);
+        if (attempt >= 8) throw new Error(`still rate limited after ${attempt + 1} attempts`);
         const after = Number(h("retry-after"));
         const until = remaining === "0" && reset ? reset * 1000 - Date.now() + 5000 : 0;
         const ms = Math.max(after ? after * 1000 : 60000 * 2 ** Math.min(attempt, 3), until);
@@ -134,7 +164,7 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
         body = null;
       }
       const out = { status: res.status, link: h("link"), body };
-      if (file && (res.status === 200 || res.status === 404)) fs.writeFileSync(file, JSON.stringify(out));
+      if (file && res.status === 200) fs.writeFileSync(file, JSON.stringify(out));
       return out;
     }
   }
@@ -188,7 +218,7 @@ async function listRuns(api, repo, wf, from, to, log) {
     const mid = addDays(from, Math.floor(days / 2));
     const a = await listRuns(api, repo, wf, from, mid, log);
     const b = await listRuns(api, repo, wf, addDays(mid, 1), to, log);
-    return { status: 200, runs: [...a.runs, ...b.runs] };
+    return { status: a.status !== 200 ? a.status : b.status, runs: [...a.runs, ...b.runs] };
   }
   if (total > 1000) log(`more than 1,000 runs of a workflow on one day; only the first 1,000 are read`);
   const rest = await api.paginate(base, { pick: (b) => b.workflow_runs });
@@ -237,21 +267,19 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
   const absent = [];
   for (const wf of WORKFLOWS) {
     const listed = await listRuns(api, repo, wf, w.since, w.until, log);
-    if (listed.status === 404) {
+    if (listed.status === 404 && !listed.runs.length) {
       absent.push(wf);
       runs[wf] = [];
       continue;
     }
-    if (listed.status !== 200) {
-      unreadable.push(`${wf} runs (HTTP ${listed.status})`);
-      runs[wf] = [];
-      continue;
-    }
+    if (listed.status !== 200) unreadable.push(`${wf} runs (HTTP ${listed.status})`);
     // A run whose jobs were all skipped (an event the workflow ignores)
     // started no model.
     const live = listed.runs.filter((r) => r.conclusion !== "skipped");
     log(`${wf}: ${listed.runs.length} runs, ${live.length} not skipped`);
     runs[wf] = await pool(live, concurrency, async (run) => {
+      // filter=all: every attempt's jobs, so a failed attempt a re-run
+      // replaced still counts.
       const jobs = await api.paginate(`/repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`, {
         pick: (b) => b.jobs,
       });
@@ -309,43 +337,69 @@ const dist = (vals) => {
   return { n: s.length, median: percentile(s, 50), p90: percentile(s, 90), max: s.length ? s[s.length - 1] : null };
 };
 
+// How a job ended, with a cancelled job split by its annotations.
+function endOf(job, annotations) {
+  if (job.conclusion === "success") return "success";
+  if (job.conclusion === "failure") return "failure";
+  if (job.conclusion === "timed_out") return "timed out";
+  if (job.conclusion === "skipped") return "skipped";
+  if (job.conclusion === "cancelled") {
+    if (!(job.steps ?? []).length) return "cancelled while queued";
+    if (annotations == null) return "cancelled (unclassified)";
+    if (annotations.some((m) => /exceeded the maximum execution time/i.test(m))) return "timed out";
+    if (annotations.some((m) => /higher priority waiting request/i.test(m))) return "superseded";
+    return "cancelled (by hand or other)";
+  }
+  return job.conclusion ?? "in progress";
+}
+
+// The step a job that did not succeed stopped at: the first that failed
+// (for a failure) or was cancelled (for a cancelled job), else the other,
+// else the last step that started.
+function stoppedAt(steps, end) {
+  const failed = steps.find((s) => s.conclusion === "failure");
+  const stopped = steps.find((s) => s.conclusion === "cancelled");
+  const last = [...steps].reverse().find((s) => s.started_at && s.conclusion !== "skipped");
+  return ((end === "failure" ? failed ?? stopped : stopped ?? failed) ?? last)?.name ?? null;
+}
+
 // What became of one job of a model workflow: null when it is not a model
-// job (the settings and dispatch jobs).
+// workflow's main job (the settings and dispatch jobs, and the verdict
+// check run).
 export function classifyJob(job, annotations) {
   const steps = job.steps ?? [];
   const named = steps.filter((s) => MODEL_STEP.test(s.name));
+  const ranSteps = steps.some((s) => s.started_at && s.conclusion !== "skipped");
   if (!named.length) {
     // The settings and dispatch jobs, and the "pr-review verdict" check run
     // the review records, which the jobs API lists with the run's jobs.
     if (/settings|dispatch|verdict/i.test(job.name ?? "")) return null;
-    // A job skipped, or cancelled while still queued, ran no step.
-    if (job.conclusion === "skipped" || !steps.length) return { kind: "not started", conclusion: job.conclusion };
+    // A job skipped, or ended before any step, ran no step.
+    if (!steps.length) {
+      const end = endOf(job, annotations);
+      return { kind: "not started", end: end === "skipped" ? "skipped by design" : end, failingStep: null, ranSteps };
+    }
     return { kind: "unrecognised" };
   }
   const ran = named.filter((s) => s.started_at && s.conclusion !== "skipped");
-  if (!ran.length) return { kind: "not started", conclusion: job.conclusion };
-  const runner = ran.some((s) => / on OpenCode$/.test(s.name)) ? "OpenCode" : "Claude Code";
-  let outcome;
-  if (job.conclusion === "success") outcome = "success";
-  else if (job.conclusion === "failure") outcome = "failure";
-  else if (job.conclusion === "timed_out") outcome = "timed out";
-  else if (job.conclusion === "cancelled") {
-    if (annotations == null) outcome = "cancelled (unclassified)";
-    else if (annotations.some((m) => /exceeded the maximum execution time/i.test(m))) outcome = "timed out";
-    else if (annotations.some((m) => /higher priority waiting request/i.test(m))) outcome = "superseded";
-    else outcome = "cancelled (by hand or other)";
-  } else outcome = job.conclusion ?? "in progress";
-  let failingStep = null;
-  if (outcome !== "success") {
-    const failed = steps.find((s) => s.conclusion === "failure");
-    const stopped = steps.find((s) => s.conclusion === "cancelled");
-    failingStep = (outcome === "failure" ? failed ?? stopped : stopped ?? failed)?.name ?? null;
+  const end = endOf(job, annotations);
+  if (!ran.length) {
+    // Ended before its model step: by design (a skip step, success) or
+    // because an earlier step failed, timed out or was cancelled.
+    const byDesign = end === "success" || end === "skipped";
+    return {
+      kind: "not started",
+      end: byDesign ? "skipped by design" : end,
+      failingStep: byDesign ? null : stoppedAt(steps, end),
+      ranSteps,
+    };
   }
+  const runner = ran.some((s) => / on OpenCode$/.test(s.name)) ? "OpenCode" : "Claude Code";
   return {
     kind: "model",
     runner,
-    outcome,
-    failingStep,
+    outcome: end,
+    failingStep: end === "success" ? null : stoppedAt(steps, end),
     seconds: dur(job.started_at, job.completed_at),
     steps: ran.map((s) => ({ name: s.name, seconds: dur(s.started_at, s.completed_at) })),
   };
@@ -358,7 +412,7 @@ function emptyTotals() {
     pulls: 0,
     reviewedPulls: 0,
     rounds: [],
-    reports: { full: 0, addenda: 0, byRound: {}, noNewByRound: {}, addendaNoNew: 0 },
+    reports: { full: 0, addenda: 0, byRound: {}, noNewByRound: {}, addendaNoNew: 0, unparsed: 0, unreadIds: 0 },
     reviewers: {},
     findings: { total: 0, bySeverity: {}, byStatus: {}, bySeverityStatus: {} },
     scan: { records: 0, outcomes: {}, findings: 0, withCandidates: 0, candidates: 0, kept: 0 },
@@ -375,6 +429,7 @@ function emptyTotals() {
     jobs: {},
     unrecognised: {},
     notStarted: {},
+    partial: { runs: 0, annotations: 0 },
     runsListed: {},
     absent: {},
   };
@@ -406,7 +461,11 @@ export function addRepo(t, data, w) {
     const n = issueNumber(c);
     if (!prNums.has(n) || !upTo(c.created_at, w)) continue;
     const r = parseReport(c.body);
-    if (!r) continue;
+    if (!r) {
+      if (/## Review R/.test(c.body ?? "")) t.reports.unparsed++;
+      continue;
+    }
+    t.reports.unreadIds += r.unreadIds.length;
     if (!reportsByPr.has(n)) reportsByPr.set(n, []);
     reportsByPr.get(n).push({ ...r, at: c.created_at });
   }
@@ -504,15 +563,19 @@ export function addRepo(t, data, w) {
     const runs = (data.runs?.[wf] ?? []).filter((run) => inWindow(run.created_at, w));
     inc(t.runsListed, wf, runs.length);
     for (const run of runs) {
+      if (run.jobsStatus !== undefined && run.jobsStatus !== 200) t.partial.runs++;
       for (const job of run.jobs) {
         const c = classifyJob(job, run.annotations?.[job.id]);
         if (!c) continue;
+        if (job.conclusion === "cancelled" && run.annotations && job.id in run.annotations && run.annotations[job.id] === null) {
+          t.partial.annotations++;
+        }
         if (c.kind === "unrecognised") {
           inc(t.unrecognised, wf);
           continue;
         }
         if (c.kind === "not started") {
-          inc(t.notStarted, wf);
+          (t.notStarted[wf] ??= []).push(c);
           continue;
         }
         (t.jobs[wf] ??= []).push(c);
@@ -536,10 +599,15 @@ export function aggregate(collected) {
 }
 
 const FAILED = new Set(["failure", "timed out"]);
+const durationGroup = (outcome) =>
+  outcome === "success" ? "succeeded" : FAILED.has(outcome) ? "failed or timed out" : "superseded or cancelled";
 
 function summarise(t) {
   const jobs = {};
-  for (const [wf, list] of Object.entries(t.jobs)) {
+  for (const wf of WORKFLOWS) {
+    const list = t.jobs[wf] ?? [];
+    const pre = t.notStarted[wf] ?? [];
+    if (!list.length && !pre.length) continue;
     const byOutcome = {};
     const byRunner = {};
     const byStep = {};
@@ -554,32 +622,46 @@ function summarise(t) {
       }
       for (const s of j.steps) {
         if (s.seconds === null) continue;
-        const key = `${s.name}|${j.outcome === "success" ? "succeeded" : "did not succeed"}`;
-        (steps[key] ??= []).push(s.seconds);
+        (steps[`${s.name}|${durationGroup(j.outcome)}`] ??= []).push(s.seconds);
       }
+    }
+    const notStarted = {};
+    const preByStep = {};
+    for (const j of pre) {
+      inc(notStarted, j.end);
+      if (FAILED.has(j.end)) inc(preByStep, `${j.end}|${j.failingStep ?? "(no step ran)"}`);
     }
     const started = list.length;
     const superseded = byOutcome.superseded ?? 0;
     const failed = list.filter((j) => FAILED.has(j.outcome)).length;
     const denominator = started - superseded;
+    // The wider reading: every main job that ran a step, before its model
+    // step or not, less those superseded.
+    const ranAny = pre.filter((j) => j.ranSteps);
+    const widerFailed = failed + ranAny.filter((j) => FAILED.has(j.end)).length;
+    const widerDenominator = denominator + ranAny.filter((j) => j.end !== "superseded").length;
     jobs[wf] = {
       started,
       byOutcome,
       byRunner,
       byStep,
+      notStarted,
+      preByStep,
       minutes: seconds / 60,
       failed,
       denominator,
       failureRate: denominator ? failed / denominator : null,
+      widerFailed,
+      widerDenominator,
       stepDurations: Object.fromEntries(Object.entries(steps).map(([k, v]) => [k, dist(v)])),
     };
   }
   const all = Object.values(jobs);
-  const failed = all.reduce((a, j) => a + j.failed, 0);
-  const denominator = all.reduce((a, j) => a + j.denominator, 0);
+  const sum = (k) => all.reduce((a, j) => a + j[k], 0);
   const rounds = dist(t.rounds);
   const roundHist = {};
   for (const r of t.rounds) inc(roundHist, r >= 4 ? "4+" : String(r));
+  const unclassified = all.reduce((a, j) => a + (j.byOutcome["cancelled (unclassified)"] ?? 0) + (j.notStarted["cancelled (unclassified)"] ?? 0), 0);
   return {
     repos: t.repos,
     unreadable: t.unreadable,
@@ -593,9 +675,16 @@ function summarise(t) {
     triage: t.triage,
     merged: t.merged,
     jobs,
-    modelJobs: { failed, denominator, failureRate: denominator ? failed / denominator : null },
+    modelJobs: {
+      failed: sum("failed"),
+      denominator: sum("denominator"),
+      failureRate: sum("denominator") ? sum("failed") / sum("denominator") : null,
+      widerFailed: sum("widerFailed"),
+      widerDenominator: sum("widerDenominator"),
+      unclassified,
+    },
+    partial: t.partial,
     unrecognised: t.unrecognised,
-    notStarted: t.notStarted,
     runsListed: t.runsListed,
     absent: t.absent,
   };
@@ -613,6 +702,9 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push(`# Kit outcomes, ${result.window.since} to ${result.window.until}`);
   L.push("");
   L.push(`Repositories: ${t.repos}; unreadable with this token: ${t.unreadable}.`);
+  L.push(
+    `Partial reads: ${num(t.partial.runs)} runs whose jobs could not be read (their jobs are missing from every figure below), ${num(t.partial.annotations)} cancelled jobs whose annotations could not be read.`,
+  );
   L.push("");
   L.push("## Review");
   L.push(`Pull requests created in the window: ${num(t.pulls)}; with at least one review report: ${num(t.reviewedPulls)}.`);
@@ -627,6 +719,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   const laterN = later.reduce((a, k) => a + (r.byRound[k] ?? 0), 0);
   const laterNoNew = later.reduce((a, k) => a + (r.noNewByRound[k] ?? 0), 0);
   L.push(`Reports: ${num(r.full + r.addenda)} (${num(r.full)} full reports, ${num(r.addenda)} addenda).`);
+  L.push(`Bot comments containing "## Review R" that did not parse as a report: ${num(r.unparsed)}.`);
   L.push("Share of reports with no new finding (a finding is new the first time its ID appears under *Findings* on that pull request):");
   for (const k of ["R1", "R2", "R3", "R4+"]) {
     L.push(`- ${k}: ${num(r.noNewByRound[k] ?? 0)} of ${num(r.byRound[k] ?? 0)} (${pct(r.noNewByRound[k] ?? 0, r.byRound[k] ?? 0)})`);
@@ -639,6 +732,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push(
     `Findings (unique by pull request and ID): ${num(f.total)}; ${SEVERITIES.map((s) => `${s} ${num(f.bySeverity[s] ?? 0)}`).join(", ")}.`,
   );
+  L.push(`Finding IDs in a findings section not read as an entry: ${num(r.unreadIds)}.`);
   L.push(
     "Final status (the latest status a later report of the same reviewer gave under *Earlier findings*; \"no later status\" when no later report restated it):",
   );
@@ -676,23 +770,32 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push("");
   L.push("## Model jobs");
   L.push(
-    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. \"Not started\" counts main jobs that were skipped, cancelled while queued, or ended before their model step; \"unrecognised\" counts main jobs with none of those steps.",
+    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. \"Not started\" counts main jobs that ended before their model step: skipped by design, or failed, timed out or cancelled first; \"unrecognised\" counts main jobs with none of those steps.",
   );
   const mj = t.modelJobs;
   L.push(
-    `Failure rate: ${num(mj.failed)} of ${num(mj.denominator)} (${pct(mj.failed, mj.denominator)}). Numerator: model jobs that failed or reached their time limit. Denominator: model jobs that started, less those superseded by a newer run; jobs cancelled by hand stay in the denominator; skipped jobs and jobs that ended before their model step are in neither.`,
+    `Failure rate of model jobs: ${num(mj.failed)} of ${num(mj.denominator)} (${pct(mj.failed, mj.denominator)}). Numerator: model jobs that failed or reached their time limit. Denominator: model jobs whose model step started, less those superseded by a newer run; jobs cancelled by hand stay in the denominator; skipped jobs and jobs that ended before their model step are in neither.`,
+  );
+  L.push(
+    `Wider failure rate: ${num(mj.widerFailed)} of ${num(mj.widerDenominator)} (${pct(mj.widerFailed, mj.widerDenominator)}). Numerator: main jobs that failed or reached their time limit, before their model step or in it. Denominator: main jobs that ran at least one step, less those superseded.`,
   );
   L.push(
     "Time limit and superseded are told apart by the job's annotations (the API gives both the conclusion \"cancelled\"); a cancelled job with neither annotation is \"cancelled (by hand or other)\".",
   );
+  if (mj.unclassified) {
+    L.push(
+      `For ${num(mj.unclassified)} cancelled jobs the annotations could not be read, so the API could not tell a time limit from a superseded or manual cancel: they are counted as "cancelled (unclassified)", in "Cancelled, other" and in the denominator.`,
+    );
+  }
   L.push("");
-  L.push("| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs | Not started |");
-  L.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  L.push("| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs |");
+  L.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  const blank = { started: 0, byOutcome: {}, minutes: 0, failed: 0, denominator: 0, notStarted: {}, preByStep: {}, byRunner: {}, byStep: {}, stepDurations: {} };
   for (const wf of WORKFLOWS) {
-    const j = t.jobs[wf] ?? { started: 0, byOutcome: {}, minutes: 0, failed: 0, denominator: 0 };
+    const j = t.jobs[wf] ?? blank;
     const other = (j.byOutcome["cancelled (by hand or other)"] ?? 0) + (j.byOutcome["cancelled (unclassified)"] ?? 0);
     L.push(
-      `| ${wf} | ${num(t.runsListed[wf] ?? 0)} | ${num(j.started)} | ${num(j.byOutcome.success ?? 0)} | ${num(j.byOutcome.failure ?? 0)} | ${num(j.byOutcome["timed out"] ?? 0)} | ${num(j.byOutcome.superseded ?? 0)} | ${num(other)} | ${pct(j.failed, j.denominator)} | ${num(Math.round(j.minutes))} | ${num(t.unrecognised[wf] ?? 0)} | ${num(t.notStarted[wf] ?? 0)} |`,
+      `| ${wf} | ${num(t.runsListed[wf] ?? 0)} | ${num(j.started)} | ${num(j.byOutcome.success ?? 0)} | ${num(j.byOutcome.failure ?? 0)} | ${num(j.byOutcome["timed out"] ?? 0)} | ${num(j.byOutcome.superseded ?? 0)} | ${num(other)} | ${pct(j.failed, j.denominator)} | ${num(Math.round(j.minutes))} | ${num(t.unrecognised[wf] ?? 0)} |`,
     );
   }
   const absent = Object.entries(t.absent);
@@ -701,12 +804,31 @@ export function formatReport(result, { perRepo = false } = {}) {
     L.push(`Workflow not found (not installed, or renamed): ${absent.map(([wf, n]) => `${wf} in ${num(n)} ${n === 1 ? "repository" : "repositories"}`).join(", ")}.`);
   }
   L.push("");
+  L.push("Main jobs that ended before their model step, by how they ended:");
+  const ends = ["skipped by design", "failure", "timed out", "superseded", "cancelled (by hand or other)", "cancelled (unclassified)", "cancelled while queued"];
+  L.push(`| Workflow | ${ends.join(" | ")} |`);
+  L.push(`| --- | ${ends.map(() => "---").join(" | ")} |`);
+  for (const wf of WORKFLOWS) {
+    const j = t.jobs[wf] ?? blank;
+    L.push(`| ${wf} | ${ends.map((e) => num(j.notStarted[e] ?? 0)).join(" | ")} |`);
+  }
+  L.push("");
+  L.push("Failures and time limits before the model step, by the step they stopped at (outside the model-job failure rate, inside the wider one):");
+  L.push("| Workflow | Outcome | Step | Jobs |");
+  L.push("| --- | --- | --- | --- |");
+  for (const wf of WORKFLOWS) {
+    const j = t.jobs[wf] ?? blank;
+    for (const [k, v] of Object.entries(j.preByStep).sort((a, b) => b[1] - a[1])) {
+      const [outcome, step] = k.split("|");
+      L.push(`| ${wf} | ${outcome} | ${step} | ${num(v)} |`);
+    }
+  }
+  L.push("");
   L.push("Failed, timed-out and superseded model jobs by runner:");
   L.push("| Workflow | Runner | Failure | Timed out | Superseded | Cancelled, other |");
   L.push("| --- | --- | --- | --- | --- | --- |");
   for (const wf of WORKFLOWS) {
-    const j = t.jobs[wf];
-    if (!j) continue;
+    const j = t.jobs[wf] ?? blank;
     for (const runner of ["Claude Code", "OpenCode"]) {
       const g = (o) => j.byRunner[`${runner}|${o}`] ?? 0;
       const row = [g("failure"), g("timed out"), g("superseded"), g("cancelled (by hand or other)") + g("cancelled (unclassified)")];
@@ -714,24 +836,22 @@ export function formatReport(result, { perRepo = false } = {}) {
     }
   }
   L.push("");
-  L.push("By the step that failed (or, for a cancelled job, the step that was running):");
+  L.push("Model jobs by the step that failed (or, for a cancelled job, the step that was running; else the last step that started):");
   L.push("| Workflow | Outcome | Step | Jobs |");
   L.push("| --- | --- | --- | --- |");
   for (const wf of WORKFLOWS) {
-    const j = t.jobs[wf];
-    if (!j) continue;
+    const j = t.jobs[wf] ?? blank;
     for (const [k, v] of Object.entries(j.byStep).sort((a, b) => b[1] - a[1])) {
       const [outcome, step] = k.split("|");
       L.push(`| ${wf} | ${outcome} | ${step} | ${num(v)} |`);
     }
   }
   L.push("");
-  L.push("Duration of each model step (minutes:seconds), by whether its job succeeded:");
+  L.push("Duration of each model step (minutes:seconds; median and p90 are nearest-rank), by how its job ended:");
   L.push("| Workflow | Step | Job | Steps | Median | p90 | Max |");
   L.push("| --- | --- | --- | --- | --- | --- | --- |");
   for (const wf of WORKFLOWS) {
-    const j = t.jobs[wf];
-    if (!j) continue;
+    const j = t.jobs[wf] ?? blank;
     for (const [k, d] of Object.entries(j.stepDurations).sort()) {
       const [step, ok] = k.split("|");
       L.push(`| ${wf} | ${step} | ${ok} | ${num(d.n)} | ${mmss(d.median)} | ${mmss(d.p90)} | ${mmss(d.max)} |`);
@@ -756,6 +876,19 @@ export function formatReport(result, { perRepo = false } = {}) {
 
 // ---------------------------------------------------------------- CLI
 
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") && !Number.isNaN(day(d).getTime()) && day(d).toISOString().slice(0, 10) === d;
+
+// The nearest directory at or above `dir` that holds a .git entry, or null.
+export function gitWorkTree(dir) {
+  let d = path.resolve(dir);
+  for (;;) {
+    if (fs.existsSync(path.join(d, ".git"))) return d;
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+
 export function parseArgs(argv) {
   const o = { perRepo: false, json: false, reserve: 500, concurrency: 3 };
   for (const a of argv) {
@@ -763,8 +896,14 @@ export function parseArgs(argv) {
     if (!m) throw new Error(`unknown argument: ${a}`);
     const [, k, v] = m;
     if (k === "repos") o.repos = v.split(",").map((s) => s.trim()).filter(Boolean);
-    else if (k === "repos-file") o.repos = fs.readFileSync(v, "utf8").split(/\s+/).filter((s) => s && !s.startsWith("#"));
-    else if (k === "since" || k === "until") o[k] = v;
+    else if (k === "repos-file") {
+      // One repository a line; "#" starts a comment.
+      o.repos = fs
+        .readFileSync(v, "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.replace(/#.*$/, "").trim())
+        .filter(Boolean);
+    } else if (k === "since" || k === "until") o[k] = v;
     else if (k === "per-repo") o.perRepo = true;
     else if (k === "json") o.json = true;
     else if (k === "cache") o.cache = v;
@@ -773,40 +912,59 @@ export function parseArgs(argv) {
     else throw new Error(`unknown argument: --${k}`);
   }
   if (!o.repos?.length) throw new Error("--repos or --repos-file is required");
-  for (const r of o.repos) if (!/^[\w.-]+\/[\w.-]+$/.test(r)) throw new Error("a repository is owner/name");
+  o.repos.forEach((r, i) => {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(r)) throw new Error(`repository ${i + 1} in the list is not owner/name`);
+  });
   for (const k of ["since", "until"]) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(o[k] ?? "")) throw new Error(`--${k}=YYYY-MM-DD is required`);
+    if (!isDate(o[k])) throw new Error(`--${k}=YYYY-MM-DD, a real date, is required`);
   }
   if (o.since > o.until) throw new Error("--since is after --until");
+  if (o.cache && gitWorkTree(o.cache)) throw new Error("--cache must be outside any git work tree: it holds the repositories' private text");
   return o;
 }
 
-function token() {
-  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
-  if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
+function ghToken() {
   try {
-    return execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("gh", ["auth", "token", "--hostname", "github.com"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
     return null;
   }
 }
 
-async function main() {
-  const o = parseArgs(process.argv.slice(2));
-  const log = (m) => process.stderr.write(`${m}\n`);
-  if (o.cache) fs.mkdirSync(o.cache, { recursive: true });
-  const api = makeApi({ token: token(), cacheDir: o.cache, reserve: o.reserve, log });
-  const collected = await collect({ repos: o.repos, since: o.since, until: o.until, api, concurrency: o.concurrency, log });
-  const result = aggregate(collected);
-  if (!o.perRepo) result.perRepo = undefined;
-  const st = api.stats();
-  log(`${st.calls} requests made, ${st.cached} read from the cache`);
-  process.stdout.write(o.json ? JSON.stringify(result, null, 2) + "\n" : formatReport(result, { perRepo: o.perRepo }));
+// Replace each repository's name in a message with its place in the list.
+const scrub = (msg, repos) =>
+  repos.reduce((m, r, i) => m.split(r).join(`repository ${i + 1}`), String(msg)).replace(/https:\/\/api\.github\.com\/\S+/g, "<request>");
+
+export async function main(argv, io = {}) {
+  const out = io.stdout ?? ((s) => process.stdout.write(s));
+  const err = io.stderr ?? ((s) => process.stderr.write(s));
+  const env = io.env ?? process.env;
+  let repos = [];
+  try {
+    const o = parseArgs(argv);
+    repos = o.repos;
+    const log = (m) => err(`${o.perRepo ? m : scrub(m, repos)}\n`);
+    if (o.cache) fs.mkdirSync(o.cache, { recursive: true });
+    const token = env.GITHUB_TOKEN || env.GH_TOKEN || (io.token ?? ghToken)();
+    const api = makeApi({ token, fetch: io.fetch, cacheDir: o.cache, reserve: o.reserve, log, wait: io.wait });
+    const collected = await collect({ repos: o.repos, since: o.since, until: o.until, api, concurrency: o.concurrency, log });
+    const result = aggregate(collected);
+    if (!o.perRepo) result.perRepo = undefined;
+    const st = api.stats();
+    log(`${st.calls} requests made, ${st.cached} read from the cache`);
+    out(o.json ? JSON.stringify(result, null, 2) + "\n" : formatReport(result, { perRepo: o.perRepo }));
+    return 0;
+  } catch (e) {
+    err(`outcomes.mjs: ${scrub(e.message, repos)}\n`);
+    return 1;
+  }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((err) => {
-    process.stderr.write(`outcomes.mjs: ${err.message}\n`);
-    process.exit(1);
-  });
+const self = fileURLToPath(import.meta.url);
+const invoked = process.argv[1] && fs.existsSync(process.argv[1]) ? fs.realpathSync(process.argv[1]) : null;
+if (invoked && invoked === fs.realpathSync(self)) {
+  main(process.argv.slice(2)).then((code) => process.exit(code));
 }
