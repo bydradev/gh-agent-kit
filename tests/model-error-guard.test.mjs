@@ -97,6 +97,11 @@ test("the classifier prints only its names, whatever it is given", (t) => {
     const out = call(t, "model_error_class", input);
     assert.equal(out, "other\n", input);
   }
+  // Even a jq that answered with the error's text: only a name gets out.
+  const bin = path.join(tempDir(t), "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "jq"), `#!/bin/bash\necho "::error::${MARK}"\n`, { mode: 0o755 });
+  assert.equal(call(t, `PATH="${bin}:$PATH" model_error_class`, "{}"), "other\n");
   assert.equal(call(t, 'model_error_carries "provider overload or server error" && model_error_carries "rate limit" && echo yes'), "yes\n");
   for (const cause of ["capacity refusal", "key or credit", "turn limit", "time budget", "other", ""])
     assert.equal(call(t, `model_error_carries "${cause}" || echo no`), "no\n", cause);
