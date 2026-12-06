@@ -52,6 +52,7 @@ function review(t) {
     body: "",
     state: "open",
     draft: false,
+    user: { login: "dev" },
     base: { ref: "main", sha: base },
     head: { sha: head },
   };
@@ -81,7 +82,8 @@ const report = (f, title) =>
 test("post_report and inline_comment quiet mentions, the reviewed title's too", async (t) => {
   const f = review(t);
   const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
-  const body = ["## Review R1: No blocking findings", "", TEXT, "", ...reviewedLines(f)].join("\n");
+  assert.equal((await server.call("pr")).isError, false);
+  const body = ["## Review R1: No blocking findings", "", TEXT].join("\n");
   const r = await server.call("post_report", { body });
   assert.equal(r.isError, false, r.text);
   const inline = await server.call("inline_comment", { path: "b.txt", line: 1, body: TEXT });
@@ -132,6 +134,7 @@ test("the report check compares the reviewed lines without the zero-width spaces
       LAST_COMMENT_ID: "0",
       STARTED: "2026-01-01T00:00:00Z",
       KIT_SERVER: path.join(root, ".github/scripts/mcp-server.mjs"),
+      EVENT_HEAD: f.head,
     });
   };
   const ok = check(f.pull, `feat: thank @${Z}dra`);
@@ -157,13 +160,15 @@ test("the report check compares the reviewed lines without the zero-width spaces
   assert.equal(based.status, 0, based.stdout + based.stderr);
 });
 
-test("post_report refuses a Title reviewed line that is not the pull request's title", async (t) => {
+test("post_report writes the title the pr tool read, not a Title reviewed line of the body's", async (t) => {
   const f = review(t);
   const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+  assert.equal((await server.call("pr")).isError, false);
   const r = await server.call("post_report", { body: report(f, "@octocat and @acme/everyone") });
-  assert.equal(r.isError, true);
-  assert.match(r.text, /the Title reviewed line must read "Title reviewed: feat: thank @dra"/);
-  assert.deepEqual(sent(server), []);
+  assert.equal(r.isError, false, r.text);
+  const [posted] = sent(server);
+  assert.ok(posted.includes(`\nTitle reviewed: feat: thank @${Z}dra\n`), posted);
+  assert.ok(!posted.includes("octocat"), posted);
 });
 
 // A title with a line separator (U+2028) is left out: the server cannot
@@ -173,9 +178,12 @@ test("post_report takes the title with its zero-width spaces", async (t) => {
     const f = review(t);
     f.pull.title = title;
     const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+    assert.equal((await server.call("pr")).isError, false);
     const r = await server.call("post_report", { body: report(f, reviewed) });
     assert.equal(r.isError, false, `${JSON.stringify(title)}: ${r.text}`);
-    assert.ok(sent(server)[0].includes(`Title reviewed: ${allQuiet(reviewed)}\n`), title);
+    // The title as the pull request has it, quieted like the rest: the
+    // workflow drops the zero-width spaces before it compares the line.
+    assert.ok(sent(server)[0].includes(`Title reviewed: ${allQuiet(title)}\n`), title);
   }
 });
 

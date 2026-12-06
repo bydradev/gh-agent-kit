@@ -22,16 +22,10 @@ const PROJECT_PATH = at("/m", "nt/project-files/x");
 const ADDRESS = at("someone", "@", "gmail.com");
 const CHAT = at("claude.", "ai/chat/abc");
 
+// The model's report; post_report adds the reviewed lines after it, and the
+// check reads the whole text it would post.
 const REPORT = (base, head, extra = "") =>
-  [
-    "## Review R1: No blocking findings",
-    "",
-    "Closes reviewed: none",
-    `Base reviewed: main at ${base}`,
-    "Title reviewed: feat: add a widget",
-    `Head reviewed: ${head}`,
-    extra,
-  ].join("\n");
+  ["## Review R1: No blocking findings", "", extra].join("\n");
 
 // A pull request #7 whose head is one commit on main.
 function review(t, env = {}) {
@@ -44,9 +38,12 @@ function review(t, env = {}) {
     {
       match: "^api --method GET repos/acme/widgets/pulls/7$",
       stdout: {
+        number: 7,
         state: "open",
         draft: false,
         title: "feat: add a widget",
+        body: "",
+        user: { login: "dev" },
         base: { ref: "main", sha: base },
         head: { sha: head },
       },
@@ -94,10 +91,11 @@ function namesFile(t, names) {
 test("post_report is refused, unposted, while the check finds something, and posts once reworded", async (t) => {
   const f = review(t, { PUBLIC_CONTENT_CHECK: CHECK });
   const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+  assert.equal((await server.call("pr")).isError, false);
   const bad = await server.call("post_report", { body: REPORT(f.base, f.head, `See ${LINK}.`) });
   assert.equal(bad.isError, true);
   assert.match(bad.text, /public-content check found 2 problem\(s\), so nothing was posted/);
-  assert.match(bad.text, /body line 7: a claude\.ai link; body line 7: a session or thread ID/);
+  assert.match(bad.text, /body line 3: a claude\.ai link; body line 3: a session or thread ID/);
   assert.doesNotMatch(bad.text, /session_0123/);
   assert.equal(posts(server).length, 0);
   const ok = await server.call("post_report", { body: REPORT(f.base, f.head, "See the run.") });
@@ -180,6 +178,7 @@ test("triage's comment is checked, and refusing it leaves the run's one comment 
 test("a repository without a check posts as before", async (t) => {
   const f = review(t);
   const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+  assert.equal((await server.call("pr")).isError, false);
   const r = await server.call("post_report", { body: REPORT(f.base, f.head, `See ${LINK}.`) });
   assert.equal(r.isError, false, r.text);
   const t2 = await startServer(t, triage());
@@ -222,6 +221,7 @@ test("a private name says nothing of where it was and closes the run's posts, ac
   assert.equal(probe.isError, true);
   assert.doesNotMatch(probe.text, /line [0-9]|path|private repository name/);
   for (const s of [server, await startServer(t, { mode: "review", env, rules: f.rules })]) {
+    assert.equal((await s.call("pr")).isError, false);
     const after = await s.call("post_report", { body: REPORT(f.base, f.head, "See the run.") });
     assert.equal(after.isError, true);
     assert.match(after.text, /this run posts nothing more/);

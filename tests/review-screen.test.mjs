@@ -172,7 +172,7 @@ test("the review's issue tools refuse another repository", async (t) => {
     const r = await s.call(tool, args);
     assert.equal(r.isError, true, `${tool} ${JSON.stringify(args)}: ${r.text}`);
     assert.match(r.text, /^repo is not an option: the issue tools read this repository only/);
-    assert.match(r.text, /name it in Closes reviewed/);
+    assert.match(r.text, /post_report names it in Closes reviewed; say in the report that it was not read/);
   }
   // This repository named as repo: there is no such option, and the issue
   // is this repository's, so the model is told to call again without it.
@@ -232,12 +232,12 @@ test("the review's issue tools refuse an issue transferred to another repository
     [
       "issue",
       { number: 9 },
-      /^#9 is now in another repository \(it was transferred\) and is not read: name it in Closes reviewed/,
+      /^#9 is now in another repository \(it was transferred\) and is not read: post_report names it in Closes reviewed/,
     ],
     [
       "issue_comments",
       { number: 9 },
-      /comment 35 is now in another repository \(it was transferred\) and is not read: name it in Closes reviewed/,
+      /comment 35 is now in another repository \(it was transferred\) and is not read: post_report names it in Closes reviewed/,
     ],
     ["comment_body", { kind: "issue", id: 35 }, /^comment 35 is now in another repository/],
     ["comment_body", { kind: "inline", id: 36 }, /^comment 36 is now in another repository/],

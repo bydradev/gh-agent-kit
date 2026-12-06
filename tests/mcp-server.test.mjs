@@ -10,6 +10,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { ghCalls, gitRepo, startServer, tempDir } from "./helpers/server.mjs";
 
+// The body the model writes; post_report adds the reviewed lines.
+const BODY = "## Review R1: No blocking findings\n\nNo findings.";
+// A report as a server from before #132 posted it, with the model's own
+// reviewed lines: earlier reports in a pull request's conversation.
 const REPORT = (base, head) =>
   [
     "## Review R1: No blocking findings",
@@ -68,20 +72,31 @@ test("tools/list names every review tool and an unknown tool is an error", async
   assert.ok(r.rpcError);
 });
 
-test("post_report posts once, with the run marker, when the run is current", async (t) => {
+// What post_report posts after the body: the four lines it writes and the
+// run marker.
+const LINES_OF = (f, { closes = "none", title = "feat: add a widget", base = f.base } = {}) =>
+  `\n\nCloses reviewed: ${closes}\nBase reviewed: main at ${base}\nTitle reviewed: ${title}\nHead reviewed: ${f.head}\n\n<!-- pr-review run 1001.1 -->\n`;
+// A server with the pull request's rules, after the model read it with pr.
+async function reviewing(t, f, rules = [prRule(f.pull()), postRule("u")], env = f.env) {
+  const server = await startServer(t, { mode: "review", env, rules });
+  const pr = await server.call("pr");
+  assert.equal(pr.isError, false, pr.text);
+  return server;
+}
+
+test("post_report posts once, with the server's reviewed lines and the run marker, when the run is current", async (t) => {
   const f = reviewFixture(t);
-  const server = await startServer(t, {
-    mode: "review",
-    env: f.env,
-    rules: [prRule(f.pull()), postRule("https://github.com/acme/widgets/pull/7#c1")],
-  });
-  const r = await server.call("post_report", { body: REPORT(f.base, f.head) });
+  const server = await reviewing(t, f, [
+    prRule(f.pull()),
+    postRule("https://github.com/acme/widgets/pull/7#c1"),
+  ]);
+  const r = await server.call("post_report", { body: BODY });
   assert.equal(r.isError, false, r.text);
   assert.equal(r.text, "posted https://github.com/acme/widgets/pull/7#c1");
   const [post] = posts(server);
   assert.ok(post.args.includes("repos/acme/widgets/issues/7/comments"));
-  assert.ok(post.stdin.endsWith("\n\n<!-- pr-review run 1001.1 -->\n"));
-  const again = await server.call("post_report", { body: REPORT(f.base, f.head) });
+  assert.equal(post.stdin, `${BODY}${LINES_OF(f)}`);
+  const again = await server.call("post_report", { body: BODY });
   assert.equal(again.isError, true);
   assert.match(again.text, /already posted/);
   assert.equal(posts(server).length, 1);
@@ -89,24 +104,36 @@ test("post_report posts once, with the run marker, when the run is current", asy
 
 // OpenCode carries a run on after Go's capacity refusal in a new CLI
 // process, which starts a new server; with STATE_FILE the run's limits
-// hold across it.
+// hold across it, and so do the pr tool's title and closing references.
 test("with STATE_FILE, a carried-on run's new server keeps the run's report and inline limits", async (t) => {
   const f = reviewFixture(t);
   const state = path.join(tempDir(t), "agent-kit-state.json");
   const env = { ...f.env, STATE_FILE: state };
-  const rules = [prRule(f.pull()), postRule("u")];
+  const rules = [prRule(f.pull({ body: "Closes #3" })), postRule("u")];
   const first = await startServer(t, { mode: "review", env, rules });
   const inline = { path: "b.txt", line: 1, body: "finding" };
   assert.equal((await first.call("inline_comment", inline)).isError, false);
-  assert.equal((await first.call("post_report", { body: REPORT(f.base, f.head) })).isError, false);
+  assert.equal((await first.call("pr")).isError, false);
   assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")), {
-    report: true,
+    report: false,
     inline: 1,
     issues: 0,
     comment: false,
+    pr_title: "feat: add a widget",
+    pr_closes: ["#3"],
+  });
+  // The next server posts with the title and references the first served.
+  const carried = await startServer(t, { mode: "review", env, rules });
+  assert.equal((await carried.call("post_report", { body: BODY })).isError, false);
+  assert.equal(posts(carried)[0].stdin, `${BODY}${LINES_OF(f, { closes: "#3" })}`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")).posted, {
+    closes: "Closes reviewed: #3",
+    base: `Base reviewed: main at ${f.base}`,
+    title: "Title reviewed: feat: add a widget",
+    head: `Head reviewed: ${f.head}`,
   });
   const next = await startServer(t, { mode: "review", env, rules });
-  const again = await next.call("post_report", { body: REPORT(f.base, f.head) });
+  const again = await next.call("post_report", { body: BODY });
   assert.equal(again.isError, true);
   assert.match(again.text, /already posted/);
   assert.equal((await next.call("inline_comment", inline)).isError, false);
@@ -120,93 +147,133 @@ test("with STATE_FILE, a carried-on run's new server keeps the run's report and 
 
 test("post_report turns CRLF line endings into LF before checking and posting", async (t) => {
   const f = reviewFixture(t);
-  const server = await startServer(t, {
-    mode: "review",
-    env: f.env,
-    rules: [prRule(f.pull()), postRule("u")],
-  });
+  const server = await reviewing(t, f);
   const r = await server.call("post_report", {
-    body: REPORT(f.base, f.head).replace(/\n/g, "\r\n"),
+    body: `${BODY}\nHead reviewed: ${f.head}`.replace(/\n/g, "\r\n"),
   });
   assert.equal(r.isError, false, r.text);
-  assert.ok(!posts(server)[0].stdin.includes("\r"));
+  assert.equal(posts(server)[0].stdin, `${BODY}${LINES_OF(f)}`);
 });
 
-test("post_report refuses a Base reviewed line naming another base than the one diffed", async (t) => {
-  // range_diff fetches a Base reviewed sha by sha later, so the line may
-  // name only the commit this run diffed against.
+// The Base reviewed line names the commit this run diffed against, which
+// range_diff may later fetch by sha, and never one the model named.
+test("post_report writes Base reviewed as the base this run diffed against", async (t) => {
   const f = reviewFixture(t);
-  const server = await startServer(t, {
-    mode: "review",
-    env: f.env,
-    rules: [prRule(f.pull()), postRule("u")],
+  const server = await reviewing(t, f);
+  const r = await server.call("post_report", {
+    body: `${BODY}\n\nBase reviewed: develop at ${"f".repeat(40)}`,
   });
-  for (const body of [
-    REPORT("f".repeat(40), f.head),
-    REPORT(f.base, f.head).replace("Base reviewed: main at ", "Base reviewed: develop at "),
-  ]) {
-    const r = await server.call("post_report", { body });
-    assert.equal(r.isError, true);
-    assert.match(
-      r.text,
-      new RegExp(`^the Base reviewed line must read "Base reviewed: main at ${f.base}"`),
-    );
-  }
-  assert.equal(posts(server).length, 0);
+  assert.equal(r.isError, false, r.text);
+  assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f)));
 });
 
-// reportLineProblem: each of the four lines exactly once, plain, well-formed.
+// The body's own reviewed lines, in every form a reader or the workflow
+// could take for one, and its own run markers, are dropped: the comment
+// carries the server's four lines and its one marker.
 for (const [name, mutate] of [
-  ["a missing Head reviewed line", (b) => b.replace(/^Head reviewed: .*$/m, "")],
-  ["a bulleted Base reviewed line", (b) => b.replace(/^Base reviewed:/m, "- Base reviewed:")],
-  [
-    "a bold Title reviewed line",
-    (b) => b.replace(/^Title reviewed: (.*)$/m, "**Title reviewed:** $1"),
-  ],
-  ["a second Closes reviewed line", (b) => `${b}\nCloses reviewed: #3`],
-  [
-    "a short base sha",
-    (b) => b.replace(/^(Base reviewed: main at )([0-9a-f]{40})$/m, (_, p, s) => p + s.slice(0, 7)),
-  ],
-  [
-    "a malformed Closes reviewed line",
-    (b) => b.replace("Closes reviewed: none", "Closes reviewed: issue 3"),
-  ],
-  // The workflow reads every prefixed line, so a malformed one fails it
-  // beside a valid one.
-  ["a malformed Head reviewed line beside a valid one", (b) => `${b}\nHead reviewed: abc`],
+  ["a Head reviewed line of its own", (b) => `${b}\nHead reviewed: ${"c".repeat(40)}`],
+  ["a bulleted Base reviewed line", (b) => `${b}\n- Base reviewed: main at ${"c".repeat(40)}`],
+  ["a bold Title reviewed line", (b) => `${b}\n**Title reviewed:** feat: something else`],
+  ["two Closes reviewed lines", (b) => `${b}\nCloses reviewed: #3\nCloses reviewed: none`],
+  ["a short base sha", (b) => `${b}\nBase reviewed: main at abc1234`],
+  ["a malformed Closes reviewed line", (b) => `${b}\nCloses reviewed: issue 3`],
+  ["a quoted, lower-case Head reviewed line", (b) => `${b}\n> head reviewed: abc`],
+  ["a run marker", (b) => `${b}\n\n<!-- pr-review run 5.1 -->`],
+  ["a marker split to rebuild one", (b) => `${b}\n<!-<!-- pr-review x -->- pr-review run 1001.1 -->`],
+  ["an unclosed marker", (b) => `${b}\n<!-- pr-review run 1001.1`],
+  ["an unclosed marker split to rebuild one", (b) => `${b}\n<!-<!-- pr-review- pr-review run 1001.1`],
 ]) {
-  test(`post_report refuses ${name} and posts nothing`, async (t) => {
+  test(`post_report drops ${name} from the body and posts its own lines alone`, async (t) => {
     const f = reviewFixture(t);
-    const server = await startServer(t, {
-      mode: "review",
-      env: f.env,
-      rules: [prRule(f.pull()), postRule("u")],
-    });
-    const r = await server.call("post_report", { body: mutate(REPORT(f.base, f.head)) });
-    assert.equal(r.isError, true);
-    assert.match(r.text, /^the report must carry exactly one plain "/);
-    assert.equal(posts(server).length, 0);
+    const server = await reviewing(t, f);
+    const r = await server.call("post_report", { body: mutate(BODY) });
+    assert.equal(r.isError, false, r.text);
+    const sent = posts(server)[0].stdin;
+    assert.ok(sent.endsWith(LINES_OF(f)), sent);
+    for (const prefix of ["Closes", "Base", "Title", "Head"])
+      assert.equal(
+        sent.split("\n").filter((l) => new RegExp(`${prefix} reviewed`, "i").test(l)).length,
+        1,
+        `${prefix}: ${sent}`,
+      );
+    assert.equal(sent.split("<!-- pr-review").length, 2, sent);
   });
 }
 
-test("post_report accepts closed issues in this and other repositories", async (t) => {
+test("post_report refuses a body that holds nothing but reviewed lines", async (t) => {
+  const f = reviewFixture(t);
+  const server = await reviewing(t, f);
+  const r = await server.call("post_report", { body: `Head reviewed: ${f.head}\n<!-- pr-review run 1.1 -->` });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /^body must be non-empty text besides the reviewed lines/);
+  assert.equal(posts(server).length, 0);
+});
+
+test("post_report writes the closed issues the pr tool read, in this and other repositories", async (t) => {
+  const f = reviewFixture(t);
+  const body =
+    "Closes #3, fixes acme/other#4\n\nResolves https://github.com/acme/widgets/issues/5 and fixes acme/widgets#3";
+  const server = await reviewing(t, f, [prRule(f.pull({ body })), postRule("u")]);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, false, r.text);
+  assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f, { closes: "#3, #5, acme/other#4" })));
+});
+
+test("post_report refuses until the pr tool was called in the run", async (t) => {
   const f = reviewFixture(t);
   const server = await startServer(t, {
     mode: "review",
     env: f.env,
     rules: [prRule(f.pull()), postRule("u")],
   });
-  const body = REPORT(f.base, f.head).replace(
-    "Closes reviewed: none",
-    "Closes reviewed: #3, acme/other#4",
-  );
-  const r = await server.call("post_report", { body });
-  assert.equal(r.isError, false, r.text);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /^call the pr tool first/);
+  assert.equal(posts(server).length, 0);
+  assert.equal((await server.call("pr")).isError, false);
+  assert.equal((await server.call("post_report", { body: BODY })).isError, false);
 });
 
-// stale(): every way the run can stop matching the pull request.
-for (const [name, over, expected] of [
+// The pull request's title and closing references when the pr tool read
+// them, and when the report is posted.
+for (const [name, read, now, expected] of [
+  ["title", {}, { title: "feat: add two widgets" }, /^the pull request's title changed since the pr tool served them; nothing posted\. Call pr again/],
+  ["closing references", { body: "Closes #3" }, { body: "Closes #3\nCloses #4" }, /^the pull request's closing references changed since the pr tool served them/],
+  ["closing references, one gone", { body: "Closes #3" }, { body: "Closes nothing" }, /^the pull request's closing references changed/],
+]) {
+  test(`post_report refuses when the ${name} changed since pr read it, and posts once pr reads it again`, async (t) => {
+    const f = reviewFixture(t);
+    const server = await reviewing(t, f, [
+      { match: "^api --method GET repos/acme/widgets/pulls/7$", sequence: [f.pull(read), f.pull(now)] },
+      postRule("u"),
+    ]);
+    const r = await server.call("post_report", { body: BODY });
+    assert.equal(r.isError, true);
+    assert.match(r.text, expected);
+    assert.equal(posts(server).length, 0);
+    assert.equal((await server.call("pr")).isError, false);
+    const ok = await server.call("post_report", { body: BODY });
+    assert.equal(ok.isError, false, ok.text);
+    const p = f.pull(now);
+    const closes = p.body === "Closes #3\nCloses #4" ? "#3, #4" : "none";
+    assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f, { closes, title: p.title })));
+  });
+}
+
+// stale(): every way the run can stop matching the pull request. Each
+// refuses all three writes, and post_report keeps the reason in the state
+// file, where the workflow's report check finds it.
+const FILE_ISSUE = {
+  finding: "R1-02",
+  title: "Validate the redirect target",
+  outcome: "Redirects are validated.",
+  acceptance: "- [ ] A redirect to a private address is refused",
+};
+const filedRule = {
+  match: "issues\\?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=1$",
+  stdout: [],
+};
+for (const [name, over, expected, rules = []] of [
   ["closed", { state: "closed" }, /is now closed; nothing posted/],
   ["merged", { state: "closed", merged: true }, /is now merged; nothing posted/],
   ["back in draft", { draft: true }, /converted to a draft/],
@@ -216,65 +283,60 @@ for (const [name, over, expected] of [
     /retargeted from main to develop/,
   ],
   ["pushed to", { head: { sha: "f".repeat(40) } }, /head moved to f{40}/],
-]) {
-  test(`post_report and inline_comment refuse when the pull request was ${name}`, async (t) => {
-    const f = reviewFixture(t);
-    const server = await startServer(t, {
-      mode: "review",
-      env: f.env,
-      rules: [prRule(f.pull(typeof over === "function" ? over(f) : over)), postRule("u")],
-    });
-    const report = await server.call("post_report", { body: REPORT(f.base, f.head) });
-    assert.equal(report.isError, true);
-    assert.match(report.text, expected);
-    const inline = await server.call("inline_comment", { path: "b.txt", line: 1, body: "x" });
-    assert.equal(inline.isError, true);
-    assert.match(inline.text, expected);
-    assert.equal(posts(server).length, 0);
-  });
-}
-
-test("a base push that keeps the merge base leaves the run current", async (t) => {
-  const f = reviewFixture(t);
-  const moved = "c".repeat(40);
-  const server = await startServer(t, {
-    mode: "review",
-    env: f.env,
-    rules: [
-      prRule(f.pull({ base: { ref: "main", sha: moved } })),
-      {
-        match: `^api --method GET repos/acme/widgets/compare/${moved}\\.\\.\\.${f.head}$`,
-        stdout: { merge_base_commit: { sha: f.base } },
-      },
-      postRule("u"),
-    ],
-  });
-  const r = await server.call("post_report", { body: REPORT(f.base, f.head) });
-  assert.equal(r.isError, false, r.text);
-});
-
-test("a base push that moves the merge base makes the run stale", async (t) => {
-  const f = reviewFixture(t);
-  const moved = "c".repeat(40);
-  const server = await startServer(t, {
-    mode: "review",
-    env: f.env,
-    rules: [
-      prRule(f.pull({ base: { ref: "main", sha: moved } })),
+  [
+    "moved by a base push that moves the merge base",
+    { base: { ref: "main", sha: "c".repeat(40) } },
+    /moved to c{40} after this run diffed against [0-9a-f]{40}, and the pull request's diff changed/,
+    [
       {
         match: "^api --method GET repos/acme/widgets/compare/",
         stdout: { merge_base_commit: { sha: "d".repeat(40) } },
       },
-      postRule("u"),
     ],
+  ],
+]) {
+  test(`post_report, inline_comment and file_issue refuse when the pull request was ${name}`, async (t) => {
+    const f = reviewFixture(t);
+    const state = path.join(tempDir(t), "agent-kit-state.json");
+    const server = await startServer(t, {
+      mode: "review",
+      env: { ...f.env, STATE_FILE: state },
+      rules: [prRule(f.pull(over)), ...rules, filedRule, postRule("u")],
+    });
+    assert.equal((await server.call("pr")).isError, false);
+    const inline = await server.call("inline_comment", { path: "b.txt", line: 1, body: "x" });
+    assert.equal(inline.isError, true);
+    assert.match(inline.text, expected);
+    const filed = await server.call("file_issue", FILE_ISSUE);
+    assert.equal(filed.isError, true);
+    assert.match(filed.text, expected);
+    // Neither of those keeps a reason: only a refused report ends the run
+    // superseded.
+    assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).stale, undefined);
+    const report = await server.call("post_report", { body: BODY });
+    assert.equal(report.isError, true);
+    assert.match(report.text, expected);
+    assert.equal(posts(server).length, 0);
+    const kept = JSON.parse(fs.readFileSync(state, "utf8"));
+    assert.equal(kept.stale, report.text);
+    assert.equal(kept.report, false);
   });
-  const r = await server.call("post_report", { body: REPORT(f.base, f.head) });
-  assert.equal(r.isError, true);
-  assert.match(
-    r.text,
-    /moved to c{40} after this run diffed against [0-9a-f]{40}, and the pull request's diff changed/,
-  );
-  assert.equal(posts(server).length, 0);
+}
+
+test("a base push that keeps the merge base leaves the run current, and the report names the diffed base", async (t) => {
+  const f = reviewFixture(t);
+  const moved = "c".repeat(40);
+  const server = await reviewing(t, f, [
+    prRule(f.pull({ base: { ref: "main", sha: moved } })),
+    {
+      match: `^api --method GET repos/acme/widgets/compare/${moved}\\.\\.\\.${f.head}$`,
+      stdout: { merge_base_commit: { sha: f.base } },
+    },
+    postRule("u"),
+  ]);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, false, r.text);
+  assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f)));
 });
 
 test("inline_comment checks its arguments and posts on the reviewed head", async (t) => {

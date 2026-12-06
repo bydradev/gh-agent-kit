@@ -514,42 +514,60 @@ function fetchReviewedBase(sha) {
   }
   return hasCommit(sha) ? null : "fetching it by sha did not bring it in";
 }
-// The four lines the workflow's report check requires, each exactly one
-// plain line of its own (a bullet or bold form does not count, and the
-// check would fail the run after the report is posted).
-const REPORT_LINES = [
-  [
-    "Closes reviewed",
-    /^Closes reviewed: (none|([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+(, ([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+)*)$/,
-  ],
-  ["Base reviewed", /^Base reviewed: \S+ at [0-9a-f]{40}$/],
-  ["Title reviewed", /^Title reviewed: [^\n]+$/],
-  ["Head reviewed", /^Head reviewed: [0-9a-f]{40}$/],
-];
-// A reviewed line's text after its name, line by line on "\n" as the
-// workflow's grep reads them (JavaScript's ^ and $ would also break at a
-// line or paragraph separator, which a title can hold).
-const reviewedLine = (body, name) =>
-  body
+// The issue numbers a pull request body closes, as the workflow's refs()
+// reads them, step for step, so the server and the workflow agree on one
+// list (a test runs one set of cases through both): grep -oiE with the
+// pattern below, line by line, then its three seds, then this
+// repository's own name dropped (case-insensitively), sorted and unique.
+// grep's \b and [[:space:]] are the runner's UTF-8 locale's: a letter,
+// digit or underscore before the keyword is no boundary, and the space
+// never crosses a line.
+const CLOSING_REF =
+  /(?<![\p{L}\p{N}_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[ \t\v\f\r]+(?:(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/)[0-9]+/giu;
+function closingRefs(body) {
+  const found = [];
+  for (const line of String(body ?? "").split("\n"))
+    for (const [m] of line.matchAll(CLOSING_REF)) {
+      let ref = m;
+      const url = /^.*https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([0-9]+)$/.exec(ref);
+      if (url) ref = `${url[1]}#${url[2]}`;
+      else {
+        const named = /^.*[ \t\v\f\r\n]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/.exec(ref);
+        if (named) ref = named[1];
+        else {
+          const bare = /^.*[ \t\v\f\r\n]#([0-9]+)$/.exec(ref);
+          if (bare) ref = `#${bare[1]}`;
+        }
+      }
+      if (ref.toLowerCase().startsWith(`${repo.toLowerCase()}#`)) ref = ref.slice(repo.length);
+      found.push(ref);
+    }
+  return [...new Set(found)].sort();
+}
+const sameRefs = (a, b) => a.length === b.length && a.every((r, i) => r === b[i]);
+// The four reviewed lines, which post_report writes itself from what the
+// run read: the title and closing references the pr tool last served
+// (kept in the state file), the base branch and commit this run diffed
+// against, and the head it checked out. A line of the model's that starts
+// like one of them (in any case, after any indent, quote, list or
+// emphasis marker) is dropped, and so is any "<!-- pr-review" marker it
+// wrote, so the report carries the server's lines and marker alone.
+const REVIEWED_LIKE = /^[\s>*_+-]*(closes|base|title|head) reviewed\b/i;
+function withoutReviewedLines(body) {
+  let out = body
     .split("\n")
-    .find((l) => l.startsWith(`${name}: `))
-    .slice(name.length + 2);
-function reportLineProblem(body) {
-  const lines = body.split("\n");
-  for (const [name, re] of REPORT_LINES) {
-    // Every line with the prefix counts, well-formed or not: the workflow
-    // reads them all, so a malformed one beside a valid one fails it.
-    const prefixed = lines.filter((l) => l.startsWith(`${name}:`)).length;
-    const valid = lines.filter((l) => re.test(l)).length;
-    if (prefixed !== 1 || valid !== 1)
-      return `the report must carry exactly one plain "${name}: ..." line of its own, at the start of a line, not a list item and not bold (found ${prefixed} such line(s), ${valid} well-formed); the four lines are "Closes reviewed: none" (or the closed issues), "Base reviewed: <base branch> at <40-hex base_sha>", "Title reviewed: <the title verbatim>" and "Head reviewed: <40-hex head>"`;
+    .filter((l) => !REVIEWED_LIKE.test(l))
+    .join("\n");
+  for (let prev; prev !== out;) {
+    prev = out;
+    out = out.replace(/<!--\s*pr-review[\s\S]*?-->/g, "").replace(/<!--\s*pr-review/g, "");
   }
-  return null;
+  return out;
 }
 // The issue tools read this repository only. A closing reference to
 // another repository's issue is named in the report as not read.
 const NOT_READ =
-  "name it in Closes reviewed, and say in the report that it was not read and its criteria are not checkable";
+  "post_report names it in Closes reviewed; say in the report that it was not read and its criteria are not checkable";
 function repoOption(r) {
   if (r === undefined) return null;
   if (typeof r === "string" && r.toLowerCase() === repo.toLowerCase())
@@ -801,15 +819,20 @@ const issueText = (i) =>
 const reviewTools = {
   pr: {
     description:
-      "The pull request: number, title, body, base (the branch this run diffs against, fixed when it started), base_sha (that branch's commit the diff is against, for the Base reviewed line), head (the commit this run checked out and diffs, for the Head reviewed line), live_head and live_base (the pull request's head and base now; when either differs, or the base moved in a way that changes the pull request's diff (its merge base with the head), or the pull request closed or went back to draft, the run is stale and post_report and inline_comment refuse), draft, author; a long body comes in pages.",
+      "The pull request: number, title, body, closes (the issues the body closes, in the forms GitHub links, this repository's as #n), base (the branch this run diffs against, fixed when it started), base_sha (that branch's commit the diff is against), head (the commit this run checked out and diffs), live_head and live_base (the pull request's head and base now; when either differs, or the base moved in a way that changes the pull request's diff (its merge base with the head), or the pull request closed or went back to draft, the run is stale and post_report, inline_comment and file_issue refuse), draft, author; a long body comes in pages. The server keeps the title and closes it served last: post_report writes them into the report's Title reviewed and Closes reviewed lines, with base, base_sha and head in Base reviewed and Head reviewed.",
     schema: { type: "object", properties: { ...pageProp }, additionalProperties: false },
     run: ({ page }) => {
       const p = getJson(`repos/${repo}/pulls/${pr}`);
+      const closes = closingRefs(p.body);
+      // What the report's Title and Closes reviewed lines will say: what
+      // this run read, not what the pull request says when it posts.
+      record({ pr_title: p.title, pr_closes: closes });
       return text(
         {
           number: p.number,
           title: p.title,
           body: p.body,
+          closes,
           base: env.BASE,
           base_sha: git(["rev-parse", `origin/${env.BASE}`]).trim(),
           head: env.HEAD_SHA,
@@ -1274,7 +1297,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      "Post the round's report as one comment on this pull request. Allowed once per run; it cannot edit or delete. The body must carry the four plain reviewed lines (Closes, Base, Title, Head reviewed), one each at the start of a line, or the post is refused. The server appends a hidden marker naming this workflow run, which the workflow's report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one; the Title reviewed line must be the pull request's title verbatim.",
+      "Post the round's report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out, and drops any line of the body's that starts like one of them. It refuses when pr was not called in this run, or when the pull request's title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow's report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.",
     schema: {
       type: "object",
       properties: { body: { type: "string" } },
@@ -1286,34 +1309,43 @@ const reviewTools = {
       if (typeof body !== "string" || body.trim() === "")
         return fail("body must be non-empty text");
       // Line endings as the workflow's grep reads them.
-      body = body.replace(/\r\n?/g, "\n");
-      const problem = reportLineProblem(body);
+      body = withoutReviewedLines(body.replace(/\r\n?/g, "\n")).trimEnd();
+      if (body.trim() === "") return fail("body must be non-empty text besides the reviewed lines");
+      // The workflow checks the report's lines against the live pull
+      // request, so a stale run must end without a report. The reason is
+      // kept in the state file, where the workflow's report check finds
+      // it: such a run ends superseded, not failed, and leaves the verdict
+      // to the run the change started.
+      const why = stale();
+      if (why) {
+        record({ stale: why });
+        return fail(why);
+      }
+      if (runState.pr_title === undefined)
+        return fail(
+          "call the pr tool first: the report's Title reviewed and Closes reviewed lines are the title and closing references it served in this run",
+        );
+      // The title and closing references the run read must still be the
+      // pull request's: a report that named others would describe a change
+      // the run never saw.
+      const live = getJson(`repos/${repo}/pulls/${pr}`);
+      const liveCloses = closingRefs(live.body);
+      if (live.title !== runState.pr_title || !sameRefs(liveCloses, runState.pr_closes || []))
+        return fail(
+          `the pull request's ${live.title !== runState.pr_title ? "title" : "closing references"} changed since the pr tool served them; nothing posted. Call pr again, check the report against the change (a new closing reference's issue too), then post again`,
+        );
+      // Each line quieted as the body is, and kept in the state file as
+      // posted, so the workflow can tell the server's lines from others.
+      const lines = {
+        closes: `Closes reviewed: ${runState.pr_closes && runState.pr_closes.length ? runState.pr_closes.join(", ") : "none"}`,
+        base: `Base reviewed: ${env.BASE} at ${git(["rev-parse", `origin/${env.BASE}`]).trim()}`,
+        title: `Title reviewed: ${runState.pr_title}`,
+        head: `Head reviewed: ${env.HEAD_SHA}`,
+      };
+      for (const k of Object.keys(lines)) lines[k] = noMentions(lines[k]);
+      body = `${noMentions(body)}\n\n${Object.values(lines).join("\n")}`;
+      const problem = contentProblem([["body", body]]);
       if (problem) return fail(problem);
-      // The Base reviewed line names the commit this run diffed against,
-      // which range_diff may later fetch by sha, so no other commit.
-      const diffedBase = `${env.BASE} at ${git(["rev-parse", `origin/${env.BASE}`]).trim()}`;
-      const named = reviewedLine(body, "Base reviewed");
-      if (named !== diffedBase)
-        return fail(
-          `the Base reviewed line must read "Base reviewed: ${diffedBase}" (the pr tool's base and base_sha), not "Base reviewed: ${named}"`,
-        );
-      // The workflow checks the report's head and base lines against the
-      // live pull request, so a stale run must end without a report.
-      const why = stale() || contentProblem([["body", body]]);
-      if (why) return fail(why);
-      // The title is the one free-text reviewed line, so it must be the
-      // pull request's own. Like the rest of the report it is posted with
-      // its mentions quieted, and the workflow drops the zero-width spaces
-      // on both sides before it compares the reviewed lines with the pull
-      // request, so they are dropped here too (a title copied from a filed
-      // issue's may hold them).
-      const title = getJson(`repos/${repo}/pulls/${pr}`).title;
-      const reviewedTitle = reviewedLine(body, "Title reviewed");
-      const bare = (x) => x.replaceAll("\u200b", "");
-      if (bare(reviewedTitle) !== bare(title))
-        return fail(
-          `the Title reviewed line must read "Title reviewed: ${title}" (the pull request's title, verbatim), not "Title reviewed: ${reviewedTitle}"`,
-        );
       const r = gh(
         [
           "api",
@@ -1325,11 +1357,11 @@ const reviewTools = {
           "--jq",
           ".html_url",
         ],
-        `${noMentions(body.trimEnd())}\n\n<!-- pr-review run ${env.GITHUB_RUN_ID}.${env.GITHUB_RUN_ATTEMPT} -->\n`,
+        `${body}\n\n<!-- pr-review run ${env.GITHUB_RUN_ID}.${env.GITHUB_RUN_ATTEMPT} -->\n`,
       );
       // Set once the post succeeded (calls run one at a time), so a
       // rejected request can be retried without a duplicate.
-      record({ report: true });
+      record({ report: true, posted: lines });
       return text(`posted ${r}`);
     },
   },
