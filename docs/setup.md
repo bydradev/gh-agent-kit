@@ -750,7 +750,7 @@ offers named tools:
 
 | Run | Reads | Writes |
 | --- | --- | --- |
-| Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`), all refused once the head moves; the workflow, not the model, then sets the verdict check |
+| Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`), all refused once the pull request changes under the run (closed, back in draft, retargeted, a new head, or a base move that changes its diff); the server, not the model, writes the report's reviewed lines, and the workflow, not the model, then sets the verdict check |
 | Triage (one issue) | The issue, its comments, other issues and pull requests, repository metadata; a comment on the issue, another issue, or the title of an issue or pull request it lists, by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld, and a pull request by such an author never counts as closing the issue | Named label moves on that issue (never `agent:approved` or `requested`), one comment |
 | Sweep | The list of eligible issues the workflow computed | One `issue-triage` dispatch per listed issue, on the current branch, queued by the server and started after the model's run by a job of its own that runs no model, which checks each issue's state again first; it is the only job with `actions: write`. A sweep cancelled before that job starts none, and the next sweep lists them again. When the job fails to start some, leave them to the next sweep, or start each that still needs triage by hand on the sweep's branch (`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`, as the error spells out) rather than re-running the job, which would start every queued issue again and cancel the runs already going |
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
@@ -904,10 +904,9 @@ The workflows also:
   link whose path holds an `@` (an npm scope, say), may carry it, and a
   suggestion that holds an `@`, or a character reference for one, would
   commit it: `inline_comment` tells the model to describe such a change
-  in words. The report's reviewed lines get the space too: the server
-  refuses a `Title reviewed:` line that is not the pull request's title,
-  and the workflow drops the spaces on both sides before it compares the
-  lines with the pull request. A reference to an issue in
+  in words. The report's reviewed lines, which the server writes, get the
+  space too, and the workflow drops the spaces on both sides before it
+  compares the lines with the pull request. A reference to an issue in
   another repository (`owner/repo#n`) is still linked, and adds a
   "mentioned this" entry to that issue;
 - run only on same-repository heads, never on forks, and skip Dependabot
@@ -937,7 +936,9 @@ The workflows also:
   against the base is beyond those limits (files without a text
   diff are the exception above: passed unread and named in the record);
 - fail the run when the model ended in error or posted no report, so a
-  skipped review never shows as a green check;
+  skipped review never shows as a green check, unless the pull request
+  changed under the review and the run ended superseded ([The verdict
+  check](#the-verdict-check));
 - on a public repository that ships a public-content check, refuse any
   report, inline finding, filed issue or triage comment the check finds
   something in, and withhold any security scan finding or log text it
@@ -1019,7 +1020,8 @@ unchecked.
 ## The verdict check
 
 After the report check passes, `pr-review` records the verdict as a check
-run named `pr-review verdict` on the reviewed head, from the heading of the
+run named `pr-review verdict` on the reviewed head (unless the run ended
+superseded, below), from the heading of the
 report this run posted (an addendum's heading carries the verdict that
 stands after it; an addendum without one, from a base branch whose skill
 predates that, keeps the verdict of the report before it):
@@ -1047,6 +1049,36 @@ refuses, a run a skip check stops and a run cancelled before it decides
 (a newer run of the pull request took over, or someone stopped it) leave
 the verdict as it was. Only a report's heading counts: its first line that
 starts `## Review R`.
+
+The report ends with four *reviewed* lines, which the server writes, not
+the model: `Title reviewed` and `Closes reviewed` are the title and the
+closing references the `pr` tool last served in the run, `Base reviewed`
+the base branch and commit the run diffed against, and `Head reviewed` the
+commit it checked out. A line of the model's that looks like one of them
+is dropped. The server refuses to post when the run never called `pr`, or
+when the pull request's title or closing references changed since `pr`
+served them (the model reads `pr` again and checks the change first). The
+report check then compares the four lines with the pull request as it is
+when the run ends.
+
+A run ends **superseded**, not failed, when the pull request changed under
+it: the server refused its report because the pull request was closed,
+went back to draft, was retargeted, got a new head, or had its base move
+in a way that changes the diff; or its report was posted and the title,
+the closing references, the base (by the same merge-base rule) or the head
+changed before the check. Such a run passes, and records `action_required`
+("Superseded: the pull request changed during the review", with the
+reason) on the head it reviewed, never its report's verdict: it leaves the
+verdict to the next run. The event that made the change starts that run
+as it always did (a push, a title or base edit, a body edit that changed
+the closing references); a base push or a closing raises none, so the next
+event, or a dispatch, does. The skip checks of later events never count a
+superseded run as a review, in mode `open` either: a push that lands
+during a review is reviewed. Until the next run's verdict, the pull
+request's head has no passing verdict check, so a required one blocks
+the merge until then. With a base-branch server from before this
+change (a target mid-update), the model writes the lines and a mismatch
+fails the run, as before.
 
 The `pr-review` check itself says whether the run worked; this one says
 what the reviewer concluded. Branch protection (or a ruleset) can require

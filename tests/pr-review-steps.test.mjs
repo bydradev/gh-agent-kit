@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
+import { ghCalls, gitRepo, root, startServer, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
@@ -150,21 +150,30 @@ const PULL = {
   head: { sha: HEAD },
 };
 
-function reportCheck(t, comments, pull = PULL, rules = []) {
+// The report check, run with the stub gh. state is the server's state file
+// as the run left it (none: a server that keeps none, or a run that never
+// reached one); script defaults to the workflow's step.
+function reportCheck(t, comments, pull = PULL, rules = [], { state, script, env = {} } = {}) {
   // The installed server writes the run marker, so a report without this
   // run's marker is no report.
-  const script = stepScript(FILE, "Fail when no review report was posted").replaceAll(
+  script = (script ?? stepScript(FILE, "Fail when no review report was posted")).replaceAll(
     "/opt/agent-kit/mcp-server.mjs",
     '"$KIT_SERVER"',
   );
-  return step(t, null, {
+  const dir = tempDir(t);
+  if (state !== undefined)
+    fs.writeFileSync(path.join(dir, "agent-kit-state.json"), JSON.stringify(state) + "\n");
+  const r = step(t, null, {
     script,
+    dir,
     env: {
       GITHUB_RUN_ID: "1001",
       GITHUB_RUN_ATTEMPT: "1",
       LAST_COMMENT_ID: "0",
       STARTED: "2026-01-01T00:00:00Z",
       KIT_SERVER: path.join(root, ".github/scripts/mcp-server.mjs"),
+      EVENT_HEAD: HEAD,
+      ...env,
     },
     rules: [
       { match: "^api --paginate repos/acme/widgets/issues/7/comments --jq", json: comments },
@@ -172,7 +181,19 @@ function reportCheck(t, comments, pull = PULL, rules = []) {
       ...rules,
     ],
   });
+  const reasonFile = path.join(dir, "superseded-reason");
+  return {
+    ...r,
+    superseded: /^SUPERSEDED=true$/m.test(r.written),
+    reason: fs.existsSync(reasonFile) ? fs.readFileSync(reasonFile, "utf8").trim() : null,
+  };
 }
+// The state file of a server that writes the reviewed lines: the lines as
+// it posted them.
+const posted = (over = {}) => {
+  const [closes, base, title, head] = reviewed(over);
+  return { report: true, inline: 0, issues: 0, comment: false, posted: { closes, base, title, head } };
+};
 
 test("pr-review.yml: the report check passes a report whose reviewed lines match the pull request", (t) => {
   // A comment that is not the bot's never counts, even with this run's
@@ -213,13 +234,17 @@ test("pr-review.yml: the run fails on a missing, doubled or malformed reviewed l
   }
 });
 
-test("pr-review.yml: the run fails when the reviewed lines do not describe the pull request", (t) => {
-  for (const [over, what] of [
+// A server from before #132 leaves the model's lines and no record of them
+// in its state file: lines that do not describe the pull request fail the
+// run, as they always did, since they may be the model's mistake.
+test("pr-review.yml: the run fails when the model's reviewed lines do not describe the pull request", (t) => {
+  for (const [over, what, pull = PULL] of [
     [
       { title: "Title reviewed: fix: something else" },
       /title \[fix: something else\] vs \[fix: page the listing\]/,
     ],
-    [{ head: `Head reviewed: ${"c".repeat(40)}` }, /head \[c{40}\] vs \[a{40}\]/],
+    // The head the run reviewed, but the pull request's head moved since.
+    [{}, /head \[a{40}\] vs \[c{40}\]/, { ...PULL, head: { sha: "c".repeat(40) } }],
     [{ closes: "Closes reviewed: none" }, /closes \[\] vs \[#12 \]/],
     [{ closes: "Closes reviewed: #12, #13" }, /closes \[#12 #13 \] vs \[#12 \]/],
     [
@@ -227,10 +252,11 @@ test("pr-review.yml: the run fails when the reviewed lines do not describe the p
       /base \[develop at b{40}\] vs \[main at b{40}\]/,
     ],
   ]) {
-    const r = reportCheck(t, [bot(1, report(reviewed(over)))]);
+    const r = reportCheck(t, [bot(1, report(reviewed(over)))], pull);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stdout, /::error::the report's reviewed lines do not describe the pull request/);
     assert.match(r.stdout, what);
+    assert.equal(r.superseded, false);
   }
   // This repository's own name on a closing reference is the same issue.
   const named = reportCheck(t, [
@@ -260,20 +286,112 @@ test("pr-review.yml: a base commit that moved is accepted only when the merge ba
   const moved = reportCheck(t, [bot(1, report(lines))], PULL, compare("e".repeat(40), "f".repeat(40)));
   assert.equal(moved.status, 1, moved.stdout + moved.stderr);
   assert.match(moved.stdout, /base \[main at d{40}\] vs \[main at b{40}\]/);
+  // Lines the server wrote: the same rule decides, and a moved merge base
+  // supersedes the run instead of failing it.
+  const keptServer = reportCheck(t, [bot(1, report(lines))], PULL, compare("e".repeat(40), "e".repeat(40)), {
+    state: posted({ base: `Base reviewed: main at ${reviewedBase}` }),
+  });
+  assert.equal(keptServer.status, 0, keptServer.stdout + keptServer.stderr);
+  assert.equal(keptServer.superseded, false);
+  const movedServer = reportCheck(t, [bot(1, report(lines))], PULL, compare("e".repeat(40), "f".repeat(40)), {
+    state: posted({ base: `Base reviewed: main at ${reviewedBase}` }),
+  });
+  assert.equal(movedServer.status, 0, movedServer.stdout + movedServer.stderr);
+  assert.equal(movedServer.reason, "the pull request's base changed after the report was posted");
+});
+
+// ---------- the server-written lines and a superseded run (#132) ----------
+
+test("pr-review.yml: the head line must be the head this run reviewed, whoever wrote it", (t) => {
+  const other = `Head reviewed: ${"c".repeat(40)}`;
+  for (const state of [undefined, posted({ head: other })]) {
+    const r = reportCheck(t, [bot(1, report(reviewed({ head: other })))], { ...PULL, head: { sha: "c".repeat(40) } }, [], { state });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /::error::the report's Head reviewed line names c{40}, but this run reviewed a{40}/);
+    oneError(r.stdout);
+  }
+  // A dispatch's head is the one its checkout step wrote to HEAD_SHA.
+  const dispatched = reportCheck(t, [bot(1, report(reviewed()))], PULL, [], {
+    env: { EVENT_HEAD: "", HEAD_SHA: HEAD },
+  });
+  assert.equal(dispatched.status, 0, dispatched.stdout + dispatched.stderr);
+});
+
+test("pr-review.yml: a report the server wrote must carry exactly the lines it wrote", (t) => {
+  const ok = reportCheck(t, [bot(1, report(reviewed()))], PULL, [], { state: posted() });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(ok.superseded, false);
+  assert.equal(ok.written, "");
+  for (const [name, state, lines] of [
+    ["another title than the server's", posted({ title: "Title reviewed: fix: page it" }), reviewed()],
+    ["a second, malformed head line", posted(), [...reviewed(), "Head reviewed: abc"]],
+  ]) {
+    const r = reportCheck(t, [bot(1, report(lines))], PULL, [], { state });
+    assert.equal(r.status, 1, `${name}: ${r.stdout}`);
+    assert.match(r.stdout, /::error::the report's '(Title|Head) reviewed:' line is not the one the server wrote/, name);
+    oneError(r.stdout);
+    assert.equal(r.superseded, false, name);
+  }
+});
+
+test("pr-review.yml: a title, closing reference, base or head that changed after the server's report supersedes the run", (t) => {
+  const moved = "c".repeat(40);
+  for (const [what, pull, rules = []] of [
+    ["title", { ...PULL, title: "fix: page the listing faster" }],
+    ["closing references", { ...PULL, body: "Closes #12\n\nFixes #13" }],
+    ["base", { ...PULL, base: { ref: "develop", sha: BASE_SHA } }],
+    ["head", { ...PULL, head: { sha: moved } }, [
+      { match: `^api --method GET repos/acme/widgets/compare/`, stdout: "x\n" },
+    ]],
+  ]) {
+    const r = reportCheck(t, [bot(1, report(reviewed()))], pull, rules, { state: posted() });
+    assert.equal(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /::error::/, what);
+    assert.ok(r.superseded, `${what}: ${r.written}`);
+    assert.equal(r.reason, `the pull request's ${what} changed after the report was posted`);
+    // The live pull request is still what the lines are compared with: the
+    // same report from a server that wrote no record fails the run.
+    const legacy = reportCheck(t, [bot(1, report(reviewed()))], pull, rules);
+    assert.equal(legacy.status, 1, `${what}: ${legacy.stdout}`);
+    assert.equal(legacy.superseded, false, what);
+  }
+});
+
+test("pr-review.yml: a run whose report the server refused as stale ends superseded; one that posted none otherwise fails", (t) => {
+  const stale = `the pull request's head moved to ${"c".repeat(40)} after this run checked out ${HEAD}; nothing posted, the new head needs its own run`;
+  const none = [bot(1, report(reviewed(), "<!-- pr-review run 999.1 -->"))];
+  const r = reportCheck(t, none, PULL, [], { state: { report: false, inline: 0, issues: 0, comment: false, stale } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.superseded, r.written);
+  assert.equal(r.reason, `the server refused the report because the pull request changed during the review: ${stale}`);
+  for (const [name, state] of [
+    ["no state file", undefined],
+    ["a state file with no refusal", { report: false, inline: 2, issues: 0, comment: false }],
+    ["an empty refusal", { report: false, stale: "" }],
+  ]) {
+    const failed = reportCheck(t, none, PULL, [], { state });
+    assert.equal(failed.status, 1, `${name}: ${failed.stdout}`);
+    assert.match(failed.stdout, /::error::the reviewer posted no report on pull request 7/, name);
+    assert.equal(failed.superseded, false, name);
+  }
 });
 
 // ---------- the verdict check ----------
 
 // Each comment is a body the bot posted, or { login, body } for one by
 // someone else; the step's own filter picks the bot's reports.
-function verdict(t, comments) {
+function verdict(t, comments, { superseded } = {}) {
+  const dir = tempDir(t);
+  if (superseded !== undefined) fs.writeFileSync(path.join(dir, "superseded-reason"), `${superseded}\n`);
   const r = step(t, "Record the verdict as a check run", {
+    dir,
     env: {
       GITHUB_RUN_ID: "1001",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_SERVER_URL: "https://github.com",
       VERDICT_CHECK_ID: "55",
       EVENT_HEAD: HEAD,
+      ...(superseded !== undefined ? { SUPERSEDED: "true" } : {}),
     },
     rules: [
       {
@@ -310,6 +428,22 @@ test("pr-review.yml: the verdict check passes only on No blocking findings", (t)
       heading,
     );
   }
+});
+
+test("pr-review.yml: a superseded run records action_required with the reason, not its report's verdict", (t) => {
+  const why = "the pull request's title changed after the report was posted";
+  const check = verdict(t, [mine("## Review R2: No blocking findings")], { superseded: why });
+  assert.deepEqual(
+    [check.status, check.conclusion, check.output.title],
+    ["completed", "action_required", "Superseded: the pull request changed during the review"],
+  );
+  assert.match(check.output.summary, new RegExp(`^No verdict on \`a{40}\` from this run: ${why}\\. `));
+  assert.match(check.output.summary, /on the pull request as the run read it: \[the report\]\(https:\/\/github\.com\/acme\/widgets\/pull\/7#c1\)\.$/);
+  // A run the server refused to let post has no report to link.
+  const refused = verdict(t, [], { superseded: "the server refused the report" });
+  assert.equal(refused.conclusion, "action_required");
+  assert.doesNotMatch(refused.output.summary, /\[the report\]/);
+  assert.equal(refused.details_url, "https://github.com/acme/widgets/pull/7");
 });
 
 test("pr-review.yml: the verdict comes from the bot's report, not a comment with its marker", (t) => {
@@ -375,6 +509,7 @@ function legacyCheck(t, server, comments) {
       LAST_COMMENT_ID: "50",
       STARTED: "2026-01-01T00:00:00Z",
       KIT_SERVER: kit,
+      EVENT_HEAD: HEAD,
     },
     rules: [
       { match: "^api --paginate repos/acme/widgets/issues/7/comments --jq", json: comments },
@@ -452,4 +587,72 @@ test("pr-review.yml: a verdict with no report of this run links no report", (t) 
   assert.equal(check.conclusion, "success");
   assert.doesNotMatch(check.output.summary, /See \[the report\]/);
   assert.equal(check.details_url, "https://github.com/acme/widgets/pull/7");
+});
+
+// ---------- a target mid-update runs a mixed pair (#132) ----------
+
+const BEFORE_132 = () => fs.readFileSync(path.join(root, "tests/fixtures/report-check-before-132.sh"), "utf8");
+
+// The current server, posting a report for a pull request whose base and
+// head are real commits; returns what it posted and its state file.
+async function serverReport(t) {
+  const repo = gitRepo(t);
+  const base = repo.commit("a.txt", "a\n", "base");
+  repo.git("checkout", "-q", "-b", "feature");
+  const head = repo.commit("b.txt", "b\n", "feature");
+  repo.git("update-ref", "refs/remotes/origin/main", base);
+  const pull = {
+    ...PULL,
+    // A mention, which the server quiets in the line it writes and both
+    // checks compare without the space.
+    title: "fix: page the listing for @dra",
+    number: 7,
+    state: "open",
+    draft: false,
+    user: { login: "dev" },
+    base: { ref: "main", sha: base },
+    head: { sha: head },
+  };
+  const state = path.join(tempDir(t), "agent-kit-state.json");
+  const server = await startServer(t, {
+    mode: "review",
+    env: { PR: "7", HEAD_SHA: head, BASE: "main", GITHUB_WORKSPACE: repo.dir, STATE_FILE: state },
+    rules: [
+      { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: pull },
+      { match: "^api -X POST ", stdout: "https://github.com/acme/widgets/pull/7#c1" },
+    ],
+  });
+  assert.equal((await server.call("pr")).isError, false);
+  const r = await server.call("post_report", { body: "## Review R1: No blocking findings\n\nBody." });
+  assert.equal(r.isError, false, r.text);
+  const body = ghCalls(server).find((c) => c.args.includes("POST")).stdin;
+  return { pull, head, body, state: JSON.parse(fs.readFileSync(state, "utf8")) };
+}
+
+test("pr-review.yml: the current server's report passes the current check and the one from before #132", async (t) => {
+  const { pull, head, body, state } = await serverReport(t);
+  const comments = [bot(1, body)];
+  const env = { EVENT_HEAD: head };
+  const current = reportCheck(t, comments, pull, [], { state, env });
+  assert.equal(current.status, 0, current.stdout + current.stderr);
+  assert.equal(current.superseded, false);
+  const before = reportCheck(t, comments, pull, [], { state, env, script: BEFORE_132() });
+  assert.equal(before.status, 0, before.stdout + before.stderr);
+  // The check from before #132 compares the lines with the live pull
+  // request too, so a change after the post fails it there, as it did.
+  const changed = { ...pull, title: "fix: another title" };
+  const old = reportCheck(t, comments, changed, [], { state, env, script: BEFORE_132() });
+  assert.equal(old.status, 1, old.stdout);
+  const now = reportCheck(t, comments, changed, [], { state, env });
+  assert.equal(now.status, 0, now.stdout + now.stderr);
+  assert.ok(now.superseded);
+});
+
+test("pr-review.yml: a report from a base-branch server from before #132 passes the current check", (t) => {
+  // That server posts the model's own four lines and the run marker, and
+  // keeps no record of the lines in its state file.
+  const state = { report: true, inline: 0, issues: 0, comment: false };
+  const r = reportCheck(t, [bot(1, report(reviewed()))], PULL, [], { state });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.superseded, false);
 });
