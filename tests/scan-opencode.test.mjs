@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FATAL, MARK, PASSING, annotated } from "./helpers/model-errors.mjs";
+import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { LOG_LINE, MODELS, readEnv, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -1030,7 +1030,7 @@ for (const [step, candidates] of [
       assert.equal(r.messages[1].parts[0].text, PASSING_CARRY_ON, why);
       assert.equal(r.requests.filter((q) => q.request === "POST /session").length, 1, why);
       assert.deepEqual(r.slept, ["60"], why);
-      assert.match(r.stdout, new RegExp(`^::warning::OpenCode Go's request failed \\(${cause}\\), so the run carries on in the same session in 60 s \\(carry-on 1 of 3\\)$`, "m"), why);
+      hasLine(r.stdout, `::warning::OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`, why);
     }
   });
 

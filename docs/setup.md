@@ -769,7 +769,10 @@ allows (all read 2026-10-26 unless a date is given):
   carry-on. When the third carry-on fails too, or once a wait no longer
   fits, the step fails. A refused key, no credit, an unknown model and any error
   the classifier does not know fail at once. The capacity carry-on itself
-  is unchanged.
+  is unchanged, but for one case: in the review and triage, neither
+  carry-on goes on once the MCP server has closed the run on a private
+  repository name; the run fails as a closed run does, its text and log
+  withheld. (The scan and its verification run no MCP server.)
 - The review's prompt says it runs in OpenCode's CLI, so the report's
   *Reviewer* line names OpenCode; a later round finds earlier reports by
   either runner.

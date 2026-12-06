@@ -1689,7 +1689,10 @@ jobs:
               "$RUNNER_TEMP/opencode-attempt-events.jsonl" | model_error_class)
             session=$(jq -rs 'map(.sessionID // empty | strings) | first // empty' "$RESULT")
             left=$(( KIT_REVIEW_MAX_TURNS - $(jq -s 'map(select(.type == "step_start")) | length' "$RESULT") ))
-            if [ -z "$session" ] || [ "$left" -le 0 ] || { [ -z "$pause" ] && ! model_error_carries "$cause"; }; then
+            # A run the server closed on a private repository name is not
+            # carried on, after any error: the check after the loop fails it.
+            closed=$(jq -r '.closed // false' "$RUNNER_TEMP/agent-kit-state.json" 2>/dev/null || echo false)
+            if [ "$closed" = true ] || [ -z "$session" ] || [ "$left" -le 0 ] || { [ -z "$pause" ] && ! model_error_carries "$cause"; }; then
               break
             fi
             # A step served in this attempt starts the row again.

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { MARK, annotated } from "./helpers/model-errors.mjs";
+import { MARK, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -259,7 +259,7 @@ exit \${exits[$i]}
         assert.equal(r.status, 0, why + r.stdout + r.stderr);
         assert.equal(r.calls, 2, why);
         assert.deepEqual(r.slept, ["60"], why);
-        assert.match(r.stdout, new RegExp(`^::warning::Claude Code's run ended in error in its first turn with nothing posted \\(${cause.replace(/[()]/g, "\\$&")}\\), so it runs once more in 60 s$`, "m"), why);
+        hasLine(r.stdout, `::warning::Claude Code's run ended in error in its first turn with nothing posted (${cause}), so it runs once more in 60 s`, why);
         // A second failure is final.
         const twice = run(t, "anthropic", keys, "done", undefined, { replies: [firstTurn(text)] });
         assert.equal(twice.status, 1, why + twice.stdout);

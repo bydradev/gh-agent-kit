@@ -32,6 +32,12 @@ export const FATAL = [
   ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
 ];
 
+// `line` is one whole line of stdout, compared as text: no regular
+// expression is built from a variable.
+export function hasLine(stdout, line, label = "") {
+  assert.ok(stdout.split("\n").includes(line), `${label}: no line ${JSON.stringify(line)} in:\n${stdout}`);
+}
+
 // The step's one ::error:: line: it names `cause` and carries none of the
 // provider's text.
 export function annotated(stdout, cause, label = "") {
@@ -59,7 +65,7 @@ export function cliCarryOnTests(test, { file, step, kind, run, done }) {
       assert.equal(r.calls.length, 2, why);
       assert.deepEqual(r.calls[1].args.slice(-3), ["--session", "ses_1", CARRY_ON], why);
       assert.deepEqual(r.slept, ["60"], why);
-      assert.match(r.stdout, new RegExp(`^::warning::OpenCode Go's request failed \\(${cause}\\), so the run carries on in the same session in 60 s \\(carry-on 1 of 3\\)$`, "m"), why);
+      hasLine(r.stdout, `::warning::OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`, why);
       assert.ok(!r.stdout.split("\n").some((l) => l.startsWith("::warning::") && l.includes(MARK)), why);
     }
   });
@@ -84,8 +90,39 @@ export function cliCarryOnTests(test, { file, step, kind, run, done }) {
     const late = run(t, { runs: [{ events: failing(PASSING[0][1]), exit: 1 }], timeout: "15", startedAgo: 450 });
     assert.equal(late.status, 1, late.stdout + late.stderr);
     assert.deepEqual(late.slept, ["60", "120"]);
-    assert.match(late.stdout, new RegExp(`^::warning::OpenCode Go's request failed \\(provider overload or server error\\), and a wait of 180 s would not fit in what KIT_${kind}_TIMEOUT_MINUTES leaves, so the run stops on the error$`, "m"));
+    hasLine(late.stdout, `::warning::OpenCode Go's request failed (provider overload or server error), and a wait of 180 s would not fit in what KIT_${kind}_TIMEOUT_MINUTES leaves, so the run stops on the error`);
     annotated(late.stdout, "time budget");
+  });
+
+  // A run the MCP server closed on a private repository name is not carried
+  // on after any error, a capacity refusal included: it fails as a closed
+  // run does, with its text and log withheld.
+  test(`${file}, ${step}: a run the server closed is not carried on after any error`, (t) => {
+    const withheld = "(withheld: the run closed on a private repository name)";
+    const capacity = { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s) ${MARK}` } };
+    for (const [why, error] of [
+      ["a passing error", PASSING[0][1]],
+      ["a capacity refusal", capacity],
+    ]) {
+      const r = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }], state: { report: false, closed: true } });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.calls.length, 1, why);
+      assert.deepEqual(r.slept, [], why);
+      assert.deepEqual(
+        r.stdout.split("\n").filter((l) => l.startsWith("::error::") || l.startsWith("::warning::")),
+        ["::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld"],
+        why,
+      );
+      hasLine(r.stdout, `errors: ${withheld}`, why);
+      hasLine(r.stdout, `result: ${withheld}`, why);
+      assert.ok(!r.stdout.includes(MARK), why + r.stdout);
+      assert.ok(!r.stdout.includes("OpenCode's log"), why + r.stdout);
+      // Not closed, the same run carries on.
+      const open = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }], state: { report: false, closed: false } });
+      assert.equal(open.status, 0, why + open.stdout + open.stderr);
+      assert.equal(open.calls.length, 2, why);
+      assert.deepEqual(open.slept, ["60"], why);
+    }
   });
 
   test(`${file}, ${step}: an error a wait cannot fix fails at once, naming its class`, (t) => {
