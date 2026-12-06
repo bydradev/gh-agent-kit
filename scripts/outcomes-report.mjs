@@ -91,25 +91,45 @@ const statusOf = (word) => {
   return STATUSES.find((s) => s.toLowerCase() === w) ?? null;
 };
 
+// A status phrase ends there: the line, punctuation, the bold, a separator,
+// or a note on where it was fixed ("Fixed in `abc1234`", "Fixed at
+// `abc1234`", "Fixed for both paths", "Fixed (as R2)", "Fixed as R2");
+// never more words of a title ("Open redirect").
+const PHRASE_END = /^\s*($|[*_\x60·:.,;|)—–]|\s[·—–-]\s|\(|(in|at|as|for)\b)/;
+const startsWithStatus = (s, flags = "i") => {
+  const t = clean(s);
+  const m = new RegExp(STATUS_WORD.source, flags).exec(t);
+  return m && PHRASE_END.test(t.slice(m[0].length)) ? statusOf(m[1]) : null;
+};
+const STATUS_AT_END = new RegExp(String.raw`\s(Not\s+fixed|Partly\s+fixed|${STATUSES.join("|")})\.?\s*$`);
+
 // The status an *Earlier findings* entry gives, read where the template
-// puts it, never from the finding's title: a table cell that holds only a
-// status, or the words straight after the severity (`**R1-01 P1 Fixed**`),
-// or straight after a separator that ends the title (`... · Fixed`).
+// puts it, never from the finding's title: straight after the severity
+// (`**R1-01 P1 Fixed**`), after the area that follows it
+// (`**R1-01 P1 Docs: Fixed.**`, `**R1-01 P2 Docs Fixed**`), or after a
+// separator that ends the title (`... · Fixed`, or its own table cell).
 // "Not fixed" reads as Open.
 export function entryStatus(entry) {
   // A table row's rest is its cells after the severity, joined by " | ",
   // so a status cell is a segment like any other.
   const rest = entry.rest ?? "";
-  const direct = STATUS_WORD.exec(clean(rest));
-  if (direct) {
-    // A status straight after the severity ends its phrase: the bold, the
-    // line, or a separator follow, not more words of a title.
-    const after = clean(rest).slice(direct[0].length);
-    if (/^\s*($|[*_\x60·:.,;|)—–]|\s[·—–-]\s)/.test(after)) return statusOf(direct[1]);
+  const direct = startsWithStatus(rest);
+  if (direct) return direct;
+  // The bold span that opens a list entry, or a heading's text.
+  const bold = /^([^*]*)\*\*/.exec(rest)?.[1] ?? (entry.form === "heading" ? rest : null);
+  if (bold !== null) {
+    const colon = bold.indexOf(": ");
+    // After the area: capitalised, as the template writes a status.
+    if (colon >= 0 && colon < 40) {
+      const after = startsWithStatus(bold.slice(colon + 2), "");
+      if (after) return after;
+    }
+    const end = STATUS_AT_END.exec(bold);
+    if (end) return statusOf(end[1]);
   }
   for (const seg of rest.split(/\s[·|—–]\s|\s-\s/).slice(1)) {
-    const m = /^(Not\s+fixed|Partly\s+fixed|Open|Fixed|Withdrawn|Superseded|Declined|Accepted)(?=$|[\s*_\x60·:.,;)])/.exec(clean(seg));
-    if (m) return statusOf(m[1]);
+    const s = startsWithStatus(seg, "");
+    if (s) return s;
   }
   return null;
 }

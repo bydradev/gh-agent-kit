@@ -153,6 +153,23 @@ test("statuses are read where the template puts them, not from the title", () =>
   // "Not fixed" is Open, never Fixed.
   assert.equal(status("- **R1-01 P1 Reliability** · Not fixed: the trigger remains"), "Open");
   assert.equal(status("| R1-01 | P1 | Not fixed | the trigger remains |"), "Open");
+  // After the area, inside the bold, or with a note on where it was fixed.
+  assert.equal(status("- **R1-01 P2 Docs Fixed** · `docs/setup.md:12` now names the flag."), "Fixed");
+  assert.equal(status("- **R2-01 P3 Docs: Open.** The body still names the old flag."), "Open");
+  assert.equal(status("- **R2-01 P3 Tests: Partly fixed, as R4.** One case is still missing."), "Partly fixed");
+  assert.equal(status("- **R3-01 P3 Fixed in `abc1234`.** The test now covers it."), "Fixed");
+  assert.equal(status("| R1-02 | P2 | Fixed (as R2) | `abc1234` |"), "Fixed");
+  assert.equal(status("| R1-01 | P2 | Fixed as R2 | `abc1234` |"), "Fixed");
+  assert.equal(status("- **R1-01 P2 Docs** · Fixed at `abc1234`. The page now says so."), "Fixed");
+  assert.equal(status("- **R2-01 P1 Fixed for both paths** · `abc1234` adds the check."), "Fixed");
+  assert.equal(status("#### R1-05 P2 Docs: Withdrawn"), "Withdrawn");
+  // A title that starts or ends with a status word in another sense.
+  assert.equal(status("- **R1-01 P1 Security: Open redirect on login** · the guard is missing"), null);
+  assert.equal(status("- **R1-01 P1 Reliability: the retry leaves the socket open** · see below"), null);
+  // After the area or a separator, a status is capitalised as the template
+  // writes it; a lowercase word is the finding's own text.
+  assert.equal(status("- **R1-01 P2 Access: open for any user** · the check is missing"), null);
+  assert.equal(status("- **R1-01 P2 Access** · open for any user, as before"), null);
   // No status anywhere it belongs.
   assert.equal(status("- **R1-01 P1 Reliability** · the fix is still open upstream"), null);
 });
