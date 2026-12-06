@@ -309,20 +309,34 @@ function within(p, dir) {
 // realpathSync keeps the case it is given). For a path that is not there,
 // its deepest existing directory so, and the rest as given. Paths are
 // compared in this form, so that two spellings of one directory compare
-// equal.
+// equal. The path is resolved by the disk as given, never by its string
+// first: the system follows a link before a .. after it (lnk/.. is the
+// link's target's parent), which path.resolve would cancel out.
 function canon(p) {
+  const raw = path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
   const rest = [];
-  for (let cur = path.resolve(p); ;) {
+  for (let cur = raw; ;) {
     try {
       return path.join(fs.realpathSync.native(cur), ...rest);
     } catch {
       const up = path.dirname(cur);
-      if (up === cur) return path.resolve(p);
+      if (up === cur) return path.resolve(raw);
       rest.unshift(path.basename(cur));
       cur = up;
     }
   }
 }
+// Whether a path that is not there names a . or .. segment, whose meaning
+// would depend on links not yet made.
+const dotted = (p) => {
+  if (!p.split(path.sep).some((s) => s === "." || s === "..")) return false;
+  try {
+    fs.realpathSync.native(p);
+    return false;
+  } catch {
+    return true;
+  }
+};
 // Directories no program may come from: the user's repository, whose
 // files the head may have written, and the scan's working directory.
 const untrusted = new Set();
@@ -379,13 +393,13 @@ export function distrustCheckout(cwd) {
 }
 
 // PATH for git and gh themselves (git runs ssh, credential helpers and the
-// like from it): absolute entries outside the untrusted directories.
+// like from it): absolute entries outside the untrusted directories, and
+// none that is not there and holds a . or .. segment.
 const childPath = (value = process.env.PATH ?? "") =>
   value
     .split(path.delimiter)
-    .filter((e) => e && path.isAbsolute(e) && !isUntrusted(e))
+    .filter((e) => e && path.isAbsolute(e) && !dotted(e) && !isUntrusted(e))
     .join(path.delimiter);
-export const childPathFor = childPath;
 
 // A program on PATH, as an absolute real path: only absolute PATH entries,
 // and neither an entry nor the file (after its symlinks) in an untrusted
@@ -394,10 +408,12 @@ export const childPathFor = childPath;
 // null when none is found.
 export function which(name, value = process.env.PATH ?? "") {
   for (const dir of value.split(path.delimiter)) {
-    if (!dir || !path.isAbsolute(dir)) continue;
+    if (!dir || !path.isAbsolute(dir) || dotted(dir)) continue;
     if (isUntrusted(dir)) continue;
     try {
-      const f = path.join(dir, name);
+      // Joined as a string, so that the system resolves any .. after links,
+      // as it does when it runs the program.
+      const f = `${dir}${path.sep}${name}`;
       fs.accessSync(f, fs.constants.X_OK);
       const real = canon(f);
       if (fs.statSync(real).isFile() && !isUntrusted(real)) return real;

@@ -1744,6 +1744,42 @@ test("run from a linked worktree, the main checkout supplies no program either",
   assert.ok(!fs.existsSync(ran), "the main checkout's git ran");
 });
 
+test("a PATH entry whose .. follows a link into the repository is the repository", (t) => {
+  const fx = fixture(t);
+  fs.mkdirSync(path.join(fx.dir, "app"), { recursive: true });
+  const ran = path.join(tempDir(t), "planted-ran");
+  planted(path.join(fx.dir, "bin"), "claude", ran, process.execPath);
+  planted(path.join(fx.dir, "bin"), "ssh", ran, "/bin/true");
+  // outside/lnk/../bin: the system follows lnk, into the repository's app,
+  // then goes up to the repository's bin; outside/bin, which the string
+  // names, is there too and empty.
+  const outside = tempDir(t);
+  fs.mkdirSync(path.join(outside, "bin"));
+  fs.symlinkSync(path.join(fx.dir, "app"), path.join(outside, "lnk"));
+  const entry = `${outside}/lnk/../bin`;
+  assert.ok(fs.existsSync(`${entry}/ssh`));
+  // An entry with .. that is not there is dropped too.
+  const missing = `${outside}/nowhere/../bin`;
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const log = path.join(tempDir(t), "paths");
+  const wrappers = tempDir(t);
+  fs.writeFileSync(path.join(wrappers, "git"), `#!/bin/sh\nprintf '%s\\n' "$PATH" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  const c = localCommand(t, fx, { pathPrefix: [entry, missing, wrappers, path.dirname(fx.claude.stub), ""].join(path.delimiter) });
+  c.argv.splice(c.argv.indexOf("--claude"), 2);
+  const r = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(ran), "a program in the repository ran");
+  const seen = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+  assert.ok(seen.length > 0);
+  for (const p of [...seen, fx.claude.calls()[0].env.PATH]) {
+    const entries = p.split(path.delimiter);
+    assert.ok(!entries.includes(entry) && !entries.includes(missing), p);
+  }
+  // which, alone, passes it over as well.
+  local.distrust(fx.dir);
+  assert.equal(local.which("ssh", entry), null);
+});
+
 test("post runs no git from the repository, and needs git 2.41", (t) => {
   const fx = fixture(t);
   const ran = path.join(tempDir(t), "planted-git-ran");
