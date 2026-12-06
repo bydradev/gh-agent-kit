@@ -185,7 +185,10 @@ Flash about $75 of $80. Jobs on the same Go model share its allowance.
   the level's effect is untested.
 - **Names.** The kit's original repository stays private, as do the other
   repositories the cases come from, so cases are named kit A, private 1,
-  pilot A and so on.
+  pilot A and so on. Backtest cases from private repositories (their pull
+  requests, issues, reports and replay logs) are kept outside this
+  repository, and none is committed here; only the counts and findings
+  the reports quote are.
 
 ## Limits
 
@@ -216,3 +219,28 @@ Flash about $75 of $80. Jobs on the same Go model share its allowance.
 | 2026-10-26 | [Triage models on OpenCode Go](2026-10-26-triage-go-models.md) | Can Qwen3.8 Flash or MiniMax M3.1 Flash replace Sonnet 5.5 for triage? | No: both do worse than DeepSeek |
 | 2026-11-01 | [Review runners on Go's two endpoints](2026-11-01-review-runner-endpoints.md) | Was DeepSeek slow in Claude Code because of Go's Anthropic endpoint or Claude Code's larger prompt? | Neither, this time: Claude Code finished in under 6 minutes; OpenCode's CLI on that endpoint, which drops the model's earlier reasoning, did not finish |
 | 2026-11-26 | [Rule inventory](2026-11-26-rule-inventory.md) | Does every rule in the kit's workflows, server and installer have a test that fails when it alone is switched off? | Phase 1 (the server and `pr-review.yml`): 1,149 of 1,209 rules are caught; phase 2 (`security-scan.yml`): 856 of 917, and 4 of 5 rows found later in `pr-review.yml`; phase 3 (`issue-triage.yml`, `pr-issue-link.yml`, `kit-update-check.yml`): 919 of 971, and all but 3 of 170 rows found later in `pr-review.yml` and `security-scan.yml`; phase 4 (the installer, `sync-labels.sh`, `public-content.mjs`, the other workflows and the rules #108 added): 675 of 700, and all 13 rows found later; the rest are equivalent, unreachable, not rules, or runner provisioning. Follow-up #111: 4 of 5 commands are caught, and the fifth is equivalent. |
+
+## Measuring outcomes
+
+`scripts/outcomes.mjs` (with its parsers in `scripts/outcomes-report.mjs`)
+measures what the kit's review, scan and triage did in a set of
+repositories over a date window: review rounds, the share of reports with
+no new finding, findings by severity and final status, scan outcomes,
+triage results, final-head coverage, and model jobs that failed, reached
+their time limit or were superseded, with their minutes and step
+durations. It makes GET requests only and needs Node 18 or later and a
+token that can read the repositories (`GITHUB_TOKEN`, `GH_TOKEN` or
+`gh auth token`). Neither file is in `kit-manifest.txt`, so no target
+gets them.
+
+```sh
+node scripts/outcomes.mjs --repos-file=<list> --since=2026-10-21 --until=2026-12-04 \
+  --cache=<scratch directory>
+```
+
+The output is aggregated and names no repository, so it can be quoted
+here. `--per-repo` adds a row per repository, naming it: keep that output
+local, keep the list of repositories out of this repository too, and
+delete the cache directory when done. `--json` prints the figures as JSON.
+The baseline the script gave for 2026-10-21 to 2026-12-04 is in
+`docs/current-work.md`.
