@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { cliCarryOnTests } from "./helpers/model-errors.mjs";
+import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -720,15 +720,20 @@ test("pr-review.yml, Run the review on OpenCode: the refusal is the attempt's la
 });
 
 test("pr-review.yml, Run the review on OpenCode: another error, no session or no steps left end the run", (t) => {
-  for (const opts of [
-    { runs: [{ events: sess([{ type: "step_start", part: {} }, { type: "error", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }]), exit: 1 }] },
-    { runs: [{ events: STALL.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] },
-    { runs: [{ events: STALL, exit: 1 }], maxTurns: "1" },
+  // A passing error in place of the refusal.
+  const PASSED = STALL.map((e) => (e.type === "error" ? { ...e, error: PASSING[0][1] } : e));
+  for (const [opts, cause] of [
+    [{ runs: [{ events: sess([{ type: "step_start", part: {} }, { type: "error", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }]), exit: 1 }] }, "key or credit"],
+    [{ runs: [{ events: STALL.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, "capacity refusal"],
+    [{ runs: [{ events: PASSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, "provider overload or server error"],
+    [{ runs: [{ events: STALL, exit: 1 }], maxTurns: "1" }, "capacity refusal"],
+    [{ runs: [{ events: PASSED, exit: 1 }], maxTurns: "1" }, "provider overload or server error"],
   ]) {
     const r = run(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout);
     assert.equal(r.calls.length, 1, JSON.stringify(opts));
     assert.deepEqual(r.slept, [], JSON.stringify(opts));
+    annotated(r.stdout, cause, JSON.stringify(opts));
   }
 });
 

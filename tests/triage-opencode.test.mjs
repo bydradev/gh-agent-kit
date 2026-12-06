@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { cliCarryOnTests } from "./helpers/model-errors.mjs";
+import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -654,20 +654,25 @@ test("issue-triage.yml, Run the triage on OpenCode: the run stops on a refusal w
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: other errors, no session or no steps left end the run", (t) => {
-  for (const [opts, calls] of [
+  // A passing error in place of the refusal.
+  const PASSED = REFUSED.map((e) => (e.type === "error" ? { ...e, error: PASSING[0][1] } : e));
+  for (const [opts, calls, cause] of [
     // Another error.
-    [{ runs: [{ events: [...REFUSED.slice(0, -1), { ...refused(), error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }], exit: 1 }] }, 1],
+    [{ runs: [{ events: [...REFUSED.slice(0, -1), { ...refused(), error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }], exit: 1 }] }, 1, "key or credit"],
     // An earlier refusal is not the attempt's last error.
-    [{ runs: [{ events: [...REFUSED, { type: "error", sessionID: "ses_1", error: { name: "UnknownError" } }], exit: 1 }] }, 1],
+    [{ runs: [{ events: [...REFUSED, { type: "error", sessionID: "ses_1", error: { name: "UnknownError" } }], exit: 1 }] }, 1, "other"],
     // No session to carry on.
-    [{ runs: [{ events: REFUSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1],
+    [{ runs: [{ events: REFUSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1, "capacity refusal"],
+    [{ runs: [{ events: PASSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1, "provider overload or server error"],
     // Every step used.
-    [{ runs: [{ events: REFUSED, exit: 1 }], maxTurns: "2" }, 1],
+    [{ runs: [{ events: REFUSED, exit: 1 }], maxTurns: "2" }, 1, "capacity refusal"],
+    [{ runs: [{ events: PASSED, exit: 1 }], maxTurns: "2" }, 1, "provider overload or server error"],
   ]) {
     const r = run(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout);
     assert.equal(r.calls.length, calls, JSON.stringify(opts));
     assert.deepEqual(r.slept, [], JSON.stringify(opts));
+    annotated(r.stdout, cause, JSON.stringify(opts));
   }
 });
 
