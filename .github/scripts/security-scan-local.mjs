@@ -1,0 +1,1983 @@
+#!/usr/bin/env node
+// The security scan run from a local checkout, outside GitHub Actions, with
+// the security-scan workflow's skill, rules, limits and two passes, and no
+// GitHub writes. It needs Node, git 2.40 or later, and the CLI the kit pins
+// (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
+// request, the repository's variables or its default branch, and to post.
+//
+//   node .github/scripts/security-scan-local.mjs [--pr <n>] [--base <branch>] [--head <rev>]
+//     [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
+//     [--max-turns <n>] [--claude <path>] [--opencode <path>] [--allow-unpinned]
+//     [--no-fetch] [--out <file>]
+//   node .github/scripts/security-scan-local.mjs post --result <file> [--dry-run]
+//
+// The scan: the head (HEAD unless --head) against the base branch (the pull
+// request's base with --pr, otherwise the default branch, unless --base),
+// fetched from origin as the workflow fetches it. It prints the findings,
+// writes the result file (--out, or one in the system's temporary
+// directory) and exits 0 for no findings, 2 for findings and 3 for a scan
+// that did not complete; any other status is a scan that did not complete
+// too. `post` puts one comment with a result on its pull request, after the
+// base's public-content check passes its text, and exits 0 when it posted
+// and 3 when it did not. The kit's setup guide (docs/setup.md, "The local
+// security scan") says when a result may stand in for the hosted scan.
+//
+// The workflow's steps this follows are named where each part is. The
+// workflow is not changed to share this code; tests in
+// tests/security-scan-local.test.mjs run its steps and this command on the
+// same fixtures and compare what the model is given and how its answers are
+// handled.
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const EXIT = { CLEAN: 0, FINDINGS: 2, INCOMPLETE: 3 };
+export const RESULT_KIND = "gh-agent-kit local security scan";
+export const COMMENT_MARKER = "<!-- security-scan-local -->";
+const SETTINGS_FILE = ".github/gh-agent-kit.yml";
+const WORKFLOW_FILE = ".github/workflows/security-scan.yml";
+const SELF = ".github/scripts/security-scan-local.mjs";
+
+// A scan that did not complete, with the reason it prints.
+export class Incomplete extends Error {}
+const fail = (message) => {
+  throw new Incomplete(message);
+};
+
+const say = (line = "") => process.stdout.write(`${line}\n`);
+const warn = (line) => process.stderr.write(`warning: ${line}\n`);
+
+// ---------------------------------------------------------------------------
+// Settings: the settings job's "Read the settings file and variables" and
+// "Read the scan settings", with the same checks and messages.
+
+// Every setting the kit reads, in any of its workflows.
+export const KNOWN = [
+  "KIT_REVIEW_MODE",
+  "KIT_REVIEW_PROVIDER",
+  "KIT_REVIEW_RUNNER",
+  "KIT_REVIEW_MODEL",
+  "KIT_REVIEW_EFFORT",
+  "KIT_REVIEW_MAX_TURNS",
+  "KIT_REVIEW_TIMEOUT_MINUTES",
+  "KIT_REVIEW_MAX_FILES",
+  "KIT_REVIEW_MAX_LINES",
+  "KIT_REVIEW_SKILLS",
+  "KIT_SECURITY_SCAN",
+  "KIT_SECURITY_PROVIDER",
+  "KIT_SECURITY_RUNNER",
+  "KIT_SECURITY_MODEL",
+  "KIT_SECURITY_EFFORT",
+  "KIT_SECURITY_MAX_TURNS",
+  "KIT_SECURITY_TIMEOUT_MINUTES",
+  "KIT_SECURITY_MAX_FILES",
+  "KIT_SECURITY_MAX_LINES",
+  "KIT_ISSUE_TRIAGE",
+  "KIT_TRIAGE_PROVIDER",
+  "KIT_TRIAGE_RUNNER",
+  "KIT_TRIAGE_MODEL",
+  "KIT_TRIAGE_EFFORT",
+  "KIT_TRIAGE_MAX_TURNS",
+  "KIT_TRIAGE_TIMEOUT_MINUTES",
+  "KIT_UPDATE_CHECK",
+  "KIT_ISSUE_LINK_CHECK",
+];
+// The settings the scan reads (the settings job's SETTINGS).
+export const SCAN_SETTINGS = [
+  "KIT_SECURITY_SCAN",
+  "KIT_SECURITY_PROVIDER",
+  "KIT_SECURITY_RUNNER",
+  "KIT_SECURITY_MODEL",
+  "KIT_SECURITY_EFFORT",
+  "KIT_SECURITY_MAX_TURNS",
+  "KIT_SECURITY_TIMEOUT_MINUTES",
+  "KIT_SECURITY_MAX_FILES",
+  "KIT_SECURITY_MAX_LINES",
+];
+const LISTS = ["KIT_REVIEW_SKILLS"];
+const SPACE = "[ \\t\\n\\r\\f\\v]";
+const ITEM = "[A-Za-z0-9._,-]";
+const shape = (name) =>
+  LISTS.includes(name) ? "names joined by commas, with no spaces" : "one word or number";
+
+// The file's settings: { value, at } by name, or Incomplete with the
+// workflow's message. A line is never quoted: it could hold a secret.
+export function parseSettingsFile(content) {
+  const value = {};
+  const at = {};
+  const pair = new RegExp(
+    `^${SPACE}+("(${ITEM}*)"|'(${ITEM}*)'|(${ITEM}+))(${SPACE}+#.*)?${SPACE}*$|^(${SPACE}+#.*)?${SPACE}*$`,
+  );
+  // As bash reads "$(...)" through a here-string: trailing newlines go,
+  // and the rest is read a line at a time.
+  const lines = content.replace(/\n+$/, "").split("\n");
+  lines.forEach((raw, i) => {
+    const n = i + 1;
+    const l = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (new RegExp(`^${SPACE}*(#.*)?$`).test(l) || (l === "---" && Object.keys(at).length === 0))
+      return;
+    const m = l.match(/^([A-Z][A-Z0-9_]*):(.*)$/s);
+    if (!m) fail(`${SETTINGS_FILE} line ${n} is not a NAME: value line`);
+    const [, name, rest] = m;
+    if (!KNOWN.includes(name)) {
+      if (/KEY|TOKEN|SECRET|PASSWORD/.test(name))
+        fail(
+          `${SETTINGS_FILE} line ${n} names a secret; secrets go in the repository's Actions secrets, never in a committed file`,
+        );
+      if (name.startsWith("KIT_"))
+        fail(
+          `${SETTINGS_FILE} line ${n}: ${name} is not a setting the kit reads (the kit's setup guide lists them)`,
+        );
+      fail(`${SETTINGS_FILE} line ${n} is not a kit setting`);
+    }
+    if (at[name]) fail(`${SETTINGS_FILE} sets ${name} twice, on lines ${at[name]} and ${n}`);
+    const p = rest.match(pair);
+    if (!p) fail(`${SETTINGS_FILE} line ${n}: ${name} must be ${shape(name)}, quoted or not`);
+    const v = (p[2] ?? "") + (p[3] ?? "") + (p[4] ?? "");
+    if (v.includes(",") && !LISTS.includes(name))
+      fail(`${SETTINGS_FILE} line ${n}: ${name} must be ${shape(name)}, quoted or not`);
+    value[name] = v;
+    at[name] = n;
+  });
+  return { value, at };
+}
+
+// Each scan setting: the variable when set, else the file's value, else
+// unset, with where it came from, checked as the workflow checks it.
+export function pickSettings(file, vars) {
+  const out = {};
+  for (const name of SCAN_SETTINGS) {
+    let v = vars[name] ?? "";
+    let from;
+    if (v !== "") from = "the repository variable";
+    else if (file.value[name]) {
+      v = file.value[name];
+      from = `${SETTINGS_FILE} line ${file.at[name]}`;
+    } else from = "unset";
+    if (!new RegExp(`^${ITEM}*$`).test(v) || (v.includes(",") && !LISTS.includes(name)))
+      fail(`the setting ${name} must be ${shape(name)}, as the kit's setup guide lists (${from})`);
+    const states = name === "KIT_SECURITY_SCAN" ? ["push", "open", "off"] : [];
+    if (states.length && v !== "" && !states.includes(v))
+      fail(`the setting ${name} must be ${states.join(", ")} or unset, not '${v}' (${from})`);
+    out[name] = { value: v, from };
+  }
+  return out;
+}
+
+// "Read the scan settings": the values with their defaults, or Incomplete.
+// raw maps each name to { value, from }.
+export function checkScanSettings(raw) {
+  const from = (name) => raw[name]?.from ?? "unset";
+  const get = (name) => raw[name]?.value ?? "";
+  const warnings = [];
+  const s = {};
+  const number = (name, def, max) => {
+    const value = get(name) || String(def);
+    if (!/^[1-9][0-9]*$/.test(value) || value.length > 6 || Number(value) > max)
+      fail(
+        `the setting ${name} must be a whole number from 1 to ${max}, not '${value}' (${from(name)})`,
+      );
+    return Number(value);
+  };
+  const effort = (name, def) => {
+    const value = get(name) || def;
+    if (value && !/^(low|medium|high|xhigh|max)$/.test(value))
+      fail(
+        `the setting ${name} must be low, medium, high, xhigh or max, not '${value}' (${from(name)})`,
+      );
+    return value;
+  };
+  const provider = get("KIT_SECURITY_PROVIDER");
+  const runner = get("KIT_SECURITY_RUNNER");
+  switch (runner) {
+    case "":
+      s.runner = provider === "opencode-go" ? "opencode" : "claude-code";
+      break;
+    case "claude-code":
+      s.runner = "claude-code";
+      if (provider === "opencode-go")
+        warnings.push(
+          `the setting KIT_SECURITY_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI; the kit recommends leaving it unset (${from("KIT_SECURITY_RUNNER")})`,
+        );
+      break;
+    case "opencode":
+      if (provider !== "opencode-go")
+        fail(
+          `the setting KIT_SECURITY_RUNNER is opencode, which needs KIT_SECURITY_PROVIDER set to opencode-go, not '${provider || "unset"}' (${from("KIT_SECURITY_RUNNER")}; KIT_SECURITY_PROVIDER: ${from("KIT_SECURITY_PROVIDER")})`,
+        );
+      s.runner = "opencode";
+      break;
+    default:
+      fail(
+        `the setting KIT_SECURITY_RUNNER must be claude-code, opencode or unset, not '${runner}' (${from("KIT_SECURITY_RUNNER")})`,
+      );
+  }
+  if (provider === "" || provider === "anthropic") {
+    s.provider = "anthropic";
+    s.model = get("KIT_SECURITY_MODEL") || "claude-opus-5-5";
+    if (!/^claude-[a-z0-9.-]+$/.test(s.model))
+      fail(
+        `the setting KIT_SECURITY_MODEL must be a Claude model name such as claude-opus-5-5, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
+      );
+    s.effort = effort("KIT_SECURITY_EFFORT", "xhigh");
+  } else if (provider === "opencode-go") {
+    s.provider = "opencode-go";
+    s.model = get("KIT_SECURITY_MODEL") || "deepseek-v4.1-flash";
+    if (!/^[a-z0-9][a-z0-9.-]*$/.test(s.model))
+      fail(
+        `the setting KIT_SECURITY_MODEL must be an OpenCode Go model id such as deepseek-v4.1-flash, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
+      );
+    if (s.model.endsWith("-contributor"))
+      fail(
+        `the setting KIT_SECURITY_MODEL names a Go Contributor model, which trains on prompts (opencode.ai/docs/go); choose another, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
+      );
+    s.effort = effort("KIT_SECURITY_EFFORT", "");
+  } else {
+    fail(
+      `the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go or unset, not '${provider}' (${from("KIT_SECURITY_PROVIDER")})`,
+    );
+  }
+  s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500);
+  s.timeoutMinutes = number("KIT_SECURITY_TIMEOUT_MINUTES", 30, 360);
+  s.maxFiles = number("KIT_SECURITY_MAX_FILES", 300, 300);
+  s.maxLines = number("KIT_SECURITY_MAX_LINES", 20000, 20000);
+  s.mode = get("KIT_SECURITY_SCAN");
+  return { settings: s, warnings };
+}
+
+// ---------------------------------------------------------------------------
+// git and gh.
+
+// git in dir; stdout as a string (or a Buffer with raw), Incomplete on a
+// failure unless ok is given, which then gets null.
+function git(dir, args, { env, raw = false, ok = false, input } = {}) {
+  const r = spawnSync("git", args, {
+    cwd: dir,
+    env: env ?? process.env,
+    input,
+    maxBuffer: 1 << 30,
+    encoding: raw ? "buffer" : "utf8",
+  });
+  if (r.status !== 0) {
+    if (ok) return null;
+    fail(
+      `git ${args.join(" ")} failed: ${String(r.stderr ?? r.error)
+        .trim()
+        .slice(0, 300)}`,
+    );
+  }
+  return raw ? r.stdout : r.stdout.replace(/\n$/, "");
+}
+
+// git with no user or system configuration and no system attributes, as on
+// a runner: the diff, the inputs and the checkout come out as the
+// workflow's do, whatever the user's git is set to.
+const neutralEnv = (extra = {}) => ({
+  PATH: process.env.PATH,
+  HOME: process.env.HOME ?? os.homedir(),
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
+  ...extra,
+});
+
+// gh with these arguments: { status, stdout, stderr }; status null when gh
+// is missing. Only reads, but for post's one comment.
+function gh(args) {
+  const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 1 << 26 });
+  if (r.error) return { status: null, stdout: "", stderr: String(r.error.message) };
+  return r;
+}
+
+// owner/name from a GitHub remote URL, or null.
+export function repoFromUrl(url) {
+  const m = String(url).match(/github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+// The repository's variables the workflow's vars context would hold for
+// these names (a repository variable wins over an organization one:
+// docs.github.com, "Variables reference", read 2026-12-07), or null with
+// the reason when they cannot be read.
+function readVariables(repo) {
+  const vars = {};
+  for (const scope of ["organization-variables", "variables"]) {
+    const r = gh([
+      "api",
+      "--method",
+      "GET",
+      "--paginate",
+      `repos/${repo}/actions/${scope}?per_page=30`,
+      "--jq",
+      ".variables[] | [.name, .value] | @json",
+    ]);
+    if (r.status !== 0)
+      return {
+        vars: null,
+        why: `the repository's ${scope === "variables" ? "" : "organization "}variables could not be read with gh (${(r.stderr || "gh is not installed").trim().slice(0, 200)})`,
+      };
+    for (const line of r.stdout.split("\n").filter(Boolean)) {
+      const [name, value] = JSON.parse(line);
+      if (SCAN_SETTINGS.includes(name)) vars[name] = value;
+    }
+  }
+  return { vars, why: "" };
+}
+
+// ---------------------------------------------------------------------------
+// The CLI pins: the base's security-scan.yml "Install Claude Code" and
+// "Install OpenCode" steps, whose SHA-256 is the linux-x64 build's.
+
+export function readPins(workflowText) {
+  const pin = (name) => {
+    const at = workflowText.indexOf(`- name: ${name}\n`);
+    if (at === -1) return null;
+    const step = workflowText.slice(at, workflowText.indexOf("run: |", at));
+    const version = step.match(/^\s+VERSION: (\S+)$/m)?.[1];
+    const sha256 = step.match(/^\s+SHA256: ([0-9a-f]{64})$/m)?.[1];
+    return version ? { version, checksums: sha256 ? { "linux-x64": sha256 } : {} } : null;
+  };
+  return { "claude-code": pin("Install Claude Code"), opencode: pin("Install OpenCode") };
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+// The CLI checked against the pin: { version, checksum, ineligible[] }, or
+// Incomplete when it differs and allowUnpinned is not given.
+export function checkCli({ runner, cli, pin, platform, versionText, allowUnpinned }) {
+  const name = runner === "opencode" ? "OpenCode" : "Claude Code";
+  const version = String(versionText).match(/\d+\.\d+\.\d+/)?.[0] ?? null;
+  const problems = [];
+  let checksum;
+  if (!pin) {
+    problems.push(`the base's ${WORKFLOW_FILE} pins no ${name} version`);
+    checksum = "no pin";
+  } else {
+    if (version !== pin.version)
+      problems.push(
+        `${name} is ${version ?? "of an unknown version"}, not ${pin.version}, the version the kit pins`,
+      );
+    const want = pin.checksums[platform];
+    if (!want) checksum = `none held for ${platform}`;
+    else {
+      const got = sha256(fs.readFileSync(fs.realpathSync(cli)));
+      if (got === want) checksum = `matches the kit's ${platform} pin`;
+      else {
+        checksum = `differs from the kit's ${platform} pin`;
+        problems.push(`the ${name} build's SHA-256 differs from the kit's ${platform} pin`);
+      }
+    }
+  }
+  if (problems.length && !allowUnpinned)
+    fail(
+      `${problems.join("; ")}; install the pinned build, or pass --allow-unpinned to scan anyway (the result then cannot stand in for the hosted scan)`,
+    );
+  return { version, pinned: pin?.version ?? null, checksum, ineligible: problems };
+}
+
+function which(name) {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, name);
+    try {
+      fs.accessSync(f, fs.constants.X_OK);
+      if (fs.statSync(f).isFile()) return f;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The checkout the model reads: the steps "Remove executable Claude
+// configuration from the checkout", "Use the base branch's scan rules",
+// "Remove the checkout's symlinks" and "Remove the checkout's OpenCode
+// configuration", on a copy of the head written from a temporary index,
+// with no .git: nothing in it leads back to the user's repository.
+
+const lsTree = (repo, rev, paths = []) =>
+  git(repo, ["ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths], { raw: true })
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean)
+    .map((e) => {
+      const tab = e.indexOf("\t");
+      const [mode, type, oid] = e.slice(0, tab).split(" ");
+      return { mode, type, oid, path: e.slice(tab + 1) };
+    });
+
+export function prepareCheckout({ repo, head, base, dir, work }) {
+  const env = neutralEnv({ GIT_INDEX_FILE: path.join(work, "index") });
+  fs.mkdirSync(dir, { recursive: true });
+  git(repo, ["read-tree", head], { env });
+  git(repo, ["checkout-index", "-a", "-f", `--prefix=${dir}${path.sep}`], { env });
+  fs.rmSync(path.join(work, "index"), { force: true });
+  const rm = (f) => fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  for (const f of [
+    ".claude",
+    ".mcp.json",
+    ".claude.json",
+    "CLAUDE.local.md",
+    ".gitmodules",
+    ".ripgreprc",
+    ".husky",
+  ])
+    rm(f);
+  // Every CLAUDE.md and CLAUDE.local.md, at any depth.
+  const walk = (rel, visit) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      visit(p, e);
+      if (e.isDirectory() && !e.isSymbolicLink() && fs.existsSync(path.join(dir, p)))
+        walk(p, visit);
+    }
+  };
+  walk("", (p, e) => {
+    if (e.name === "CLAUDE.md" || e.name === "CLAUDE.local.md") rm(p);
+  });
+  // The base's rules, over the head's.
+  const baseEntries = new Map(lsTree(repo, base).map((e) => [e.path, e]));
+  const isAgents = (p) => /(^|\/)AGENTS\.md$/.test(p);
+  const rules = [
+    ".github/security-review-instructions.md",
+    ".agents/skills/github-security-scan/SKILL.md",
+    ".agents/skills/review-guidelines/SKILL.md",
+    ...[...baseEntries.keys()].filter(isAgents),
+  ];
+  for (const f of rules) {
+    const entry = baseEntries.get(f);
+    // git cat-file -e finds no object for a submodule.
+    if (!entry || entry.type !== "blob") continue;
+    // A parent the head made a symlink (or a file) is head content.
+    const parts = f.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const d = path.join(dir, ...parts.slice(0, i));
+      const st = fs.lstatSync(d, { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) fs.rmSync(d, { force: true });
+    }
+    rm(f);
+    // A symlink would go with the next step.
+    if (entry.mode === "120000") continue;
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), git(repo, ["cat-file", "blob", entry.oid], { raw: true }), {
+      mode: entry.mode === "100755" ? 0o755 : 0o644,
+    });
+  }
+  for (const e of lsTree(repo, head))
+    if (isAgents(e.path) && !baseEntries.has(e.path)) {
+      const st = fs.lstatSync(path.join(dir, e.path), { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) fs.rmSync(path.join(dir, e.path), { force: true });
+    }
+  if (!baseEntries.has(".github/security-review-instructions.md"))
+    fs.rmSync(path.join(dir, ".github/security-review-instructions.md"), { force: true });
+  // Every symlink.
+  const links = [];
+  walk("", (p, e) => {
+    if (e.isSymbolicLink()) links.push(p);
+  });
+  for (const p of links) {
+    fs.rmSync(path.join(dir, p), { force: true });
+    say(`removed a symlink: ${p.replace(/[\r\n]/g, " ")}`);
+  }
+  // OpenCode's configuration, on either runner.
+  for (const f of [".opencode", "opencode.json", "opencode.jsonc"]) rm(f);
+}
+
+// ---------------------------------------------------------------------------
+// The scan's inputs, schemas and Claude Code settings: "Write the scan's
+// inputs and the model's settings".
+
+export const SCAN_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["files_reviewed", "findings"],
+  properties: {
+    files_reviewed: { type: "integer", minimum: 0 },
+    findings: {
+      type: "array",
+      maxItems: 50,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "file",
+          "line",
+          "severity",
+          "category",
+          "description",
+          "exploit_scenario",
+          "recommendation",
+          "confidence",
+        ],
+        properties: {
+          file: { type: "string" },
+          line: { type: "integer", minimum: 1 },
+          severity: { type: "string", enum: ["HIGH", "MEDIUM", "LOW"] },
+          category: { type: "string" },
+          description: { type: "string" },
+          exploit_scenario: { type: "string" },
+          recommendation: { type: "string" },
+          confidence: { type: "number", minimum: 0, maximum: 1 },
+        },
+      },
+    },
+  },
+};
+export const VERIFY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["verdicts"],
+  properties: {
+    verdicts: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "keep", "confidence", "reason"],
+        properties: {
+          id: { type: "string" },
+          keep: { type: "boolean" },
+          confidence: { type: "integer", minimum: 1, maximum: 10 },
+          reason: { type: "string" },
+        },
+      },
+    },
+  },
+};
+export const ALLOWED = "Read,Grep,Glob";
+const DENIED_TOOLS = [
+  "Bash",
+  "Edit",
+  "Write",
+  "NotebookEdit",
+  "WebFetch",
+  "WebSearch",
+  "Agent",
+  "Task",
+  "Workflow",
+  "Skill",
+  "SendMessage",
+  "TaskStop",
+  "ScheduleWakeup",
+  "CronCreate",
+  "CronDelete",
+  "RemoteTrigger",
+  "EnterWorktree",
+  "ExitWorktree",
+  "Monitor",
+  "PushNotification",
+  "Artifact",
+  "SendUserFile",
+  "ShareOnboardingGuide",
+];
+export const denied = (checkout) => [
+  ...DENIED_TOOLS,
+  "Read(//proc/**)",
+  "Read(//dev/**)",
+  `Read(//${checkout.replace(/^\//, "")}/.git/**)`,
+];
+export const claudeSettings = (checkout) => ({
+  permissions: { blockReadsOutsideWorkingDirectories: true, deny: denied(checkout) },
+  env: { GH_TOKEN: "", GITHUB_TOKEN: "" },
+});
+
+// diff.patch and files.txt, with the base's .gitattributes.
+export function writeInputs({ repo, base, head, input }) {
+  fs.mkdirSync(input, { recursive: true });
+  const env = neutralEnv();
+  const diff = (extra) =>
+    git(
+      repo,
+      [
+        "-c",
+        "core.quotePath=false",
+        `--attr-source=${base}`,
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        ...extra,
+        `${base}...${head}`,
+      ],
+      { env, raw: true },
+    );
+  const patch = diff([]);
+  fs.writeFileSync(path.join(input, "diff.patch"), patch);
+  fs.writeFileSync(path.join(input, "files.txt"), diff(["--numstat", "--no-renames"]));
+  return sha256(patch);
+}
+
+// "Refuse pull requests beyond the scan's limits": the checkout's diff,
+// and with a pull request its own counts.
+export function checkLimits({ repo, base, head, maxFiles, maxLines, pr }) {
+  const env = neutralEnv();
+  if (pr) {
+    const lines = pr.additions + pr.deletions;
+    if (pr.changedFiles > maxFiles || lines > maxLines)
+      fail(
+        `${pr.changedFiles} files and ${lines} changed lines exceed what this repository scans (${maxFiles} files, ${maxLines} lines; GitHub's diff stops at 300 and 20,000); split the pull request`,
+      );
+  }
+  const names = git(repo, ["diff", "-M", "-z", "--name-only", `${base}...${head}`], {
+    env,
+    raw: true,
+  });
+  const count = [...names].filter((b) => b === 0).length;
+  const numstat = git(repo, ["diff", "-M", "-z", "--numstat", `${base}...${head}`], { env })
+    .split("\0")
+    .map((l) => l.split("\t"));
+  let lines = 0;
+  for (const f of numstat)
+    if (f.length >= 2 && /^[0-9]+$/.test(f[0])) lines += Number(f[0]) + Number(f[1]);
+  if (count > maxFiles || lines > maxLines)
+    fail(
+      `the checkout's diff against the base has ${count} files and ${lines} changed lines, beyond what this repository scans (${maxFiles} files, ${maxLines} lines); split the pull request`,
+    );
+  if (pr && count < pr.changedFiles)
+    fail(
+      `the checkout shows ${count} changed files but the pull request reports ${pr.changedFiles}; the scan would be incomplete`,
+    );
+  return { count, lines };
+}
+
+// What the scan did not cover, as "Summarise the scan's findings" works it
+// out: files with no text diff, and how many have one.
+export function coverage({ repo, base, head }) {
+  const out = git(
+    repo,
+    [
+      "--attr-source=" + base,
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--numstat",
+      "--no-renames",
+      "-z",
+      `${base}...${head}`,
+    ],
+    { env: neutralEnv() },
+  );
+  const unread = [];
+  let text = 0;
+  for (const e of out.split("\0").filter(Boolean)) {
+    if (e.startsWith("-\t-\t"))
+      unread.push(
+        e
+          .slice(4)
+          .replace(/[\r\n\t`]/g, " ")
+          .slice(0, 200),
+      );
+    else text++;
+  }
+  return { not_inspected: unread, text_files: text };
+}
+
+// ---------------------------------------------------------------------------
+// The model's environment: an empty home and configuration of its own, no
+// GitHub token, nothing else of the user's but PATH.
+
+export function modelEnv(work, extra = {}) {
+  const home = path.join(work, "home");
+  for (const d of ["", "config", "data", "cache", "state", "tmp"])
+    fs.mkdirSync(path.join(home, d), { recursive: true });
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_CONFIG_HOME: path.join(home, "config"),
+    XDG_DATA_HOME: path.join(home, "data"),
+    XDG_CACHE_HOME: path.join(home, "cache"),
+    XDG_STATE_HOME: path.join(home, "state"),
+    TMPDIR: path.join(home, "tmp"),
+    CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+    ...extra,
+  };
+}
+
+const prompt = ({ repo, pr, input, verify, candidates, opencode }) =>
+  verify
+    ? `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of ${repo} pull request ${pr}. The input directory is ${input}: candidates.json holds the ${candidates} candidate findings, files.txt lists the changed files and diff.patch is the diff.${opencode ? " The verification runs in OpenCode's CLI." : ""}`
+    : `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of ${repo} pull request ${pr}. The input directory is ${input}: files.txt lists the changed files and diff.patch is the diff.${opencode ? " The scan runs in OpenCode's CLI." : ""}`;
+export { prompt as scanPrompt };
+
+// The result object of a CLI run (a stream's last result).
+const lastResult = (value) =>
+  Array.isArray(value) ? (value.filter((e) => e?.type === "result").at(-1) ?? null) : value;
+
+function printSummary(result, costLabel, reasoning = false) {
+  const u = result?.usage ?? {};
+  const tokens = `input ${u.input_tokens ?? null}, cache read ${u.cache_read_input_tokens ?? null}, cache write ${u.cache_creation_input_tokens ?? null}, output ${u.output_tokens ?? null}${reasoning ? `, reasoning ${u.reasoning_tokens ?? null}` : ""}`;
+  say(`subtype: ${result?.subtype ?? null}`);
+  say(`is_error: ${result?.is_error ?? null}`);
+  say(`turns: ${result?.num_turns ?? null}`);
+  say(`${costLabel}: ${result?.total_cost_usd ?? null}`);
+  say(`tokens: ${tokens}`);
+  say(`errors: ${(result?.errors ?? []).join("; ")}`);
+  say(`result: ${String(result?.result ?? "").slice(0, 2000)}`);
+}
+
+// "Run the scan" and "Verify the candidate findings": Claude Code.
+async function runClaude({ cli, checkout, input, work, settings, keys, text, schema }) {
+  const extra = {
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+    DISABLE_AUTOUPDATER: "1",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  };
+  if (settings.provider === "opencode-go") {
+    if (!keys.OPENCODE_API_KEY)
+      fail("KIT_SECURITY_PROVIDER is opencode-go but OPENCODE_API_KEY is not set");
+    Object.assign(extra, {
+      ANTHROPIC_BASE_URL: "https://opencode.ai/inference/go/anthropic",
+      ANTHROPIC_AUTH_TOKEN: keys.OPENCODE_API_KEY,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: settings.model,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: settings.model,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: settings.model,
+      CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: "1",
+      ENABLE_TOOL_SEARCH: "false",
+    });
+  } else if (!keys.ANTHROPIC_API_KEY) {
+    fail(
+      `KIT_SECURITY_PROVIDER is anthropic (the default) but ANTHROPIC_API_KEY is not set${keys.OPENCODE_API_KEY ? ", or set KIT_SECURITY_PROVIDER to opencode-go to use OPENCODE_API_KEY instead" : ""}`,
+    );
+  } else extra.ANTHROPIC_API_KEY = keys.ANTHROPIC_API_KEY;
+  const args = [
+    "-p",
+    text,
+    "--output-format",
+    "json",
+    "--json-schema",
+    JSON.stringify(schema),
+    "--model",
+    settings.model,
+    ...(settings.effort ? ["--effort", settings.effort] : []),
+    "--max-turns",
+    String(settings.maxTurns),
+    "--restricted",
+    "--strict-mcp-config",
+    "--permission-prompts",
+    "none",
+    "--no-session-persistence",
+    "--settings",
+    path.join(work, "claude-settings.json"),
+    "--add-dir",
+    input,
+    "--disallowedTools",
+    denied(checkout).join(","),
+    "--allowedTools",
+    ALLOWED,
+  ];
+  const out = path.join(work, "claude-result.json");
+  const fd = fs.openSync(out, "w");
+  const status = await new Promise((resolve) => {
+    const child = spawn(cli, args, {
+      cwd: checkout,
+      env: modelEnv(work, extra),
+      stdio: ["ignore", fd, "inherit"],
+    });
+    child.on("error", () => resolve(127));
+    child.on("close", (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+  });
+  fs.closeSync(fd);
+  const raw = fs.readFileSync(out, "utf8");
+  if (!raw) fail(`Claude Code exited with status ${status} and no result`);
+  let result;
+  try {
+    result = lastResult(JSON.parse(raw));
+  } catch {
+    fail(`Claude Code exited with status ${status} and a result that is not JSON`);
+  }
+  printSummary(
+    result,
+    settings.provider === "opencode-go" ? "cost_usd (Claude prices, not Go's)" : "cost_usd",
+  );
+  if (status !== 0 || result?.is_error !== false || result?.subtype !== "success")
+    fail(`Claude Code's run ended in error (exit status ${status})`);
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// "Run the scan on OpenCode" and "Verify the candidate findings on
+// OpenCode": the same session flow through OpenCode's own server.
+
+const jqType = (v) =>
+  v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "object" ? "object" : typeof v;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// The workflow's fits: the schema keywords its schemas use.
+export function fits(v, s) {
+  const t = s.type ?? null;
+  const type = jqType(v);
+  if (!(t === null || t === type || (t === "integer" && type === "number" && v === Math.floor(v))))
+    return false;
+  if (s.enum != null && !s.enum.some((e) => same(e, v))) return false;
+  if (s.minimum != null && !(v >= s.minimum)) return false;
+  if (s.maximum != null && !(v <= s.maximum)) return false;
+  if (s.maxItems != null && !(v.length <= s.maxItems)) return false;
+  if (type === "object") {
+    if (!(s.required ?? []).every((k) => Object.hasOwn(v, k))) return false;
+    const props = s.properties ?? {};
+    if (s.additionalProperties === false && Object.keys(v).some((k) => !Object.hasOwn(props, k)))
+      return false;
+    if (
+      !Object.entries(v).every(
+        ([k, x]) => !Object.hasOwn(props, k) || props[k] == null || fits(x, props[k]),
+      )
+    )
+      return false;
+  }
+  if (type === "array" && s.items != null && !v.every((x) => fits(x, s.items))) return false;
+  return true;
+}
+
+// The answer in a reply: its last text when that is one JSON object, alone
+// or as the whole of one code fence, that fits the schema; else null.
+export function readAnswer(reply, schema) {
+  const texts = (Array.isArray(reply?.parts) ? reply.parts : [])
+    .filter((p) => p?.type === "text")
+    .map((p) => p.text);
+  const last = texts.length ? texts.at(-1) : "";
+  if (typeof last !== "string") return null;
+  const parse = (s) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return null;
+    }
+  };
+  let value = parse(last);
+  if (value === null || value === false) {
+    const m = last.match(/^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/);
+    value = m ? parse(m[1]) : null;
+  }
+  return value !== null && value !== undefined && fits(value, schema) ? value : null;
+}
+
+// The seconds a capacity refusal names (0 when none, an hour at most), or
+// null for any other reply.
+export function refusalPause(reply) {
+  const error = reply?.info?.error;
+  if (error === undefined || error === null || error === false) return null;
+  const text = typeof error === "string" ? error : JSON.stringify(error);
+  if (!/ttft_admission_refused|at capacity/.test(text)) return null;
+  const m = text.match(/after ([0-9]+) ?s\b/);
+  return m ? Math.min(Number(m[1]), 3600) : 0;
+}
+
+// The opencode-go model's entry in `opencode models opencode-go --verbose`.
+export function modelInfo(listing, model) {
+  const want = `opencode-go/${model}`;
+  const out = [];
+  let on = false;
+  for (const line of listing.split("\n")) {
+    if (line === want) {
+      on = true;
+      continue;
+    }
+    if (on && /^[^ {}"]+\/[^ ]+$/.test(line)) break;
+    if (on) out.push(line);
+  }
+  try {
+    const info = JSON.parse(out.join("\n"));
+    return jqType(info) === "object" ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+export const opencodeConfig = ({ input, model, maxTurns }) => ({
+  $schema: "https://opencode.ai/config.json",
+  autoupdate: false,
+  share: "disabled",
+  lsp: false,
+  formatter: false,
+  model: `opencode-go/${model}`,
+  small_model: `opencode-go/${model}`,
+  provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  permission: {
+    "*": "deny",
+    external_directory: { "*": "deny", [input]: "allow", [`${input}/*`]: "allow" },
+    read: { "*": "allow", ".git": "deny", ".git/*": "deny" },
+    grep: "allow",
+    glob: "allow",
+  },
+  agent: { build: { steps: maxTurns } },
+});
+
+const realSleep = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
+
+export async function runOpencode({
+  cli,
+  checkout,
+  input,
+  work,
+  settings,
+  keys,
+  text,
+  schema,
+  started,
+  sleep = realSleep,
+}) {
+  if (!keys.OPENCODE_API_KEY)
+    fail("KIT_SECURITY_RUNNER is opencode but OPENCODE_API_KEY is not set");
+  const config = JSON.stringify(
+    opencodeConfig({ input, model: settings.model, maxTurns: settings.maxTurns }),
+  );
+  const isolated = modelEnv(work, {
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    OPENCODE_PURE: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+    OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+    OPENCODE_API_KEY: keys.OPENCODE_API_KEY,
+  });
+  const list = JSON.stringify({
+    provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  });
+  const models = spawnSync(cli, ["models", "opencode-go", "--verbose"], {
+    cwd: checkout,
+    env: { ...isolated, OPENCODE_CONFIG_CONTENT: list },
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
+  if (models.status !== 0) {
+    process.stderr.write(
+      String(models.stderr ?? "")
+        .split("\n")
+        .slice(-20)
+        .join("\n"),
+    );
+    fail(
+      `OpenCode could not list its models (exit status ${models.status}), so KIT_SECURITY_MODEL could not be checked`,
+    );
+  }
+  const info = modelInfo(models.stdout, settings.model);
+  if (!info)
+    fail(
+      `the setting KIT_SECURITY_MODEL is '${settings.model}', which the pinned OpenCode does not list for OpenCode Go`,
+    );
+  const variants = info.variants ?? {};
+  if (settings.effort && !Object.hasOwn(variants, settings.effort)) {
+    const offered = Object.keys(variants).sort();
+    fail(
+      `the setting KIT_SECURITY_EFFORT is '${settings.effort}', which OpenCode does not offer for ${settings.model}; it offers ${offered.length ? offered.join(", ") : "none"}, or leave it unset`,
+    );
+  }
+  say(`variant: ${settings.effort || "none, so the model default applies"}`);
+  const password = randomBytes(32).toString("hex");
+  const log = path.join(work, "opencode-serve.log");
+  const logFd = fs.openSync(log, "w");
+  const server = spawn(cli, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"], {
+    cwd: checkout,
+    env: { ...isolated, OPENCODE_CONFIG_CONTENT: config, OPENCODE_SERVER_PASSWORD: password },
+    stdio: ["ignore", logFd, logFd],
+  });
+  let exited = false;
+  const gone = new Promise((resolve) =>
+    server.on("close", () => {
+      exited = true;
+      resolve();
+    }),
+  );
+  server.on("error", () => {
+    exited = true;
+  });
+  const stop = async () => {
+    if (!exited) server.kill("SIGTERM");
+    await Promise.race([gone, realSleep(10)]);
+    if (!exited) server.kill("SIGKILL");
+  };
+  const tail = () => fs.readFileSync(log, "utf8").split("\n").slice(-50).join("\n");
+  try {
+    let url = "";
+    for (let i = 0; i < 120; i++) {
+      url = fs.readFileSync(log, "utf8").match(/http:\/\/127\.0\.0\.1:[0-9]*/)?.[0] ?? "";
+      if (url || exited) break;
+      await realSleep(1);
+    }
+    if (!url) {
+      process.stderr.write(`${tail()}\n`);
+      fail("OpenCode's server did not start");
+    }
+    const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+    // curl --fail-with-body: the body, and status 22 for an HTTP error.
+    const api = async (method, route, body) => {
+      try {
+        const res = await fetch(`${url}${route}`, {
+          method,
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.ok ? 0 : 22, text: await res.text() };
+      } catch {
+        return { status: 7, text: "" };
+      }
+    };
+    const created = await api("POST", "/session", {});
+    let session;
+    try {
+      session = JSON.parse(created.text).id;
+    } catch {
+      session = undefined;
+    }
+    if (created.status !== 0 || typeof session !== "string")
+      fail("OpenCode's server did not start a session");
+    const ask = (t) => ({
+      model: { providerID: "opencode-go", modelID: settings.model },
+      parts: [{ type: "text", text: t }],
+      ...(settings.effort ? { variant: settings.effort } : {}),
+    });
+    let status = 0;
+    let answerText = "";
+    let answer;
+    let structured = null;
+    const parseAnswer = () => {
+      try {
+        return JSON.parse(answerText);
+      } catch {
+        return undefined;
+      }
+    };
+    const send = async (t) => {
+      const r = await api("POST", `/session/${session}/message`, ask(t));
+      status = r.status;
+      answerText = r.text;
+      answer = parseAnswer();
+      structured = answer === undefined ? null : readAnswer(answer, schema);
+    };
+    const servedSteps = async () => {
+      const r = await api("GET", `/session/${session}/message`);
+      if (r.status !== 0) return null;
+      try {
+        const messages = JSON.parse(r.text);
+        return (Array.isArray(messages) ? messages : [])
+          .flatMap((m) => (Array.isArray(m?.parts) ? m.parts : []))
+          .filter((p) => p?.type === "step-finish").length;
+      } catch {
+        return null;
+      }
+    };
+    const reserve = 300;
+    const kinds = [];
+    let refusals = 0;
+    let served = 0;
+    const sendThrough = async (t, kind) => {
+      await send(t);
+      kinds.push(kind);
+      let pause;
+      while (
+        status === 0 &&
+        (pause = answer === undefined ? null : refusalPause(answer)) !== null
+      ) {
+        const now = await servedSteps();
+        if (now !== null && now > served) {
+          served = now;
+          refusals = 0;
+        }
+        refusals++;
+        let delay = refusals < 3 ? refusals * 60 : 180;
+        if (pause > delay) delay = pause;
+        const remaining =
+          settings.timeoutMinutes * 60 - reserve - (Math.floor(Date.now() / 1000) - started);
+        if (delay > remaining) {
+          warn(
+            `OpenCode Go turned a request away as at capacity, and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal`,
+          );
+          break;
+        }
+        warn(
+          `OpenCode Go turned a request away as at capacity, so the run carries on in the same session in ${delay} s (refusal ${refusals} in a row)`,
+        );
+        await sleep(delay);
+        await send(
+          "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
+        );
+        kinds.push(kind);
+      }
+    };
+    await sendThrough(
+      `${text} Your answer is your last message: one JSON object that fits this JSON schema, with no other text. ${JSON.stringify(schema)}`,
+      "run",
+    );
+    for (let i = 0; i < 2; i++) {
+      const settled =
+        answer !== undefined &&
+        jqType(answer) === "object" &&
+        answer.info != null &&
+        (answer.info.error === null || answer.info.error === undefined);
+      if (!(status === 0 && structured === null && settled)) break;
+      warn(
+        "OpenCode's last message was not a JSON object that fits the schema, so the answer is asked for again",
+      );
+      await sendThrough(
+        "That last message was not one JSON object that fits the schema, so the workflow has no answer. Reply now with only that JSON object, your answer to the task above. The work you have done is in this session: do not start again.",
+        "ask",
+      );
+    }
+    await stop();
+    const exported = spawnSync(cli, ["export", session], {
+      cwd: checkout,
+      env: { ...isolated, OPENCODE_CONFIG_CONTENT: config },
+      encoding: "utf8",
+      maxBuffer: 1 << 28,
+    });
+    let sessionData;
+    try {
+      sessionData = exported.status === 0 ? JSON.parse(exported.stdout) : null;
+    } catch {
+      sessionData = null;
+    }
+    if (!Array.isArray(sessionData?.messages)) {
+      warn(
+        "OpenCode did not export the session, so the turn count, cost and tokens below are missing",
+      );
+      sessionData = { messages: [] };
+    }
+    const result = opencodeResult({ status, answer, structured, session: sessionData });
+    printSummary(result, "cost_usd (Go prices)", true);
+    if (result.is_error !== false) {
+      process.stderr.write(`OpenCode's server log, its last 50 lines:\n${tail()}\n`);
+      fail(
+        `OpenCode's run ended in error or without an answer that fits the schema (curl status ${status})`,
+      );
+    }
+    if (turnsOfRun(sessionData, kinds) >= settings.maxTurns)
+      fail(`OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=${settings.maxTurns})`);
+    return result;
+  } finally {
+    await stop();
+    fs.closeSync(logFd);
+  }
+}
+
+// The answer in the shape of Claude Code's result, as the workflow writes
+// it. answer is the last reply (undefined when it was not JSON).
+export function opencodeResult({ status, answer, structured, session }) {
+  let a = answer === undefined || answer === null || answer === false ? {} : answer;
+  if (jqType(a) !== "object") fail("OpenCode's reply is not a JSON object");
+  const m = (session.messages ?? []).filter((x) => x?.info?.role === "assistant");
+  let error;
+  if (a.info == null) error = Object.keys(a).length === 0 ? { name: "no answer" } : a;
+  else
+    error =
+      a.info.error === null || a.info.error === undefined || a.info.error === false
+        ? structured === null
+          ? { name: "no JSON answer that fits the schema" }
+          : null
+        : a.info.error;
+  const sum = (f) => m.reduce((n, x) => n + (f(x) ?? 0), 0);
+  const parts = m.flatMap((x) => (Array.isArray(x.parts) ? x.parts : []));
+  const texts = parts.filter((p) => p?.type === "text").map((p) => p.text);
+  const message = (e) =>
+    jqType(e) === "object" ? (e.data?.message ?? e.message ?? e.name ?? "error") : String(e);
+  return {
+    type: "result",
+    subtype: status === 0 && error === null ? "success" : "error",
+    is_error: status !== 0 || error !== null,
+    num_turns: parts.filter((p) => p?.type === "step-start").length,
+    total_cost_usd: sum((x) => x.info.cost),
+    usage: {
+      input_tokens: sum((x) => x.info.tokens?.input),
+      cache_read_input_tokens: sum((x) => x.info.tokens?.cache?.read),
+      cache_creation_input_tokens: sum((x) => x.info.tokens?.cache?.write),
+      output_tokens: sum((x) => x.info.tokens?.output),
+      reasoning_tokens: sum((x) => x.info.tokens?.reasoning),
+    },
+    errors: error === null ? [] : [message(error)],
+    result: texts.length ? texts.at(-1) : "",
+    structured_output: structured,
+  };
+}
+
+// The run's steps: those after a prompt that ran or carried the run on.
+export function turnsOfRun(session, kinds) {
+  let at = -1;
+  let turns = 0;
+  for (const msg of session.messages ?? []) {
+    if (msg?.info?.role === "user") at++;
+    else if (msg?.info?.role === "assistant" && at >= 0 && kinds[at] === "run")
+      turns += (msg.parts ?? []).filter((p) => p?.type === "step-start").length;
+  }
+  return turns;
+}
+
+// ---------------------------------------------------------------------------
+// The answers: "Collect the scan's candidate findings" and "Apply the
+// verification".
+
+const isInt = (v) => typeof v === "number" && Number.isFinite(v) && Math.floor(v) === v;
+
+export function collectCandidates(result) {
+  const so = result?.structured_output;
+  const ok =
+    jqType(so) === "object" &&
+    isInt(so.files_reviewed) &&
+    so.files_reviewed >= 0 &&
+    Array.isArray(so.findings) &&
+    so.findings.length <= 50 &&
+    so.findings.every(
+      (f) =>
+        jqType(f) === "object" &&
+        typeof f.file === "string" &&
+        f.file.length > 0 &&
+        isInt(f.line) &&
+        f.line >= 1 &&
+        ["HIGH", "MEDIUM", "LOW"].includes(f.severity) &&
+        [f.category, f.description, f.exploit_scenario, f.recommendation].every(
+          (x) => typeof x === "string",
+        ) &&
+        typeof f.confidence === "number" &&
+        f.confidence >= 0 &&
+        f.confidence <= 1,
+    );
+  if (!ok)
+    fail(
+      "the scan's answer is not the structured output the schema asks for, so no scan completed",
+    );
+  return {
+    findings: so.findings.map((f, i) => ({ ...f, id: `F${i + 1}` })),
+    analysis_summary: { files_reviewed: so.files_reviewed, review_completed: true },
+  };
+}
+
+export function applyVerification(candidates, result) {
+  if (candidates.findings.length === 0)
+    return {
+      ...candidates,
+      filtering_summary: { total_original_findings: 0, excluded_findings: 0, kept_findings: 0 },
+    };
+  const so = result?.structured_output;
+  const ok =
+    jqType(so) === "object" &&
+    Array.isArray(so.verdicts) &&
+    so.verdicts.every(
+      (v) =>
+        jqType(v) === "object" &&
+        typeof v.id === "string" &&
+        typeof v.keep === "boolean" &&
+        typeof v.confidence === "number" &&
+        typeof v.reason === "string",
+    );
+  if (!ok) fail("the verification's answer is not the structured output the schema asks for");
+  const judged = candidates.findings.map((f) => {
+    const mine = so.verdicts.filter((v) => v.id === f.id);
+    const kept = mine.find((v) => v.keep) ?? null;
+    if (mine.length === 0)
+      return {
+        ...f,
+        _filter_metadata: {
+          verified: false,
+          justification: "the verification gave no verdict on this finding; kept unverified",
+        },
+      };
+    if (kept)
+      return {
+        ...f,
+        _filter_metadata: {
+          verified: true,
+          confidence: kept.confidence,
+          justification: kept.reason,
+        },
+      };
+    return {
+      ...f,
+      _excluded: true,
+      _filter_metadata: {
+        verified: true,
+        confidence: mine[0].confidence,
+        justification: mine[0].reason,
+      },
+    };
+  });
+  const excluded = judged.filter((f) => f._excluded);
+  return {
+    findings: judged.filter((f) => !f._excluded),
+    excluded_findings: excluded.map(({ _excluded, ...f }) => f),
+    analysis_summary: candidates.analysis_summary,
+    filtering_summary: {
+      total_original_findings: judged.length,
+      excluded_findings: excluded.length,
+      kept_findings: judged.length - excluded.length,
+    },
+  };
+}
+
+// A finding on one line, as the record lists it: every field the model
+// wrote in a code span with backticks and line breaks taken out.
+const clean = (v, n) =>
+  String(v)
+    .replace(/[\r\n\t`]+/g, " ")
+    .replace(/^ +| +$/g, "")
+    .slice(0, n);
+export function findingLine(f, unverified = false) {
+  const sev = String(f.severity ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "")
+    .slice(0, 10);
+  const what = clean(f.description ?? "", 300);
+  return (
+    `- **${sev || "UNRATED"}** \`${clean(f.category ?? "uncategorised", 60)}\`` +
+    ` in \`${clean(f.file ?? "?", 200)}${isInt(f.line) ? `:${f.line}` : ""}\`` +
+    (what ? `: \`${what}\`` : "") +
+    (unverified || f._filter_metadata?.verified === false ? " (unverified)" : "")
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The scan.
+
+function parseArgs(argv, flags, switches) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const m = a.match(/^--([a-z-]+)(?:=(.*))?$/s);
+    if (!m) fail(`unexpected argument ${JSON.stringify(a)}`);
+    const [, name, inline] = m;
+    if (switches.includes(name)) {
+      if (inline !== undefined) fail(`--${name} takes no value`);
+      opts[name] = true;
+    } else if (flags.includes(name)) {
+      const v = inline ?? argv[++i];
+      if (v === undefined || v === "") fail(`--${name} needs a value`);
+      opts[name] = v;
+    } else fail(`unknown option --${name}`);
+  }
+  return opts;
+}
+
+const SCAN_FLAGS = [
+  "base",
+  "head",
+  "pr",
+  "repo",
+  "provider",
+  "runner",
+  "model",
+  "effort",
+  "max-turns",
+  "claude",
+  "opencode",
+  "out",
+];
+const SCAN_SWITCHES = ["allow-unpinned", "no-fetch"];
+
+export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}) {
+  const startedAt = new Date();
+  const opts = parseArgs(argv, SCAN_FLAGS, SCAN_SWITCHES);
+  const ineligible = [];
+  const result = {
+    kind: RESULT_KIND,
+    format: 1,
+    completed: false,
+    eligible: false,
+    ineligible,
+    started: startedAt.toISOString(),
+  };
+  let out = opts.out ? path.resolve(cwd, opts.out) : null;
+  let work = null;
+  const write = () => {
+    if (!out) return;
+    fs.writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
+  };
+  try {
+    const gitVersion = git(cwd, ["--version"]).match(/(\d+)\.(\d+)/);
+    if (
+      !gitVersion ||
+      Number(gitVersion[1]) < 2 ||
+      (Number(gitVersion[1]) === 2 && Number(gitVersion[2]) < 40)
+    )
+      fail("the scan needs git 2.40 or later (for --attr-source)");
+    const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    // The repository's name.
+    let repo =
+      opts.repo ?? repoFromUrl(git(repoDir, ["remote", "get-url", "origin"], { ok: true }) ?? "");
+    if (!repo) {
+      const r = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+      repo = r.status === 0 ? r.stdout.trim() : null;
+    }
+    if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
+      fail("could not tell the repository's name; pass --repo owner/name");
+    result.repo = repo;
+    // The pull request, read only.
+    let pr = null;
+    if (opts.pr !== undefined) {
+      if (!/^[1-9][0-9]*$/.test(opts.pr)) fail("--pr takes a pull request number");
+      const r = gh([
+        "pr",
+        "view",
+        opts.pr,
+        "--repo",
+        repo,
+        "--json",
+        "number,state,baseRefName,headRefOid,changedFiles,additions,deletions",
+      ]);
+      if (r.status !== 0)
+        fail(
+          `could not read pull request ${opts.pr} with gh: ${(r.stderr || "").trim().slice(0, 200)}`,
+        );
+      pr = JSON.parse(r.stdout);
+      if (pr.state !== "OPEN")
+        ineligible.push(`pull request ${pr.number} is ${String(pr.state).toLowerCase()}, not open`);
+    } else
+      ineligible.push(
+        "no pull request was given (--pr), so the result can stand in for no hosted scan",
+      );
+    result.pr = pr ? pr.number : null;
+    // The default branch, for the settings file and as the base.
+    let defaultBranch = git(
+      repoDir,
+      ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+      { ok: true },
+    )?.replace(/^origin\//, "");
+    if (!defaultBranch) {
+      const r = gh([
+        "repo",
+        "view",
+        repo,
+        "--json",
+        "defaultBranchRef",
+        "--jq",
+        ".defaultBranchRef.name",
+      ]);
+      defaultBranch = r.status === 0 ? r.stdout.trim() : "";
+    }
+    if (!defaultBranch)
+      fail("could not tell the default branch (no origin/HEAD and gh could not say); pass --base");
+    const baseName = opts.base ?? pr?.baseRefName ?? defaultBranch;
+    if (pr && baseName !== pr.baseRefName)
+      ineligible.push(`the base ${baseName} is not the pull request's base, ${pr.baseRefName}`);
+    // The base as the workflow fetches it.
+    if (opts["no-fetch"])
+      ineligible.push(
+        "--no-fetch: the base was not fetched, so it may be older than the pull request's",
+      );
+    else
+      for (const b of new Set([baseName, defaultBranch]))
+        git(repoDir, [
+          "fetch",
+          "--no-tags",
+          "--no-recurse-submodules",
+          "origin",
+          `+refs/heads/${b}:refs/remotes/origin/${b}`,
+        ]);
+    const baseRef = `refs/remotes/origin/${baseName}`;
+    const base = git(repoDir, ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      ok: true,
+    });
+    if (!base) fail(`there is no origin/${baseName} to scan against`);
+    const head = git(
+      repoDir,
+      ["rev-parse", "--verify", "--quiet", `${opts.head ?? "HEAD"}^{commit}`],
+      { ok: true },
+    );
+    if (!head) fail(`${opts.head ?? "HEAD"} is not a commit`);
+    if (pr && head !== pr.headRefOid)
+      ineligible.push(`the scanned head ${head} is not the pull request's head, ${pr.headRefOid}`);
+    result.head = head;
+    result.base = { ref: baseName, commit: base };
+    if (!out) out = path.join(os.tmpdir(), `security-scan-local-${head.slice(0, 12)}.json`);
+    // The settings, from the default branch's file and the variables.
+    const defaultCommit = git(
+      repoDir,
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${defaultBranch}^{commit}`],
+      { ok: true },
+    );
+    let fileText = "";
+    if (defaultCommit) {
+      const entry = lsTree(repoDir, defaultCommit, [SETTINGS_FILE])[0];
+      if (entry) {
+        if (entry.type !== "blob" || entry.mode === "120000")
+          fail(`could not read ${SETTINGS_FILE} from the default branch: not a file`);
+        if (Number(git(repoDir, ["cat-file", "-s", entry.oid])) > 16384)
+          fail(`could not read ${SETTINGS_FILE} from the default branch: larger than 16 KiB`);
+        fileText = git(repoDir, ["cat-file", "blob", entry.oid], { raw: true })
+          .toString("utf8")
+          .replace(/\n+$/, "");
+      }
+    } else fail(`there is no origin/${defaultBranch} to read ${SETTINGS_FILE} from`);
+    const { vars, why } = readVariables(repo);
+    if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
+    const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
+    const overrides = {
+      provider: "KIT_SECURITY_PROVIDER",
+      runner: "KIT_SECURITY_RUNNER",
+      model: "KIT_SECURITY_MODEL",
+      effort: "KIT_SECURITY_EFFORT",
+      "max-turns": "KIT_SECURITY_MAX_TURNS",
+    };
+    for (const [flag, name] of Object.entries(overrides))
+      if (opts[flag] !== undefined) {
+        raw[name] = { value: opts[flag], from: `--${flag}` };
+        ineligible.push(`--${flag} overrides ${name}`);
+      }
+    const { settings, warnings } = checkScanSettings(raw);
+    for (const w of warnings) warn(w);
+    if (settings.mode !== "push" && settings.mode !== "open")
+      ineligible.push(
+        `KIT_SECURITY_SCAN is ${settings.mode || "unset"}, so the repository runs no hosted scan`,
+      );
+    result.settings = {
+      provider: settings.provider,
+      runner: settings.runner,
+      model: settings.model,
+      effort: settings.effort,
+      max_turns: settings.maxTurns,
+      max_files: settings.maxFiles,
+      max_lines: settings.maxLines,
+      timeout_minutes: settings.timeoutMinutes,
+    };
+    say(
+      `scanning ${head} against ${baseName} at ${base} on ${settings.runner} (${settings.provider}, ${settings.model}, effort ${settings.effort || "default"})`,
+    );
+    // The kit: the base's lock and this command against the base's copy.
+    const self = fs.readFileSync(fileURLToPath(import.meta.url));
+    const baseSelf = lsTree(repoDir, base, [SELF])[0];
+    const lock = lsTree(repoDir, base, [".github/gh-agent-kit.lock"])[0];
+    const lockText = lock?.type === "blob" ? git(repoDir, ["cat-file", "blob", lock.oid]) : "";
+    result.kit = {
+      lock_ref: lockText.match(/^ {2}"ref": "([0-9a-f]{40})"/m)?.[1] ?? null,
+      lock_dirty: lockText ? /^ {2}"dirty": true/m.test(lockText) : null,
+      command_sha256: sha256(self),
+      command_is_base_copy:
+        !!baseSelf &&
+        sha256(git(repoDir, ["cat-file", "blob", baseSelf.oid], { raw: true })) === sha256(self),
+    };
+    if (!result.kit.command_is_base_copy)
+      ineligible.push(
+        `this command is not the base's copy of ${SELF}, so the scan did not run the base's code`,
+      );
+    // The CLI, against the base's pins.
+    const workflowEntry = lsTree(repoDir, base, [WORKFLOW_FILE])[0];
+    const pins = workflowEntry
+      ? readPins(git(repoDir, ["cat-file", "blob", workflowEntry.oid]))
+      : {};
+    const cliName = settings.runner === "opencode" ? "opencode" : "claude";
+    const cli = opts[cliName] ? path.resolve(cwd, opts[cliName]) : which(cliName);
+    if (!cli || !fs.existsSync(cli))
+      fail(`no ${cliName} CLI found; install the version the kit pins or pass --${cliName}`);
+    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-"));
+    const versionRun = spawnSync(cli, ["--version"], {
+      env: modelEnv(work, { DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }),
+      encoding: "utf8",
+    });
+    const cliCheck = checkCli({
+      runner: settings.runner,
+      cli,
+      pin: pins[settings.runner] ?? null,
+      platform: `${process.platform}-${process.arch}`,
+      versionText: `${versionRun.stdout ?? ""}`,
+      allowUnpinned: !!opts["allow-unpinned"],
+    });
+    ineligible.push(...cliCheck.ineligible.map((p) => `--allow-unpinned: ${p}`));
+    result.cli = {
+      name: settings.runner === "opencode" ? "OpenCode" : "Claude Code",
+      version: cliCheck.version,
+      pinned: cliCheck.pinned,
+      checksum: cliCheck.checksum,
+      platform: `${process.platform}-${process.arch}`,
+    };
+    say(
+      `${result.cli.name} ${cliCheck.version ?? "(unknown version)"}; the kit pins ${cliCheck.pinned ?? "none"}; checksum: ${cliCheck.checksum}`,
+    );
+    // The limits, the checkout and the inputs.
+    checkLimits({
+      repo: repoDir,
+      base,
+      head,
+      maxFiles: settings.maxFiles,
+      maxLines: settings.maxLines,
+      pr,
+    });
+    const checkout = path.join(work, "checkout");
+    const input = path.join(work, "scan-input");
+    prepareCheckout({ repo: repoDir, head, base, dir: checkout, work });
+    result.diff_sha256 = writeInputs({ repo: repoDir, base, head, input });
+    const files = fs.readFileSync(path.join(input, "files.txt"), "utf8");
+    say(
+      `${files.split("\n").filter(Boolean).length} changed files, ${fs.statSync(path.join(input, "diff.patch")).size} bytes of diff`,
+    );
+    fs.writeFileSync(
+      path.join(work, "claude-settings.json"),
+      JSON.stringify(claudeSettings(checkout), null, 2),
+    );
+    const keys = {
+      ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY ?? "",
+      OPENCODE_API_KEY: env.OPENCODE_API_KEY ?? "",
+    };
+    const run = settings.runner === "opencode" ? runOpencode : runClaude;
+    const started = Math.floor(Date.now() / 1000);
+    const prSlot = pr ? String(pr.number) : "(none: a local scan of a branch)";
+    say("the scan:");
+    const scanned = await run({
+      cli,
+      checkout,
+      input,
+      work,
+      settings,
+      keys,
+      started,
+      schema: SCAN_SCHEMA,
+      text: prompt({ repo, pr: prSlot, input, opencode: settings.runner === "opencode" }),
+    });
+    const candidates = collectCandidates(scanned);
+    fs.writeFileSync(
+      path.join(input, "candidates.json"),
+      `${JSON.stringify(candidates, null, 2)}\n`,
+    );
+    say(`the scan found ${candidates.findings.length} candidate findings`);
+    let verified = null;
+    if (candidates.findings.length > 0) {
+      say("the verification:");
+      verified = await run({
+        cli,
+        checkout,
+        input,
+        work,
+        settings,
+        keys,
+        started,
+        schema: VERIFY_SCHEMA,
+        text: prompt({
+          repo,
+          pr: prSlot,
+          input,
+          verify: true,
+          candidates: candidates.findings.length,
+          opencode: settings.runner === "opencode",
+        }),
+      });
+    }
+    const results = applyVerification(candidates, verified);
+    const cov = coverage({ repo: repoDir, base, head });
+    Object.assign(result, {
+      completed: true,
+      findings: results.findings,
+      excluded_findings: results.excluded_findings ?? [],
+      analysis_summary: results.analysis_summary,
+      filtering_summary: results.filtering_summary,
+      coverage: { ...cov, files_reviewed: results.analysis_summary.files_reviewed },
+    });
+    result.eligible = ineligible.length === 0;
+    result.finished = new Date().toISOString();
+    write();
+    const n = results.findings.length;
+    say();
+    say(
+      `Local security scan: completed, ${n === 0 ? "no findings" : `${n} ${n === 1 ? "finding" : "findings"}`}`,
+    );
+    for (const f of results.findings) say(findingLine(f));
+    if (results.filtering_summary.total_original_findings > 0)
+      say(
+        `The scan found ${results.filtering_summary.total_original_findings} candidates; the verification kept ${results.filtering_summary.kept_findings}.`,
+      );
+    for (const line of coverageNotes(result)) say(line);
+    say(
+      result.eligible
+        ? "Eligible to stand in for the hosted scan on this head."
+        : `Not eligible to stand in: ${ineligible.join("; ")}.`,
+    );
+    say(`result file: ${out}`);
+    return n === 0 ? EXIT.CLEAN : EXIT.FINDINGS;
+  } catch (e) {
+    const reason = e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`;
+    process.stderr.write(`error: ${reason}\n`);
+    result.completed = false;
+    result.eligible = false;
+    result.error = reason;
+    result.finished = new Date().toISOString();
+    try {
+      // Without --out, a scan that stopped before it knew its head (a bad
+      // option, no repository) has no result file to name.
+      if (out) {
+        write();
+        say(`result file: ${out}`);
+      }
+    } catch {
+      // the error above is the news
+    }
+    say("The scan did not complete.");
+    return EXIT.INCOMPLETE;
+  } finally {
+    if (work) fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+export function coverageNotes(result) {
+  const notes = [];
+  const c = result.coverage ?? {};
+  const unread = c.not_inspected ?? [];
+  if (unread.length) {
+    const named = unread
+      .slice(0, 20)
+      .map((f) => `\`${f}\``)
+      .join(", ");
+    notes.push(
+      `Not inspected (no text diff, so the scanner read no content): ${named}${unread.length > 20 ? ` and ${unread.length - 20} more` : ""}. Review those files by hand.`,
+    );
+  }
+  if (isInt(c.files_reviewed) && isInt(c.text_files) && c.files_reviewed < c.text_files)
+    notes.push(
+      `The scanner reports reading ${c.files_reviewed} of the ${c.text_files} changed files with a text diff; the rest may not have been looked at.`,
+    );
+  return notes;
+}
+
+// ---------------------------------------------------------------------------
+// post: one comment with a result on its pull request.
+
+// The kinds the public-content check names, as the workflow's pc_kinds
+// reports them: an unknown kind is replaced, so a check cannot echo text.
+const KNOWN_KINDS = [
+  "a claude.ai link",
+  "a Claude-Session trailer",
+  "a project attribution marker",
+  "a session or thread ID",
+  "a local or project-storage path",
+  "a bydradev or bydraio repository outside the public list",
+  "a bydradev repository outside the public list",
+  "an email address other than a noreply one",
+  "a Signed-off-by line other than the public footer",
+  "a private repository name",
+];
+export const kindsOf = (out) =>
+  [
+    ...new Set(
+      String(out)
+        .split("\n")
+        .map(
+          (l) => l.match(/^::error title=Public repository content::.*, line [0-9]+: (.+)$/)?.[1],
+        )
+        .filter(Boolean)
+        .map((k) => (KNOWN_KINDS.includes(k) ? k : "a detail the check rules out")),
+    ),
+  ].sort();
+
+// The base's public-content check run on text: { status: 0 | 1 | 2, kinds,
+// why }, as the workflow's pc_check; status 0 also when the base has none.
+export function publicContentCheck({ repoDir, base, text, env = process.env }) {
+  let found = null;
+  for (const f of [
+    ".github/scripts/public-content.mjs",
+    ".github/scripts/check_public_content.py",
+  ]) {
+    const entry = lsTree(repoDir, base, [f])[0];
+    if (!entry) continue;
+    if (entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755"))
+      return { status: 2, why: `${f} on the base is not a regular file` };
+    found = { f, oid: entry.oid };
+    break;
+  }
+  if (!found) return { status: 0, none: true };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
+  try {
+    const check = path.join(dir, `public-content-check.${found.f.split(".").at(-1)}`);
+    fs.writeFileSync(check, git(repoDir, ["cat-file", "blob", found.oid], { raw: true }));
+    const file = path.join(dir, "text.md");
+    fs.writeFileSync(file, text);
+    const interp = check.endsWith(".py") ? ["python3", ["-I", check]] : [process.execPath, [check]];
+    const r = spawnSync(interp[0], [...interp[1], `--text=${file}`], {
+      cwd: dir,
+      env: {
+        PATH: env.PATH,
+        ...(env.PRIVATE_REPO_NAMES ? { PRIVATE_REPO_NAMES: env.PRIVATE_REPO_NAMES } : {}),
+      },
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    if (r.status === 0) return { status: 0 };
+    if (r.status === 1) {
+      const kinds = kindsOf(r.stdout);
+      return kinds.length
+        ? { status: 1, kinds }
+        : { status: 2, why: "exit 1 without naming a line it found" };
+    }
+    return {
+      status: 2,
+      why: r.error?.code === "ETIMEDOUT" ? "it ran past 30 seconds" : `exit ${r.status}`,
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The comment for a completed result.
+export function commentBody(result) {
+  const n = result.findings.length;
+  const lines = [
+    COMMENT_MARKER,
+    `### Local security scan: completed, ${n === 0 ? "no findings" : `${n} ${n === 1 ? "finding" : "findings"}`}`,
+    "",
+    `This scan ran outside GitHub Actions, with \`${SELF}\` from the kit; it is not the hosted \`security-scan\` check, which it neither re-runs nor changes, and it is not that check's record.`,
+    "",
+    result.eligible
+      ? "**Eligible to stand in** for the hosted scan on this head, under the stand-in rule in the kit's setup guide (after two hosted attempts that failed to complete on this head). The `security-scan` check stays red, and merging stays the operator's decision."
+      : `**Not eligible to stand in** for the hosted scan: ${result.ineligible.map((r) => clean(r, 300)).join("; ")}.`,
+    "",
+    `- Head: \`${result.head}\``,
+    `- Base: \`${clean(result.base.ref, 200)}\` at \`${result.base.commit}\``,
+    `- SHA-256 of the scanned diff: \`${result.diff_sha256}\``,
+    `- Kit: lock ref \`${result.kit.lock_ref ?? "none"}\`${result.kit.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${result.kit.command_sha256}\`${result.kit.command_is_base_copy ? ", the base's copy" : ", not the base's copy"}`,
+    `- CLI: ${result.cli.name} ${result.cli.version ?? "(unknown version)"} (the kit pins ${result.cli.pinned ?? "none"}; checksum: ${result.cli.checksum}; ${result.cli.platform})`,
+    `- Model: \`${result.settings.model}\` on ${result.settings.provider}, effort ${result.settings.effort || "the CLI default"}, at most ${result.settings.max_turns} turns, runner ${result.settings.runner}`,
+    `- Scanned from ${result.started} to ${result.finished}`,
+  ];
+  if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
+  if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);
+  if (result.filtering_summary?.total_original_findings > 0)
+    lines.push(
+      "",
+      `The scan found ${result.filtering_summary.total_original_findings} candidate ${result.filtering_summary.total_original_findings === 1 ? "finding" : "findings"}; a separate verification run kept ${result.filtering_summary.kept_findings}.`,
+    );
+  const notes = coverageNotes(result);
+  if (notes.length) lines.push("", ...notes);
+  const structured = (r) => {
+    const { kind, format, ...rest } = r;
+    return JSON.stringify({ kind, format, ...rest }, null, 2);
+  };
+  const tail = (json) => [
+    "",
+    "<details><summary>Structured result</summary>",
+    "",
+    "````json",
+    json,
+    "````",
+    "",
+    "</details>",
+  ];
+  let body = [...lines, ...tail(structured(result))].join("\n");
+  if (body.length > 60000) {
+    // Each model-written field cut as the inline comments cut it.
+    const cut = (f) =>
+      Object.fromEntries(
+        Object.entries(f).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 1500) : v]),
+      );
+    const smaller = {
+      ...result,
+      findings: result.findings.map(cut),
+      excluded_findings: result.excluded_findings.map(cut),
+    };
+    body = [...lines, ...tail(structured(smaller))].join("\n");
+  }
+  if (body.length > 65000)
+    fail("the result is too long for one comment; read it from the result file instead");
+  return `${body}\n`;
+}
+
+export async function post(argv, { cwd = process.cwd(), env = process.env } = {}) {
+  try {
+    const opts = parseArgs(argv, ["result"], ["dry-run"]);
+    if (!opts.result) fail("post needs --result <file>, the file a scan wrote");
+    let result;
+    try {
+      result = JSON.parse(fs.readFileSync(path.resolve(cwd, opts.result), "utf8"));
+    } catch (e) {
+      fail(`could not read the result file: ${e.message}`);
+    }
+    if (result?.kind !== RESULT_KIND || result.format !== 1)
+      fail("that file is not a local security scan's result");
+    if (result.completed !== true) fail("the scan did not complete, so there is no result to post");
+    if (!result.pr)
+      fail("the scan was not of a pull request (--pr), so there is nowhere to post it");
+    const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    const r = gh([
+      "pr",
+      "view",
+      String(result.pr),
+      "--repo",
+      result.repo,
+      "--json",
+      "state,headRefOid,baseRefName",
+    ]);
+    if (r.status !== 0)
+      fail(
+        `could not read pull request ${result.pr} with gh: ${(r.stderr || "").trim().slice(0, 200)}`,
+      );
+    const live = JSON.parse(r.stdout);
+    if (live.headRefOid !== result.head)
+      fail(
+        `the pull request's head moved to ${live.headRefOid} after this scan of ${result.head}; a result stands in only for the head it scanned, so scan again`,
+      );
+    if (live.baseRefName !== result.base.ref)
+      fail(
+        `the pull request's base is now ${live.baseRefName}, not ${result.base.ref}; scan again`,
+      );
+    const body = commentBody(result);
+    // The base's public-content check, as the hosted scan holds its text.
+    const check = publicContentCheck({ repoDir, base: result.base.commit, text: body, env });
+    if (check.status === 1)
+      fail(
+        `the base's public-content check found in the comment ${check.kinds.join("; ")}, so it is not posted (the text stays in the result file)`,
+      );
+    if (check.status === 2)
+      fail(
+        `the base's public-content check could not run (${check.why}), so the comment is not posted`,
+      );
+    if (check.none)
+      process.stderr.write(
+        "the base ships no public-content check, so the comment goes as the hosted scan's would\n",
+      );
+    if (opts["dry-run"]) {
+      process.stdout.write(body);
+      say("(dry run: nothing posted)");
+      return EXIT.CLEAN;
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
+    try {
+      const file = path.join(dir, "comment.json");
+      fs.writeFileSync(file, JSON.stringify({ body }));
+      const posted = gh([
+        "api",
+        "--method",
+        "POST",
+        `repos/${result.repo}/issues/${result.pr}/comments`,
+        "--input",
+        file,
+        "--jq",
+        ".html_url",
+      ]);
+      if (posted.status !== 0)
+        fail(`gh could not post the comment: ${(posted.stderr || "").trim().slice(0, 200)}`);
+      say(`posted: ${posted.stdout.trim()}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    return EXIT.CLEAN;
+  } catch (e) {
+    process.stderr.write(
+      `error: ${e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`}\n`,
+    );
+    return EXIT.INCOMPLETE;
+  }
+}
+
+async function main() {
+  const [first, ...rest] = process.argv.slice(2);
+  if (first === "--help" || first === "-h") {
+    const text = fs.readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n");
+    say(
+      text
+        .slice(
+          1,
+          text.findIndex((l) => l.startsWith("import")),
+        )
+        .map((l) => l.replace(/^\/\/ ?/, ""))
+        .join("\n"),
+    );
+    return EXIT.CLEAN;
+  }
+  if (first === "post") return post(rest);
+  return scan(first === "scan" ? rest : process.argv.slice(2));
+}
+
+if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url) {
+  const crash = (e) => {
+    process.stderr.write(`error: unexpected error: ${e?.stack ?? e}\n`);
+    process.exit(EXIT.INCOMPLETE);
+  };
+  process.on("uncaughtException", crash);
+  process.on("unhandledRejection", crash);
+  main().then((code) => process.exit(code), crash);
+}

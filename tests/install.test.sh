@@ -88,6 +88,17 @@ check test "$(mode_of "$t/.github/scripts/mcp-server.mjs")" = 644
 check test "$(mode_of "$t/.github/gh-agent-kit.lock")" = 644
 check test -z "$(temp_files "$t")"
 
+it "a fresh install puts the local security scan where the setup guide names it, runnable with node"
+check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
+check test "$(mode_of "$t/.github/scripts/security-scan-local.mjs")" = 644
+check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/security-scan-local.mjs",'
+check contains "$kit/docs/setup.md" 'node .github/scripts/security-scan-local.mjs --pr 42'
+(cd "$t" && node .github/scripts/security-scan-local.mjs --help) > "$work/scan-help" 2>&1
+check contains "$work/scan-help" "exits 0 for no findings, 2 for findings and 3 for a scan"
+# An option it does not take is a scan that did not complete: status 3.
+check test "$(cd "$t" && node .github/scripts/security-scan-local.mjs --colour red > /dev/null 2>&1; echo $?)" = 3
+check "$kit/install.sh" --check "$t" > /dev/null
+
 it "a second install changes nothing, the lock included"
 cp "$t/.github/gh-agent-kit.lock" "$work/lock.before"
 check install "$t"

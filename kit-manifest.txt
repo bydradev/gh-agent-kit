@@ -7,6 +7,7 @@
 .github/workflows/kit-update-check.yml
 .github/workflows/pr-issue-link.yml
 .github/scripts/mcp-server.mjs
+.github/scripts/security-scan-local.mjs
 .github/scripts/sync-labels.sh
 seed .github/security-review-instructions.md
 .github/ISSUE_TEMPLATE/bug.yml

@@ -849,6 +849,98 @@ record names it as not inspected, with a warning in the run's log, so a
 green `security-scan` check covers the text diff and the record says what it
 left out.
 
+### The local security scan
+
+`.github/scripts/security-scan-local.mjs` runs the same scan from a local
+checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
+packages), git 2.40 or later, the CLI version the kit pins on the path
+(Claude Code, or OpenCode on the `opencode` runner; `--claude` or
+`--opencode` names another path) and the provider's key in
+`ANTHROPIC_API_KEY` or `OPENCODE_API_KEY`. `gh` only reads (the pull
+request, the repository's variables, the default branch) until the
+separate `post` step:
+
+```sh
+node .github/scripts/security-scan-local.mjs --pr 42
+node .github/scripts/security-scan-local.mjs post --result <the result file it names>
+```
+
+Without `--pr` it scans `HEAD` against the default branch, and `--base`
+and `--head` choose others; with `--pr` the base is the pull request's.
+It follows the workflow step by step: it fetches the base from `origin`,
+refuses a diff past the scan's limits, writes the head into a temporary
+directory with no `.git` (from a temporary index, so the repository and its
+worktrees are untouched), removes every `CLAUDE.md` and `CLAUDE.local.md`,
+every symlink and the Claude Code and OpenCode configuration the head
+carries, restores every `AGENTS.md`, the scan and `review-guidelines`
+skills and the instructions file from the base (removing an `AGENTS.md` or
+instructions file the base lacks), and writes the diff and the file list
+with the base's `.gitattributes` and none of the user's git configuration.
+The model gets the workflow's prompt, schemas, turn limit and tools
+(`Read`, `Grep` and `Glob` only), in an empty home and configuration of its
+own, with no GitHub token and nothing of the user's environment but
+`PATH`; a verification run follows when the scan has candidates, and the
+answers are checked and applied as the workflow applies them. The time
+limit is not applied, as the hosted scan this stands in for is the one that
+ran out of time; on OpenCode it still bounds the waits after a capacity
+refusal. Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the
+workflow sets, needs `bubblewrap` (and `socat`) on Linux, as *Install
+subprocess isolation dependencies* in the workflow says.
+
+The settings are the workflow's: `.github/gh-agent-kit.yml` from the
+default branch, with the repository's variables (and organization
+variables shared with it) winning over it, checked as the settings job
+checks them. Reading variables needs collaborator access (GitHub's REST
+docs, "REST API endpoints for GitHub Actions variables", and the
+variables reference on precedence, read 2026-12-07); when they cannot be
+read, the file's values apply and the result cannot stand in. `--provider`,
+`--runner`, `--model`, `--effort` and `--max-turns` override them. The
+command requires the CLI version the base's `security-scan.yml` pins and,
+where the kit holds a checksum for the platform (the pins are linux-x64
+builds, so only on linux-x64), the build's SHA-256; another version or
+build needs `--allow-unpinned`.
+
+It prints the findings and writes a JSON result file (`--out`, or one in
+the system's temporary directory that it names), and exits 0 for no
+findings, 2 for findings and 3 for a scan that did not complete (any other
+status also means it did not complete). The result is **eligible to stand
+in** only when nothing set it apart from the hosted scan: a pull request
+given with `--pr`, open, whose head and base are the ones scanned; the base
+fetched; the settings read with the variables and not overridden;
+`KIT_SECURITY_SCAN` on; the pinned CLI, and its checksum where one is
+held; and the command itself the base's copy. The result lists what made
+it ineligible.
+
+`post` reads a completed result, checks that the pull request's head and
+base are still the ones scanned, and posts one comment marked as a local
+scan, saying whether it is eligible and carrying the head and base
+commits, the SHA-256 of the scanned diff, the kit's lock ref and the
+command's SHA-256, the CLI version and checksum, the model and effort, the
+findings and the structured result. It runs the base's public-content
+check on the comment first, as the hosted scan does for its findings,
+and posts nothing when the check refuses it or cannot run: the check runs
+with `PATH` and, only if you set it in your environment, the
+`PRIVATE_REPO_NAMES` the hosted scan takes from a secret, so supply it
+locally when the repository's check reads it. `--dry-run` prints the
+comment without posting. It writes no check run, never edits the hosted
+scan's record comment, and leaves the `security-scan` check red.
+
+**When it stands in.** When the hosted scan has twice failed to complete
+on the pull request's current head because of a time limit, a stall or a
+provider error, an agent may run the local scan and post its result, and
+an eligible result stands in for the hosted scan on that head. Any other
+failure (a size limit, a refusal for lack of write access, a failed
+settings job, a moved base) is not such an attempt. The stand-in lapses
+when the head moves. Findings are handled as any scan finding is. The rule
+narrows only the "checks pass" terms of `github-issue-e2e` and of
+*Autonomy and escalation*: with an eligible stand-in posted, the failed
+`security-scan` check does not keep an agent from reporting the pull
+request ready, and the agent's report says the check is red and why. The
+check itself stays red, nothing re-runs or overrides it, a `security-scan`
+check that branch protection requires is never bypassed, and merging stays
+the operator's decision. The rule is in the
+[Work tracking block](#the-work-tracking-block) and in `github-issue-e2e`.
+
 ### Other guards
 
 The workflows also:
