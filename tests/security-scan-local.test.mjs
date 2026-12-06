@@ -1780,6 +1780,36 @@ test("a PATH entry whose .. follows a link into the repository is the repository
   assert.equal(local.which("ssh", entry), null);
 });
 
+test("a directory whose name begins with two dots is inside the repository when it is in it, and outside when it is not", (t) => {
+  const fx = fixture(t);
+  const ran = path.join(tempDir(t), "planted-ran");
+  const tools = path.join(fx.dir, "..tools");
+  planted(tools, "git", ran, local.which("git"));
+  planted(tools, "claude", ran, process.execPath);
+  // Outside the repository, such a directory supplies the CLI as any other.
+  const dotted = path.join(tempDir(t), "..cli");
+  fs.mkdirSync(dotted);
+  fs.symlinkSync(fx.claude.stub, path.join(dotted, "claude"));
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const c = localCommand(t, fx, { pathPrefix: `${tools}${path.delimiter}${dotted}${path.delimiter}` });
+  c.argv.splice(c.argv.indexOf("--claude"), 2);
+  const r = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(ran), "a program in the repository's ..tools ran");
+  assert.equal(fx.claude.calls().length, 1);
+  assert.ok(!fx.claude.calls()[0].env.PATH.split(path.delimiter).includes(tools));
+  assert.ok(fx.claude.calls()[0].env.PATH.split(path.delimiter).includes(dotted));
+  // Named with --claude, it is refused.
+  const named = localCommand(t, fx, {});
+  named.argv[named.argv.indexOf(fx.claude.stub)] = path.join(tools, "claude");
+  const refused = spawnSync(process.execPath, named.argv, named.options);
+  assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /--claude names a file in this repository/);
+  assert.ok(!fs.existsSync(ran));
+  // A name with two dots inside it is no parent either.
+  assert.equal(local.modelPath(tempDir(t), "/nowhere/a..b"), "/nowhere/a..b");
+});
+
 test("post runs no git from the repository, and needs git 2.41", (t) => {
   const fx = fixture(t);
   const ran = path.join(tempDir(t), "planted-git-ran");

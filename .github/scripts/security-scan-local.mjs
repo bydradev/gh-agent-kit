@@ -302,7 +302,9 @@ export function checkScanSettings(raw) {
 // Whether p is dir or under it.
 function within(p, dir) {
   const r = path.relative(dir, p);
-  return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
+  // Outside means a parent component, "..", not a name that begins with
+  // two dots ("..tools").
+  return r === "" || (r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
 }
 // A path as the disk names it: symlinks resolved and, on a disk that folds
 // case, each name in the case the disk keeps (realpathSync.native; plain
