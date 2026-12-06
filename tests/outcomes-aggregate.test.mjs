@@ -93,7 +93,12 @@ const reviewRuns = [
   {
     id: 104,
     conclusion: "cancelled",
-    jobs: [job(14, "pr-review", "cancelled", [step("Run the review", "cancelled", T(1), T(3))])],
+    jobs: [
+      job(14, "pr-review", "cancelled", [
+        step("Run the review", "cancelled", T(1), T(3)),
+        step("Run the review on OpenCode", "skipped", null, null),
+      ]),
+    ],
   },
   {
     id: 105,
@@ -138,6 +143,8 @@ function routes() {
     { number: 3, created_at: "2026-11-01T00:00:00Z", merged_at: null, head: { sha: HEAD1 }, body: "Closes #8" },
     { number: 4, created_at: "2026-12-10T00:00:00Z", merged_at: null, head: { sha: HEAD1 }, body: "" },
     { number: 9, created_at: "2026-09-01T00:00:00Z", merged_at: "2026-09-02T00:00:00Z", head: { sha: HEAD1 }, body: "" },
+    // Merged after the window: its closing reference is not counted.
+    { number: 10, created_at: "2026-09-01T00:00:00Z", merged_at: "2026-12-10T00:00:00Z", head: { sha: HEAD1 }, body: "Closes #8" },
   ]);
   r.set(`/repos/${REPO}/issues`, [
     { number: 5, created_at: "2026-10-30T00:00:00Z" },
