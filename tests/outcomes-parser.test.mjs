@@ -402,3 +402,19 @@ test("a closing keyword in a comment or fenced code closes nothing, as GitHub li
   // Up to three spaces of indent still open a fence.
   assert.deepEqual(closingRefs("   ```\nCloses #17\n   ```\nCloses #8", repo), [8]);
 });
+
+test("comments and fences are read in one pass: each hides the other's markers", () => {
+  const repo = "acme/widgets";
+  // A "<!--" in a fence is code: a reference after the fence is read,
+  // whether the "<!--" is never closed or closed only after the fence.
+  assert.deepEqual(closingRefs("```html\n<!-- start\n```\nCloses #3", repo), [3]);
+  assert.deepEqual(closingRefs("```\n<!--\n```\nCloses #4\n-->\nCloses #5", repo), [4, 5]);
+  // A fence marker in a comment is comment text: it opens no fence.
+  assert.deepEqual(closingRefs("<!--\n```\n-->\nCloses #6\n```\nCloses #7\n", repo), [6]);
+  // A comment closes mid-line and the rest of that line is read; two on a
+  // line are both left out.
+  assert.deepEqual(closingRefs("<!-- a\nb --> Closes #9 <!-- Closes #19 --> and <!-- Closes #29 -->", repo), [9]);
+  // Kept text is not scanned again: "<!<!-- x -->--" keeps "<!" and "--",
+  // which open no comment, so the next line is read.
+  assert.deepEqual(closingRefs("<!<!-- x -->--\nCloses #8", repo), [8]);
+});

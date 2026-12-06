@@ -253,5 +253,14 @@ inside a git work tree) and delete it when done. Failed responses are not
 cached, so a repository the token could not read is read again on a
 rerun; start a fresh cache for a later run or another token, since a
 cached response is the repository as it was.
+An issue counts as closed by a merged pull request when a closing keyword
+names it in the body outside HTML comments and fenced code, read in one
+pass as GitHub renders the body: a comment never closed hides the rest,
+a `<!--` inside a fence is code, and a fence marker inside a comment is
+comment text. `pr-issue-link.yml` removes comments from the whole body
+before it looks for fences, so the two differ only where a comment and a
+fence overlap ([#142](https://github.com/bydradev/gh-agent-kit/issues/142)
+tracks the workflow's side).
+
 The baseline the script gave for 2026-10-21 to 2026-12-04 is in
 `docs/current-work.md`.

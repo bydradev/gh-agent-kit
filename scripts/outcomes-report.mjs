@@ -348,30 +348,62 @@ export function closingRefs(body, repo) {
   return [...out];
 }
 
-// The text of a body where GitHub links a closing keyword, as
-// pr-issue-link.yml reads it: HTML comments out first (a template's hint
-// that shows the syntax), then fenced code. A comment never closed hides
-// the rest of the body, as GitHub renders it.
+// The text of a body where GitHub links a closing keyword: outside HTML
+// comments (a template's hint that shows the syntax) and fenced code. One
+// pass over the lines keeps its state, as GitHub renders the body:
+// - In fenced code nothing is read, a "<!--" included: the fence closes on
+//   a line of the same character, at least as long, with nothing after it
+//   (up to three spaces before it; a backtick fence's info string has no
+//   backtick).
+// - In a comment nothing is read, a fence marker included, until "-->";
+//   reading resumes after it. A comment never closed hides the rest of the
+//   body.
+// - The text kept is never scanned again, so "<!<!-- x -->--" keeps "<!"
+//   and "--", and what follows is read.
+// pr-issue-link.yml removes comments from the whole body first and then
+// fences, so it differs where the two overlap: a "<!--" inside a fence
+// hides text after the fence there, not here, and a fence marker inside a
+// comment is not seen here (#142 tracks the workflow's side).
 export function linkedText(body) {
-  const text = String(body ?? "")
-    .replace(/\r/g, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<!--[\s\S]*$/, "");
   const kept = [];
   let fence = null;
-  for (const line of text.split("\n")) {
-    const l = line.replace(/^ {0,3}/, "");
-    const f = /^(`{3,}|~{3,})(.*)$/.exec(l);
-    if (fence) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^[ \t]*$/.test(f[2])) fence = null;
-      continue;
+  let comment = false;
+  for (const line of String(body ?? "").replace(/\r/g, "").split("\n")) {
+    let rest = line;
+    if (comment) {
+      const end = rest.indexOf("-->");
+      if (end < 0) continue;
+      comment = false;
+      rest = rest.slice(end + 3);
+    } else {
+      const l = line.replace(/^ {0,3}/, "");
+      const f = /^(`{3,}|~{3,})(.*)$/.exec(l);
+      if (fence) {
+        if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^[ \t]*$/.test(f[2])) fence = null;
+        continue;
+      }
+      if (f && !(f[1][0] === "`" && f[2].includes("`"))) {
+        fence = f[1];
+        continue;
+      }
     }
-    // A backtick fence's info string has no backtick.
-    if (f && !(f[1][0] === "`" && f[2].includes("`"))) {
-      fence = f[1];
-      continue;
+    // Comments that open on this line (or the rest of it after one ended).
+    let out = "";
+    for (;;) {
+      const open = rest.indexOf("<!--");
+      if (open < 0) {
+        out += rest;
+        break;
+      }
+      out += rest.slice(0, open);
+      const end = rest.indexOf("-->", open + 4);
+      if (end < 0) {
+        comment = true;
+        break;
+      }
+      rest = rest.slice(end + 3);
     }
-    kept.push(line);
+    kept.push(out);
   }
   return kept.join("\n");
 }
