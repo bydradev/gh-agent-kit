@@ -987,12 +987,23 @@ jobs:
       # code (APIError with statusCode and isRetryable, ProviderAuthError,
       # UnknownError: packages/core/src/v1/session.ts and
       # packages/opencode/src/session/message-v2.ts at v1.19.3, read
-      # 2026-12-07). Claude Code's result carries no status field, so its
-      # error text decides there, as for an OpenCode error without a status
-      # code; the patterns follow Claude Code's error reference
-      # (code.claude.com/docs/en/errors, read 2026-12-07) and the errors
-      # seen from Go, and text they do not know is "other". The same file in
-      # pr-review.yml, security-scan.yml and issue-triage.yml.
+      # 2026-12-07). Without a status code, an APIError whose
+      # metadata.code names one of OpenCode's own transport errors
+      # (ECONNRESET, ZlibError, ProviderHeaderTimeoutError,
+      # ProviderResponseStreamError: fromError in message-v2.ts and the
+      # error classes in packages/opencode/src/provider/error.ts) is a
+      # passing error. isRetryable alone is not: parseStreamError in that
+      # error.ts sets it true for every in-stream error it does not know,
+      # and an error marked false is never a passing one. Go prefixes every
+      # upstream error with "Upstream request failed", so that says nothing.
+      # Claude Code's result carries no status field, so its error text
+      # decides there, as for an OpenCode error without a status code; an
+      # explicit "API Error: 4xx" other than 429 is never a passing error,
+      # whatever numbers its message holds. The patterns follow Claude
+      # Code's error reference (code.claude.com/docs/en/errors, read
+      # 2026-12-07) and the errors seen from Go, and text they do not know
+      # is "other". The same file in pr-review.yml, security-scan.yml and
+      # issue-triage.yml.
       - name: Write the model-error classifier
         if: env.RUN != 'false'
         run: |
@@ -1022,11 +1033,13 @@ jobs:
                 elif $code == 401 or $code == 402 or $code == 403 then "key or credit"
                 elif $code != null and $code >= 500 then "provider overload or server error"
                 elif $code != null then "other"
-                elif $text | test("\\b429\\b|rate.?limit|too many requests|limiting requests") then "rate limit"
+                elif $e.name == "APIError" and ($e.data.metadata.code? | IN("ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError")) then "provider overload or server error"
+                elif $text | test("api error:? 40[123]\\b") then "key or credit"
+                elif $text | test("api error:? 4(?!29)[0-9][0-9]\\b") then "other"
+                elif $e.data.isRetryable? != false and ($text | test("\\b429\\b|rate.?limit|too many requests|limiting requests")) then "rate limit"
                 elif $text | test("\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required") then "key or credit"
-                elif $text | test("\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|upstream request failed|timed out|timeout|stream error") then "provider overload or server error"
+                elif $e.data.isRetryable? != false and ($text | test("\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error")) then "provider overload or server error"
                 elif $text | test("max(imum)?.?turns|turn limit") then "turn limit"
-                elif $e.name == "APIError" and $e.data.isRetryable? == true then "provider overload or server error"
                 else "other" end' 2>/dev/null) || class=other
             case $class in
               "capacity refusal" | "provider overload or server error" | "rate limit" | "key or credit" | "turn limit") ;;
@@ -1189,6 +1202,9 @@ jobs:
           status=0
           effort=()
           [ -z "$KIT_SECURITY_EFFORT" ] || effort=(--effort "$KIT_SECURITY_EFFORT")
+          # The workflow's classifier (see "Write the model-error
+          # classifier"), before the model runs.
+          . "$RUNNER_TEMP/model-error-guard.sh"
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -1216,7 +1232,6 @@ jobs:
           # classifier") runs once more, a minute later. The CLI has already
           # retried the request itself; any other failed run is not run
           # again, and a second failure is final.
-          . "$RUNNER_TEMP/model-error-guard.sh"
           retry=$(claude_retry_class "$RESULT" "$status")
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
@@ -1687,6 +1702,9 @@ jobs:
           status=0
           effort=()
           [ -z "$KIT_SECURITY_EFFORT" ] || effort=(--effort "$KIT_SECURITY_EFFORT")
+          # The workflow's classifier (see "Write the model-error
+          # classifier"), before the model runs.
+          . "$RUNNER_TEMP/model-error-guard.sh"
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -1714,7 +1732,6 @@ jobs:
           # classifier") runs once more, a minute later. The CLI has already
           # retried the request itself; any other failed run is not run
           # again, and a second failure is final.
-          . "$RUNNER_TEMP/model-error-guard.sh"
           retry=$(claude_retry_class "$RESULT" "$status")
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"

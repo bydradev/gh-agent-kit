@@ -45,7 +45,12 @@ test("the three workflows write the same classifier, where each run step reads i
   ]) {
     const text = fs.readFileSync(path.join(root, ".github/workflows", file), "utf8");
     for (const step of steps) {
-      assert.match(stepScript(file, step), /^\s*\. "\$RUNNER_TEMP\/model-error-guard\.sh"$/m, `${file}, ${step}`);
+      const script = stepScript(file, step);
+      assert.match(script, /^\s*\. "\$RUNNER_TEMP\/model-error-guard\.sh"$/m, `${file}, ${step}`);
+      // Before the model runs: the first CLI run or message.
+      const runs = ["/opt/agent-kit/claude -p", "run --print-logs", 'send_through "'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
+      assert.equal(runs.length, 1, `${file}, ${step}`);
+      assert.ok(script.indexOf('. "$RUNNER_TEMP/model-error-guard.sh"') < runs[0], `${file}, ${step}`);
       assert.ok(text.indexOf(`name: ${STEP}\n`) < text.indexOf(`name: ${step}\n`), `${file}, ${step}`);
     }
   }
@@ -64,10 +69,48 @@ test("the classifier names OpenCode's errors by their status code and name, and 
   assert.equal(classOf(t, { name: "UnknownError", data: { message: "Too many requests" } }), "rate limit");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } }), "key or credit");
   assert.equal(classOf(t, { name: "UnknownError", data: { message: "fetch failed" } }), "provider overload or server error");
-  // A retryable APIError whose text says nothing more is a passing error;
-  // one that is not retryable is other.
-  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true } }), "provider overload or server error");
   assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: false } }), "other");
+});
+
+// Review round 1, R1-01: what the classifier does not know is never a
+// passing error.
+test("the classifier: Go's \"Upstream request failed\" prefix says nothing about the error", (t) => {
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed: model deepseek-x does not exist" } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed" } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed", isRetryable: false } }), "other");
+  // Go's overload text is still one.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed: The inference service is overloaded." } }), "provider overload or server error");
+});
+
+test("the classifier: an error OpenCode marks not retryable is never a passing error", (t) => {
+  for (const message of ["The inference service is overloaded", "connection reset", "Too many requests", "rate limit reached"])
+    assert.equal(classOf(t, { name: "APIError", data: { message, isRetryable: false } }), "other", message);
+  // It still gets its key or credit class, by status code or text.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Invalid credential", isRetryable: false } }), "key or credit");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "x", statusCode: 402, isRetryable: false } }), "key or credit");
+});
+
+test("the classifier: isRetryable alone is not a passing error, OpenCode's own transport errors are", (t) => {
+  // parseStreamError (packages/opencode/src/provider/error.ts, v1.19.3)
+  // marks every in-stream error it does not know retryable.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Something odd", isRetryable: true, responseBody: "{}" } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { url: "https://example.com" } } }), "other");
+  // fromError's transport errors (message-v2.ts, v1.19.3), by metadata.code.
+  for (const code of ["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"])
+    assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code } } }), "provider overload or server error", code);
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code: "SomethingElse" } } }), "other");
+});
+
+test("the classifier: an explicit 4xx API error other than 429 is never a passing error, whatever numbers it holds", (t) => {
+  const result = (text) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: text });
+  assert.equal(classOf(t, result("API Error: 400 max_tokens: 512 is more than the model allows")), "other");
+  assert.equal(classOf(t, result("API Error: 400 request timeout field invalid")), "other");
+  assert.equal(classOf(t, result("API Error: 404 model not found (503 tries)")), "other");
+  assert.equal(classOf(t, result("API Error: 401 server error 500")), "key or credit");
+  assert.equal(classOf(t, result("API Error: 403 overloaded")), "key or credit");
+  assert.equal(classOf(t, result("API Error: 429 rate limited")), "rate limit");
+  assert.equal(classOf(t, result("API Error: 529 Overloaded")), "provider overload or server error");
 });
 
 test("the classifier names Claude Code's results by their subtype, and their error text", (t) => {

@@ -602,7 +602,7 @@ test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON or
 
 test("security-scan.yml, Run the scan on OpenCode: errors are not asked again", (t) => {
   for (const answer of [
-    { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Invalid API key", statusCode: 401 } } }, parts: [] } },
+    { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } }, parts: [] } },
     { status: 500, body: { name: "UnknownError" } },
     { status: 200, body: {} },
   ]) {
@@ -640,8 +640,8 @@ test("security-scan.yml, Run the scan on OpenCode: no answer, an error or the tu
   for (const [opts, message] of [
     [{ answer: { status: 200, body: { info: { role: "assistant", finish: "stop" } } } }, /^errors: no JSON answer that fits the schema$/m],
     [
-      { answer: { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Invalid API key", statusCode: 401 } } } } } },
-      /^errors: Invalid API key$/m,
+      { answer: { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } } } } },
+      /^errors: Upstream request failed$/m,
     ],
     // The server's own error, with curl's status.
     [{ answer: { status: 400, body: { name: "BadRequest", data: { message: "Expected model" } } } }, /^errors: Expected model$/m],
