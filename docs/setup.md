@@ -773,6 +773,27 @@ allows (all read 2026-10-26 unless a date is given):
   carry-on goes on once the MCP server has closed the run on a private
   repository name; the run fails as a closed run does, its text and log
   withheld. (The scan and its verification run no MCP server.)
+- A review run that ends cleanly (no error, its last step stopped on its
+  own, within the step limit) without having posted its report is asked
+  for it once more, in the same session, with the steps it has left. The
+  MCP server's state file (`STATE_FILE`) says whether a report was posted.
+  The message does not ask for a hurried report: it says to post the
+  report if the review is complete; otherwise to finish the review first;
+  and, only if the steps or time left do not allow that, to post a report
+  that lists what was not read under *Limits*, with the verdict for a
+  review that is not complete, never the one that finds nothing blocking.
+  It is asked only once, and only while the job's time limit less the
+  same five-minute reserve as the carry-on has time left (a warning says
+  when it has none). A run whose report the server refused as stale (the
+  pull request changed during the review; the run ends superseded), a run
+  closed on a private repository name, and a run without a state file (a
+  server that was never called, or one from before the file) are not
+  asked. Asked again, a run that ends in error or reaches the step limit
+  fails the step as the first run would; one still without a report fails
+  at *Fail when no review report was posted*, as before. Triage and the
+  scan are not asked again. Neither is the review on Claude Code, which
+  runs with `--no-session-persistence` and so keeps no session to resume:
+  a run there that ends without its report fails at the report check.
 - The review's prompt says it runs in OpenCode's CLI, so the report's
   *Reviewer* line names OpenCode; a later round finds earlier reports by
   either runner.
