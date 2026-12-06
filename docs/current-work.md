@@ -8,6 +8,164 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Outcome baseline, 2026-10-21 to 2026-12-04 (2026-12-07)
+
+[#130](https://github.com/bydradev/gh-agent-kit/issues/130): the figures
+every later change to the review, the scan or triage is measured against.
+`scripts/outcomes.mjs` gave them on 2026-12-07 for the 12 repositories
+that had the kit installed, over pull requests, issues and Actions runs
+created from 2026-10-21 to 2026-12-04 (whole UTC days); no repository was
+unreadable. The script makes GET requests only. To rerun it, keep the
+list of repositories in a file outside this repository and run
+
+```sh
+node scripts/outcomes.mjs --repos-file=<list> --since=2026-10-21 --until=2026-12-04 \
+  --cache=<scratch directory>
+```
+
+The run took about 5,400 requests. Add `--per-repo` for a row per
+repository; that output names private repositories, so it stays local and
+is never committed. `docs/reports/README.md`, *Measuring outcomes*, says
+more.
+
+Checked against the assessment of 2026-12-04 to 2026-12-06, the figures
+agree to within a few per cent, and differ where the two counted
+differently:
+
+- Pull requests 1,237 against 1,231, issues 533 against 529 (489 triaged
+  against 485), scanned pull requests 776 against 769 (758 against
+  751 with no findings) and reports 1,383 against 1,384: the script
+  counts what was created in whole UTC days of the window and the reports
+  dated up to its end, and the assessment's exact cut-off is not
+  recorded.
+- Findings 666 against about 670, and 48 P1 against 49: the script counts
+  a finding once per pull request and ID across the list, table and
+  heading forms, leaves out anything under *Earlier findings* or
+  attributed to another reviewer, a finding restated from an earlier
+  round, and anything in a code block. No P0 in either.
+- Failed or timed-out model runs: the assessment had 99 of about 2,940 in
+  the 30 days before it; the script gives 196 of 3,022 over the 45-day
+  window, and 103 of 2,419 for 2026-11-05 to 2026-12-04. Its denominator
+  is model jobs whose model step started, less those superseded by a
+  newer run (205 reviews, 38 scans and 10 triage runs in the window), so
+  it is smaller than a count of runs; the assessment's 30 days also ended
+  later.
+- Two scan records from 2026-10-22, written by a release before the
+  record carried an outcome line, are counted as unrecognised.
+- The time limit is told from a superseded cancel by the job's
+  annotations: both have the conclusion `cancelled` in the API (the
+  script's header cites the documentation and the runs it was checked
+  on).
+
+The script's aggregated output:
+
+```text
+Repositories: 12; unreadable with this token: 0.
+
+## Review
+Pull requests created in the window: 1,237; with at least one review report: 756.
+Review rounds per reviewed pull request: mean 1.75, median 1, p90 3, max 11; 1 round 421, 2 rounds 198, 3 rounds 78, 4 or more 59.
+Reports: 1,383 (1,308 full reports, 75 addenda).
+Share of reports with no new finding (a finding is new the first time its ID appears under *Findings* on that pull request):
+- R1: 394 of 752 (52%)
+- R2: 264 of 325 (81%)
+- R3: 107 of 135 (79%)
+- R4+: 75 of 96 (78%)
+- R2 and later: 446 of 556 (80%)
+- all full reports: 840 of 1,308 (64%)
+- all reports, addenda included: 908 of 1,383 (66%)
+Reports by runner (from the *Reviewer* line): Claude Code 302, OpenCode 1,081.
+Findings (unique by pull request and ID): 666; P0 0, P1 48, P2 384, P3 234.
+Final status (the latest status a later report of the same reviewer gave under *Earlier findings*; "no later status" when no later report restated it):
+| Severity | Open | Partly fixed | Fixed | Withdrawn | Superseded | Declined | Accepted | no later status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| P0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| P1 | 0 | 0 | 37 | 6 | 1 | 0 | 2 | 2 |
+| P2 | 1 | 8 | 310 | 6 | 0 | 3 | 3 | 53 |
+| P3 | 10 | 3 | 156 | 2 | 0 | 8 | 0 | 55 |
+
+## Security scan
+Pull requests with a scan record: 776. Latest scan: completed with no findings 758, completed with findings 4 (4 findings), did not complete 12, unrecognised 2.
+Candidates: 6 latest scans had candidate findings, 8 candidates in all, of which the verification kept 4.
+The record is one comment the workflow edits after each scan, so these are each pull request's latest scan, not every scan.
+
+## Triage
+Issues created in the window: 533; triaged (at least one triage comment): 489 (92%).
+Triage comments: 409 plans, 92 revised plans, 83 questions. Issues with a plan: 456; whose latest triage comment asks questions: 33; triaged more than once: 77.
+Issues closed by a merged pull request (a closing keyword in the body of a pull request merged in the window): 399.
+
+## Final-head coverage
+Pull requests created and merged in the window: 1,173. Merged head had a completed review: 743 (63%); a completed scan: 432 (37%); both: 425 (36%).
+A completed review is a report whose *Head reviewed* line names the merged head; a completed scan is a record whose last completed scan names it.
+
+## Model jobs
+A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. "Not started" counts main jobs that were skipped, cancelled while queued, or ended before their model step; "unrecognised" counts main jobs with none of those steps.
+Failure rate: 196 of 3,022 (6%). Numerator: model jobs that failed or reached their time limit. Denominator: model jobs that started, less those superseded by a newer run; jobs cancelled by hand stay in the denominator; skipped jobs and jobs that ended before their model step are in neither.
+Time limit and superseded are told apart by the job's annotations (the API gives both the conclusion "cancelled"); a cancelled job with neither annotation is "cancelled (by hand or other)".
+
+| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs | Not started |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| pr-review | 2,064 | 1,672 | 1,353 | 94 | 19 | 205 | 1 | 8% | 9,534 | 1 | 427 |
+| security-scan | 2,059 | 934 | 841 | 41 | 12 | 38 | 2 | 6% | 2,606 | 0 | 1,151 |
+| issue-triage | 713 | 669 | 629 | 20 | 10 | 10 | 0 | 5% | 2,005 | 0 | 16 |
+
+Failed, timed-out and superseded model jobs by runner:
+| Workflow | Runner | Failure | Timed out | Superseded | Cancelled, other |
+| --- | --- | --- | --- | --- | --- |
+| pr-review | Claude Code | 34 | 9 | 16 | 0 |
+| pr-review | OpenCode | 60 | 10 | 189 | 1 |
+| security-scan | Claude Code | 22 | 0 | 8 | 0 |
+| security-scan | OpenCode | 19 | 12 | 30 | 2 |
+| issue-triage | Claude Code | 4 | 4 | 1 | 0 |
+| issue-triage | OpenCode | 16 | 6 | 9 | 0 |
+
+By the step that failed (or, for a cancelled job, the step that was running):
+| Workflow | Outcome | Step | Jobs |
+| --- | --- | --- | --- |
+| pr-review | superseded | Run the review on OpenCode | 183 |
+| pr-review | failure | Fail when no review report was posted | 36 |
+| pr-review | failure | Run the review | 31 |
+| pr-review | failure | Run the review on OpenCode | 27 |
+| pr-review | superseded | Run the review | 14 |
+| pr-review | timed out | Run the review on OpenCode | 10 |
+| pr-review | timed out | Run the review | 9 |
+| pr-review | superseded | Fail when no review report was posted | 8 |
+| pr-review | cancelled (by hand or other) | Run the review on OpenCode | 1 |
+| security-scan | superseded | Run the scan on OpenCode | 30 |
+| security-scan | failure | Run the scan | 22 |
+| security-scan | failure | Run the scan on OpenCode | 19 |
+| security-scan | timed out | Run the scan on OpenCode | 11 |
+| security-scan | superseded | Run the scan | 7 |
+| security-scan | cancelled (by hand or other) | Run the scan on OpenCode | 2 |
+| security-scan | superseded | Run anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda | 1 |
+| security-scan | timed out | (no step) | 1 |
+| issue-triage | failure | Run the triage on OpenCode | 16 |
+| issue-triage | superseded | Run the triage on OpenCode | 9 |
+| issue-triage | timed out | Run the triage on OpenCode | 6 |
+| issue-triage | timed out | Run the triage | 4 |
+| issue-triage | failure | Run the triage | 4 |
+| issue-triage | superseded | Run the triage | 1 |
+
+Duration of each model step (minutes:seconds), by whether its job succeeded:
+| Workflow | Step | Job | Steps | Median | p90 | Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| pr-review | Run the review on OpenCode | did not succeed | 260 | 3:44 | 13:55 | 30:01 |
+| pr-review | Run the review on OpenCode | succeeded | 1,064 | 4:35 | 12:36 | 28:39 |
+| pr-review | Run the review | did not succeed | 59 | 0:05 | 29:57 | 30:04 |
+| pr-review | Run the review | succeeded | 289 | 1:10 | 2:29 | 28:57 |
+| security-scan | Run anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda | did not succeed | 1 | 4:16 | 4:16 | 4:16 |
+| security-scan | Run anthropics/claude-code-security-review@0c6a49f1fa56a1d472575da86a94dbc1edb78eda | succeeded | 5 | 3:02 | 5:17 | 5:17 |
+| security-scan | Run the scan on OpenCode | did not succeed | 62 | 4:23 | 29:53 | 59:45 |
+| security-scan | Run the scan on OpenCode | succeeded | 643 | 0:47 | 6:40 | 19:15 |
+| security-scan | Run the scan | did not succeed | 29 | 0:02 | 8:42 | 9:59 |
+| security-scan | Run the scan | succeeded | 193 | 0:18 | 1:57 | 10:02 |
+| security-scan | Verify the candidate findings on OpenCode | succeeded | 7 | 3:11 | 5:56 | 5:56 |
+| issue-triage | Run the triage on OpenCode | did not succeed | 31 | 3:08 | 11:15 | 15:01 |
+| issue-triage | Run the triage on OpenCode | succeeded | 464 | 2:57 | 5:34 | 14:57 |
+| issue-triage | Run the triage | did not succeed | 9 | 0:46 | 15:00 | 15:00 |
+| issue-triage | Run the triage | succeeded | 165 | 0:37 | 0:46 | 3:59 |
+```
+
 ### Triage for issues the reviewer files (2026-11-25)
 
 [#80](https://github.com/bydradev/gh-agent-kit/issues/80): an issue
