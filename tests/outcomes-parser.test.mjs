@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import {
   closingRefs,
   entryStatus,
+  isEarlierTitle,
+  isFindingsTitle,
   parseEntry,
   parseReport,
   parseScanRecord,
@@ -174,6 +176,40 @@ test("statuses are read where the template puts them, not from the title", () =>
   assert.equal(status("- **R1-01 P1 Reliability** · the fix is still open upstream"), null);
 });
 
+test("a title that opens with a status word yields to the status after it", () => {
+  // The status fills a later segment, cell or the heading's last part.
+  assert.equal(status("- **R1-03 P2 Open in a new tab leaks the referrer** · Fixed"), "Fixed");
+  assert.equal(status("- **R1-03 P2 Security: Open in a new tab leaks the referrer** · Fixed"), "Fixed");
+  assert.equal(status("| R1-03 | P2 | Open in a new tab leaks the referrer | Fixed |"), "Fixed");
+  assert.equal(status("#### R1-03 P2 Open in a new tab leaks the referrer · Fixed"), "Fixed");
+  assert.equal(status("- **R1-04 P1 Accepted as valid without a signature check** · Fixed"), "Fixed");
+  // A note word after a lowercase status word is still the title's.
+  assert.equal(status("- **R1-05 P2 open at startup drops the queue** · Fixed"), "Fixed");
+  assert.equal(status("- **R1-05 P2 open at startup drops the queue**"), null);
+  assert.equal(status("- **R1-01 P2 open for any user** · `lib/a.ts:3`"), null);
+  // A status word at the end of the title yields to the one after it.
+  assert.equal(status("- **R1-06 P3 Docs: Flag Still Marked Open** · Fixed"), "Fixed");
+  // The first segment after a separator, opened by a status with a note.
+  assert.equal(status("- **R1-07 P2 Open in a new tab** · Fixed in `abc1234` · Open question: none"), "Fixed");
+  // Straight after the severity, any case, ended by punctuation.
+  assert.equal(status("- **R1-08 P1 fixed:** the check now runs first"), "Fixed");
+  // A heading's status at the end of its text, before a separator.
+  assert.equal(status("#### R1-09 P2 Docs Fixed · see `abc1234`"), "Fixed");
+  // A later segment opened by a status with a note.
+  assert.equal(status("- **R1-10 P2 Docs** · `docs/a.md:3` · Fixed in `abc1234`"), "Fixed");
+});
+
+test("a status with a note on who decided, or a leading Still, is read", () => {
+  assert.equal(status("- **R1-07 P3** Superseded by R2-01"), "Superseded");
+  assert.equal(status("- R1-07 P3 Superseded by R2-01"), "Superseded");
+  assert.equal(status("- **R1-08 P2 Retry loop** · Accepted by the operator"), "Accepted");
+  assert.equal(status("- **R1-09 P2** Declined by the author"), "Declined");
+  assert.equal(status("- **R1-10 P3 Stale link** · Still open."), "Open");
+  assert.equal(status("| R1-10 | P3 | Stale link | Still open |"), "Open");
+  // "by" after a lowercase word is the title's.
+  assert.equal(status("- **R1-11 P2 accepted by any caller** · `lib/a.ts:3`"), null);
+});
+
 test("a report's heading is its first line starting ## Review R, and a bare addendum counts", () => {
   const above = parseReport("<!-- marker -->\n## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 X** · y\n");
   assert.equal(above.round, 1);
@@ -217,6 +253,29 @@ test("findings sections: Findings and its blocking forms, not other titles with 
     "## Review R1: Changes required\n\n### Blocking findings\n\n- **R1-01 P1 A** · x\n\n### Non-blocking findings\n\n- **R1-02 P3 B** · y\n\n### Findings filed as issues\n\n- **R1-03 P2 C** · filed\n\n### Other reviewers' findings\n\n| R1-04 | P1 | x |\n",
   );
   assert.deepEqual(ids(r), ["R1-01 P1", "R1-02 P3"]);
+});
+
+test("findings titles may end in a colon or a count, or say in this round", () => {
+  for (const title of ["Findings:", "Findings (2)", "Findings in this round", "Blocking findings (1):", "findings in this round (3)"]) {
+    const r = parseReport(`## Review R2: Changes required\n\n### ${title}\n\n- **R2-01 P2 A** · x\n`);
+    assert.deepEqual(ids(r), ["R2-01 P2"], title);
+    assert.deepEqual(r.strayIds, [], title);
+  }
+  for (const title of ["Earlier findings:", "Earlier findings (1)"]) {
+    const r = parseReport(`## Review R2: No blocking findings\n\n### ${title}\n\n- **R1-01 P2 A** · Fixed\n`);
+    assert.deepEqual(r.earlier, [{ id: "R1-01", severity: "P2", status: "Fixed" }], title);
+  }
+  assert.equal(isFindingsTitle("Findings (two)"), false);
+  assert.equal(isFindingsTitle("Findings in the code"), false);
+  assert.equal(isEarlierTitle("Earlier findings filed"), false);
+});
+
+test("entries under another title are counted, unless read where they count", () => {
+  const r = parseReport(
+    "## Review R2: Changes required\n\n- **R2-09 P1 Under the heading** · x\n\n### Summary\n\n| R2-01 | P2 | restated |\n| R2-02 | P3 | only here |\n\n### Findings\n\n- **R2-01 P2 A** · x\n\n### Earlier findings\n\n- **R1-01 P2 B** · Fixed\n\n### Notes\n\n```\n- **R2-08 P0 In a fence** · x\n```\n- R1-01 P2 again · Fixed\n",
+  );
+  assert.deepEqual(ids(r), ["R2-01 P2"]);
+  assert.deepEqual(r.strayIds.sort(), ["R2-02", "R2-09"]);
 });
 
 test("the first earlier-findings entry with a status wins over a later one without", () => {

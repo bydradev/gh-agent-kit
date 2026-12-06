@@ -6,11 +6,12 @@
 // its redirects, retries and cache, and output and errors that name no
 // repository unless --per-repo asks for it.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   aggregate,
   classifyJob,
@@ -147,12 +148,32 @@ const reviewRuns = [
       ]),
     ],
   },
+  // Ended before the model step: skipped by design after a step ran,
+  // superseded, cancelled while queued, and failed before any step ran.
+  {
+    id: 115,
+    conclusion: "success",
+    jobs: [job(25, "pr-review", "success", [step("Skip a draft", "success", T(0), T(1)), step("Run the review", "skipped", null, null)])],
+  },
+  {
+    id: 116,
+    conclusion: "cancelled",
+    jobs: [job(26, "pr-review", "cancelled", [step("Install OpenCode", "cancelled", T(0), T(1)), step("Run the review", "skipped", null, null)])],
+  },
+  { id: 117, conclusion: "cancelled", jobs: [job(27, "pr-review", "cancelled", [])] },
+  { id: 118, conclusion: "failure", jobs: [job(28, "pr-review", "failure", [])] },
+  {
+    id: 119,
+    conclusion: "success",
+    jobs: [job(29, "pr-review", "success", [step("Skip an edit", "success", T(0), T(1)), step("Run the review", "skipped", null, null)])],
+  },
 ];
 const annotations = {
   13: ["The job has exceeded the maximum execution time of 30m0s", "The operation was canceled."],
   14: ["Canceling since a higher priority waiting request for pr-review-1 exists", "The operation was canceled."],
   15: ["The operation was canceled."],
   23: ["The job has exceeded the maximum execution time of 30m0s"],
+  26: ["Canceling since a higher priority waiting request for pr-review-2 exists", "The operation was canceled."],
 };
 const triageRuns = [
   { id: 201, conclusion: "success", jobs: [job(31, "triage", "success", [step("Run the triage on OpenCode", "success", T(1), T(3))])] },
@@ -209,8 +230,13 @@ function routes() {
     // Pull request 12: a report in the window's last second.
     comment(12, report(1, HEAD1), "2026-12-04T23:59:59Z"),
     // Pull request 15: a report on its merged head, which merged after the
-    // window, and a finding ID written in a form that is not read.
-    comment(15, report(1, HEAD15, "Claude Code", "\n### Findings\n\n**R1-01 P2 Bold paragraph**: not a list item.\n"), "2026-11-01T01:00:00Z"),
+    // window, a finding ID written in a form that is not read, and an entry
+    // under a title that is not a findings title.
+    comment(
+      15,
+      report(1, HEAD15, "Claude Code", "\n### Findings\n\n**R1-01 P2 Bold paragraph**: not a list item.\n\n### Blockers\n\n- **R1-02 P1 Under another title** · x\n"),
+      "2026-11-01T01:00:00Z",
+    ),
     // Triage: issue 5 plan then revised; issue 6 questions; issue 7 plan
     // then questions; issue 8 untriaged.
     comment(5, "## Triage\n\nplan", "2026-10-30T01:00:00Z"),
@@ -291,6 +317,7 @@ test("review figures: rounds, reports, no-new share by round, findings and final
   assert.equal(t.reports.addendaNoNew, 1);
   assert.equal(t.reports.unparsed, 1);
   assert.equal(t.reports.unreadIds, 1);
+  assert.equal(t.reports.strayIds, 1);
   assert.deepEqual(t.reviewers, { "Claude Code": 5, OpenCode: 1 });
   assert.equal(t.findings.total, 3);
   assert.deepEqual(t.findings.bySeverity, { P1: 1, P2: 2 });
@@ -310,6 +337,10 @@ test("the share lines: R2 and later leaves R1 out, and all reports count addenda
   assert.match(out, /^- all reports, addenda included: 4 of 6 \(67%\)$/m);
   assert.match(out, /^Bot comments containing "## Review R" that did not parse as a report: 1\.$/m);
   assert.match(out, /^Finding IDs in a findings section not read as an entry: 1\.$/m);
+  assert.match(
+    out,
+    /^Entries under a title read neither as findings nor as earlier findings, and not read elsewhere in their report \(not counted above\): 1\.$/m,
+  );
 });
 
 test("scan figures come from each pull request's record", async () => {
@@ -381,18 +412,25 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
     "timed out|Fail when no review report was posted": 1,
   });
   // Jobs that ended before their model step keep how and where.
-  assert.deepEqual(j.notStarted, { failure: 2 });
-  assert.deepEqual(j.preByStep, { "failure|Fail when the settings job failed": 1, "failure|Install OpenCode": 1 });
-  assert.equal(j.widerFailed, 6);
-  assert.equal(j.widerDenominator, 9);
+  assert.deepEqual(j.notStarted, { failure: 3, "skipped by design": 2, superseded: 1, "cancelled while queued": 1 });
+  assert.deepEqual(j.preByStep, {
+    "failure|Fail when the settings job failed": 1,
+    "failure|Install OpenCode": 1,
+    "failure|(no step ran)": 1,
+  });
+  // Wider: the model jobs' 4 of 7, plus the three failures before the model
+  // step (one before any step ran) in both parts; the by-design skip, the
+  // superseded job and the one cancelled while queued in neither.
+  assert.equal(j.widerFailed, 7);
+  assert.equal(j.widerDenominator, 10);
   // Durations split by how the job ended.
   assert.deepEqual(j.stepDurations["Run the review|succeeded"], { n: 1, median: 600, p90: 600, max: 600 });
   assert.equal(j.stepDurations["Run the review|superseded or cancelled"].n, 3);
   assert.equal(j.stepDurations["Run the review|failed or timed out"].n, 2);
   assert.equal(j.stepDurations["Run the review on OpenCode|failed or timed out"].n, 2);
   assert.equal(result.total.unrecognised["pr-review"], 1);
-  assert.equal(result.total.runsListed["pr-review"], 11);
-  assert.deepEqual(result.total.modelJobs, { failed: 4, denominator: 8, failureRate: 0.5, widerFailed: 6, widerDenominator: 10, unclassified: 1 });
+  assert.equal(result.total.runsListed["pr-review"], 16);
+  assert.deepEqual(result.total.modelJobs, { failed: 4, denominator: 8, failureRate: 0.5, widerFailed: 7, widerDenominator: 11, unclassified: 1 });
   // Model-job minutes: nine started model jobs of 30 minutes each.
   assert.equal(j.minutes + result.total.jobs["issue-triage"].minutes, 270);
   // A skipped run's jobs are not fetched; only cancelled model jobs'
@@ -400,7 +438,7 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
   assert.ok(!seen.some((s) => s.url.includes("/runs/108/")));
   assert.deepEqual(
     [...new Set(seen.filter((s) => s.url.includes("/annotations")).map((s) => new URL(s.url).pathname.split("/")[5]))].sort(),
-    ["13", "14", "15", "21", "23"],
+    ["13", "14", "15", "21", "23", "26"],
   );
 });
 
@@ -450,11 +488,14 @@ test("the default output names no repository and says how the failure rates are 
   assert.ok(!out.includes("widgets") && !out.includes("hidden"));
   assert.match(out, /Repositories: 2; unreadable with this token: 1\./);
   assert.match(out, /Numerator: model jobs that failed or reached their time limit\. Denominator: model jobs whose model step started, less those superseded by a newer run/);
-  assert.match(out, /^Wider failure rate: 6 of 10 \(60%\)\. Numerator: main jobs that failed or reached their time limit, before their model step or in it\. Denominator: main jobs that ran at least one step, less those superseded\.$/m);
+  assert.match(
+    out,
+    /^Wider failure rate: 7 of 11 \(64%\)\. Numerator: main jobs that failed or reached their time limit, in their model step, before it, or before any step ran\. Denominator: main jobs, less those skipped by design, superseded or cancelled while queued\.$/m,
+  );
   assert.match(out, /the API gives both the conclusion "cancelled"/);
   assert.match(out, /Workflow not found \(not installed, or renamed\): security-scan in 1 repository\./);
-  assert.match(out, /\| pr-review \| 11 \| 8 \| 1 \| 2 \| 2 \| 1 \| 2 \| 57% \|/);
-  assert.match(out, /^\| pr-review \| 0 \| 2 \| 0 \| 0 \| 0 \| 0 \| 0 \|$/m);
+  assert.match(out, /\| pr-review \| 16 \| 8 \| 1 \| 2 \| 2 \| 1 \| 2 \| 57% \|/);
+  assert.match(out, /^\| pr-review \| 2 \| 3 \| 0 \| 1 \| 0 \| 0 \| 1 \|$/m);
   assert.match(out, /^\| pr-review \| failure \| Install OpenCode \| 1 \|$/m);
   assert.match(out, /outside the model-job failure rate, inside the wider one/);
   assert.match(out, /median and p90 are nearest-rank/);
@@ -499,6 +540,18 @@ test("redirects: within the API host they are followed, to another host refused"
   assert.deepEqual(seen, ["https://api.github.com/repos/old/name", "https://api.github.com/repos/new/name"]);
   await assert.rejects(api.get("/repos/evil/x"), /refusing a redirect outside/);
   assert.ok(!seen.some((u) => u.includes("evil.example.com")));
+});
+
+test("redirects: a loop stops after five", async () => {
+  let n = 0;
+  const fetch = async (url) => {
+    n++;
+    return response(301, {}, { location: url.endsWith("/a") ? "/repos/loop/b" : "/repos/loop/a" });
+  };
+  const api = makeApi({ token: "t", fetch, wait: noWait });
+  await assert.rejects(api.get("/repos/loop/a"), /too many redirects/);
+  // The first request and five redirects.
+  assert.equal(n, 6);
 });
 
 test("a 5xx is retried, and only successful responses are cached", async () => {
@@ -618,6 +671,15 @@ test("a cache inside a git work tree is refused", () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outcomes-free-"));
     try {
       assert.equal(parseArgs(["--repos=a/b", "--since=2026-10-21", "--until=2026-12-04", `--cache=${outside}`]).cache, outside);
+      // A symbolic link outside that leads below the work tree's root, and
+      // "..", are followed where they lead.
+      fs.mkdirSync(path.join(d, "sub", "deeper"), { recursive: true });
+      fs.symlinkSync(path.join(d, "sub", "deeper"), path.join(outside, "link"));
+      // (Joined by hand: path.join would drop "link/..".)
+      const sep = path.sep;
+      for (const cache of [`${outside}${sep}link`, `${outside}${sep}link${sep}cache`, `${outside}${sep}link${sep}..${sep}cache`]) {
+        assert.throws(() => parseArgs(["--repos=a/b", "--since=2026-10-21", "--until=2026-12-04", `--cache=${cache}`]), /outside any git work tree/, cache);
+      }
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
@@ -656,6 +718,18 @@ test("errors and logs on the default path name no repository", async () => {
   await main(["--repos=acme/widgets,acme", "--since=2026-10-21", "--until=2026-12-04"], { stderr: (s) => (err += s), stdout: () => {} });
   assert.match(err, /repository 2 in the list/);
   assert.ok(!err.includes("widgets"));
+  // An unknown argument is named by its flag, or not at all.
+  for (const [extra, said] of [
+    ["acme/widgets", /unknown argument \(a value that is not a known --flag=value; not shown\)/],
+    ["--Repos=acme/widgets", /unknown argument: --Repos$/m],
+    ["-racme/widgets", /not shown/],
+  ]) {
+    let e = "";
+    const c = await main(["--repos=a/b", "--since=2026-10-21", "--until=2026-12-04", extra], { stderr: (s) => (e += s), stdout: () => {} });
+    assert.equal(c, 1);
+    assert.match(e, said);
+    assert.ok(!e.includes("acme") && !e.includes("widgets"), e);
+  }
   // A full run's log names none either.
   let log = "";
   let text = "";
@@ -668,6 +742,33 @@ test("errors and logs on the default path name no repository", async () => {
   });
   assert.equal(code, 0);
   assert.ok(!log.includes("acme") && !text.includes("acme"), log);
+});
+
+test("run through a symbolic link, the script runs and exits with main's code", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "outcomes-link-"));
+  try {
+    const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "outcomes.mjs");
+    fs.symlinkSync(script, path.join(d, "outcomes.mjs"));
+    // Every request answers 404, so the run needs no network.
+    fs.writeFileSync(
+      path.join(d, "offline.mjs"),
+      'globalThis.fetch = async () => ({ status: 404, headers: { get: () => null }, text: async () => "{}" });\n',
+    );
+    const runIt = (...args) =>
+      spawnSync(process.execPath, ["--import", pathToFileURL(path.join(d, "offline.mjs")).href, path.join(d, "outcomes.mjs"), ...args], {
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_TOKEN: "t" },
+      });
+    const ok = runIt("--repos=o/r", "--since=2026-10-21", "--until=2026-10-21");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /^# Kit outcomes, 2026-10-21 to 2026-10-21$/m);
+    assert.match(ok.stdout, /Repositories: 1; unreadable with this token: 1\./);
+    const bad = runIt("--nope");
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /^outcomes\.mjs: unknown argument: --nope$/m);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
 });
 
 test("the token from gh is the one for github.com", async () => {

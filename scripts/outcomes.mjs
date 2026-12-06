@@ -17,7 +17,7 @@
 // --cache=DIR keeps each successful raw response in DIR so a rerun does not
 // fetch it again. The cache holds the repositories' pull request and issue
 // bodies and comments, so DIR must be outside any git work tree (the script
-// refuses one inside) and deleted when done. Failed responses are not
+// refuses one inside, also through a symbolic link) and deleted when done. Failed responses are not
 // cached, so a rerun after the token gains access reads again.
 //
 // By default the output is aggregated over all repositories and names none,
@@ -412,7 +412,7 @@ function emptyTotals() {
     pulls: 0,
     reviewedPulls: 0,
     rounds: [],
-    reports: { full: 0, addenda: 0, byRound: {}, noNewByRound: {}, addendaNoNew: 0, unparsed: 0, unreadIds: 0 },
+    reports: { full: 0, addenda: 0, byRound: {}, noNewByRound: {}, addendaNoNew: 0, unparsed: 0, unreadIds: 0, strayIds: 0 },
     reviewers: {},
     findings: { total: 0, bySeverity: {}, byStatus: {}, bySeverityStatus: {} },
     scan: { records: 0, outcomes: {}, findings: 0, withCandidates: 0, candidates: 0, kept: 0 },
@@ -466,6 +466,7 @@ export function addRepo(t, data, w) {
       continue;
     }
     t.reports.unreadIds += r.unreadIds.length;
+    t.reports.strayIds += r.strayIds.length;
     if (!reportsByPr.has(n)) reportsByPr.set(n, []);
     reportsByPr.get(n).push({ ...r, at: c.created_at });
   }
@@ -599,6 +600,9 @@ export function aggregate(collected) {
 }
 
 const FAILED = new Set(["failure", "timed out"]);
+// Main jobs that ended before their model step and stay out of the wider
+// failure rate's denominator.
+const OUTSIDE_WIDER = new Set(["skipped by design", "superseded", "cancelled while queued"]);
 const durationGroup = (outcome) =>
   outcome === "success" ? "succeeded" : FAILED.has(outcome) ? "failed or timed out" : "superseded or cancelled";
 
@@ -635,11 +639,12 @@ function summarise(t) {
     const superseded = byOutcome.superseded ?? 0;
     const failed = list.filter((j) => FAILED.has(j.outcome)).length;
     const denominator = started - superseded;
-    // The wider reading: every main job that ran a step, before its model
-    // step or not, less those superseded.
-    const ranAny = pre.filter((j) => j.ranSteps);
-    const widerFailed = failed + ranAny.filter((j) => FAILED.has(j.end)).length;
-    const widerDenominator = denominator + ranAny.filter((j) => j.end !== "superseded").length;
+    // The wider reading adds the main jobs that ended before their model
+    // step: a failure or time limit counts, including one before any step
+    // ran; a job skipped by design, superseded or cancelled while queued is
+    // left out, as a superseded model job is.
+    const widerFailed = failed + pre.filter((j) => FAILED.has(j.end)).length;
+    const widerDenominator = denominator + pre.filter((j) => !OUTSIDE_WIDER.has(j.end)).length;
     jobs[wf] = {
       started,
       byOutcome,
@@ -734,6 +739,9 @@ export function formatReport(result, { perRepo = false } = {}) {
   );
   L.push(`Finding IDs in a findings section not read as an entry: ${num(r.unreadIds)}.`);
   L.push(
+    `Entries under a title read neither as findings nor as earlier findings, and not read elsewhere in their report (not counted above): ${num(r.strayIds)}.`,
+  );
+  L.push(
     "Final status (the latest status a later report of the same reviewer gave under *Earlier findings*; \"no later status\" when no later report restated it):",
   );
   const statuses = [...STATUSES, "no later status"];
@@ -777,7 +785,7 @@ export function formatReport(result, { perRepo = false } = {}) {
     `Failure rate of model jobs: ${num(mj.failed)} of ${num(mj.denominator)} (${pct(mj.failed, mj.denominator)}). Numerator: model jobs that failed or reached their time limit. Denominator: model jobs whose model step started, less those superseded by a newer run; jobs cancelled by hand stay in the denominator; skipped jobs and jobs that ended before their model step are in neither.`,
   );
   L.push(
-    `Wider failure rate: ${num(mj.widerFailed)} of ${num(mj.widerDenominator)} (${pct(mj.widerFailed, mj.widerDenominator)}). Numerator: main jobs that failed or reached their time limit, before their model step or in it. Denominator: main jobs that ran at least one step, less those superseded.`,
+    `Wider failure rate: ${num(mj.widerFailed)} of ${num(mj.widerDenominator)} (${pct(mj.widerFailed, mj.widerDenominator)}). Numerator: main jobs that failed or reached their time limit, in their model step, before it, or before any step ran. Denominator: main jobs, less those skipped by design, superseded or cancelled while queued.`,
   );
   L.push(
     "Time limit and superseded are told apart by the job's annotations (the API gives both the conclusion \"cancelled\"); a cancelled job with neither annotation is \"cancelled (by hand or other)\".",
@@ -879,8 +887,18 @@ export function formatReport(result, { perRepo = false } = {}) {
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") && !Number.isNaN(day(d).getTime()) && day(d).toISOString().slice(0, 10) === d;
 
 // The nearest directory at or above `dir` that holds a .git entry, or null.
+// Read from the real path of the nearest part that exists, so a symbolic
+// link (or "..") into a work tree is followed where it leads.
 export function gitWorkTree(dir) {
-  let d = path.resolve(dir);
+  // Not path.resolve: it would drop "link/.." by its spelling.
+  let d = path.isAbsolute(dir) ? dir : `${process.cwd()}${path.sep}${dir}`;
+  const below = [];
+  while (!fs.existsSync(d) && path.dirname(d) !== d) {
+    below.unshift(path.basename(d));
+    d = path.dirname(d);
+  }
+  // The native call: fs.realpathSync would also drop "link/.." first.
+  d = path.join(fs.realpathSync.native(d), ...below);
   for (;;) {
     if (fs.existsSync(path.join(d, ".git"))) return d;
     const up = path.dirname(d);
@@ -893,7 +911,11 @@ export function parseArgs(argv) {
   const o = { perRepo: false, json: false, reserve: 500, concurrency: 3 };
   for (const a of argv) {
     const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a);
-    if (!m) throw new Error(`unknown argument: ${a}`);
+    // Name the flag only, never its value (it may be a repository).
+    if (!m) {
+      const flag = /^--?[A-Za-z]+(?:-[A-Za-z]+)*(?==|$)/.exec(a)?.[0];
+      throw new Error(flag ? `unknown argument: ${flag}` : "unknown argument (a value that is not a known --flag=value; not shown)");
+    }
     const [, k, v] = m;
     if (k === "repos") o.repos = v.split(",").map((s) => s.trim()).filter(Boolean);
     else if (k === "repos-file") {

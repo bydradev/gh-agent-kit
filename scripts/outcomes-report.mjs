@@ -83,52 +83,81 @@ export function parseEntries(line) {
   return out;
 }
 
-const STATUS_WORD = new RegExp(String.raw`^(Not\s+fixed|Partly\s+fixed|${STATUSES.join("|")})(?=$|[\s*_\x60·:.,;|)—–-])`, "i");
-const clean = (s) => s.replace(/^[\s*_\x60:·,;.—–-]+/, "");
+const WORDS = String.raw`Not\s+fixed|Partly\s+fixed|${STATUSES.join("|")}`;
+// A leading "Still" ("Still open") is no part of the status.
+const clean = (s) => s.replace(/^[\s*_\x60:·,;.—–-]+/, "").replace(/^still\s+/i, "");
 const statusOf = (word) => {
   const w = word.replace(/\s+/g, " ").toLowerCase();
   if (w === "not fixed") return "Open";
   return STATUSES.find((s) => s.toLowerCase() === w) ?? null;
 };
 
-// A status phrase ends there: the line, punctuation, the bold, a separator,
-// or a note on where it was fixed ("Fixed in `abc1234`", "Fixed at
-// `abc1234`", "Fixed for both paths", "Fixed (as R2)", "Fixed as R2");
-// never more words of a title ("Open redirect").
-const PHRASE_END = /^\s*($|[*_\x60·:.,;|)—–]|\s[·—–-]\s|\(|(in|at|as|for)\b)/;
-const startsWithStatus = (s, flags = "i") => {
-  const t = clean(s);
-  const m = new RegExp(STATUS_WORD.source, flags).exec(t);
-  return m && PHRASE_END.test(t.slice(m[0].length)) ? statusOf(m[1]) : null;
+// A status that fills its place: the whole bold, a heading's text, a table
+// cell or a segment between separators ("Fixed", "fixed.", "Still open.").
+const FILLS = new RegExp(String.raw`^(${WORDS})[\s.!*_\x60]*$`, "i");
+const fills = (s) => {
+  const m = FILLS.exec(clean(s ?? ""));
+  return m ? statusOf(m[1]) : null;
 };
-const STATUS_AT_END = new RegExp(String.raw`\s(Not\s+fixed|Partly\s+fixed|${STATUSES.join("|")})\.?\s*$`);
+// A status that opens a phrase, ended by the line, punctuation, the bold or
+// a separator; never by more words of a title ("Open redirect").
+const OPENS = new RegExp(String.raw`^(${WORDS})(?=\s*($|[*_\x60·:.,;|)—–(]|\s[·—–-]\s))`, "i");
+// Or capitalised, as the template writes a status, and followed by a note
+// on the fix or the decision: "Fixed in `abc1234`", "Fixed at `abc1234`",
+// "Fixed for both paths", "Fixed as R2", "Superseded by R2-01". Lower case
+// ("open at startup") is a title.
+const NOTED = new RegExp(String.raw`^(${WORDS})\s+(?:in|at|as|for|by)\b`);
+const startsWithStatus = (s, { anyCase = false } = {}) => {
+  const t = clean(s);
+  const m = (anyCase ? OPENS : new RegExp(OPENS.source)).exec(t) ?? NOTED.exec(t);
+  return m ? statusOf(m[1]) : null;
+};
+const STATUS_AT_END = new RegExp(String.raw`\s(${WORDS})\.?\s*$`);
+const SEPARATOR = /\s[·|—–]\s|\s-\s/;
 
 // The status an *Earlier findings* entry gives, read where the template
-// puts it, never from the finding's title: straight after the severity
-// (`**R1-01 P1 Fixed**`), after the area that follows it
-// (`**R1-01 P1 Docs: Fixed.**`, `**R1-01 P2 Docs Fixed**`), or after a
-// separator that ends the title (`... · Fixed`, or its own table cell).
-// "Not fixed" reads as Open.
+// puts it, never from the finding's title. In this order:
+// 1. a status that fills the bold, a heading's text, a cell or a segment
+//    (`**R1-01 P1 Fixed**`, `... · Fixed`, `| Fixed |`, `· Still open.`);
+// 2. a status that opens the first segment after a separator
+//    (`... · Fixed in abc1234`);
+// 3. straight after the severity (`**R1-01 P1 Fixed:** ...`,
+//    `**R1-01 P1** Superseded by R2-01`);
+// 4. after the area (`**R1-01 P1 Docs: Fixed.**`) or at the end of the bold
+//    (`**R1-01 P2 Docs Fixed**`);
+// 5. a status that opens any later segment.
+// So a title that opens with a status word ("Open in a new tab ...",
+// "Accepted as valid ...") yields to the status after it. "Not fixed" reads
+// as Open.
 export function entryStatus(entry) {
   // A table row's rest is its cells after the severity, joined by " | ",
   // so a status cell is a segment like any other.
   const rest = entry.rest ?? "";
-  const direct = startsWithStatus(rest);
+  // The bold span that opens a list entry, or a heading's text up to its
+  // first separator.
+  const segs = rest.split(SEPARATOR);
+  const bold = /^([^*]*)\*\*/.exec(rest)?.[1] ?? (entry.form === "heading" ? segs[0] : null);
+  for (const part of [bold, ...segs]) {
+    const s = part === null ? null : fills(part);
+    if (s) return s;
+  }
+  if (segs.length > 1) {
+    const s = startsWithStatus(segs[1]);
+    if (s) return s;
+  }
+  const direct = startsWithStatus(rest, { anyCase: true });
   if (direct) return direct;
-  // The bold span that opens a list entry, or a heading's text.
-  const bold = /^([^*]*)\*\*/.exec(rest)?.[1] ?? (entry.form === "heading" ? rest : null);
   if (bold !== null) {
     const colon = bold.indexOf(": ");
-    // After the area: capitalised, as the template writes a status.
     if (colon >= 0 && colon < 40) {
-      const after = startsWithStatus(bold.slice(colon + 2), "");
+      const after = startsWithStatus(bold.slice(colon + 2));
       if (after) return after;
     }
     const end = STATUS_AT_END.exec(bold);
     if (end) return statusOf(end[1]);
   }
-  for (const seg of rest.split(/\s[·|—–]\s|\s-\s/).slice(1)) {
-    const s = startsWithStatus(seg, "");
+  for (const seg of segs.slice(2)) {
+    const s = startsWithStatus(seg);
     if (s) return s;
   }
   return null;
@@ -167,8 +196,11 @@ export function sections(body) {
 // pr-review.yml's "Record the verdict as a check run" reads it; a bare
 // addendum heading has no verdict.
 const HEAD_RE = /^##\s+Review\s+R(\d+)(\s+addendum)?(?:\s*:\s*(.*?))?\s*$/i;
-export const isFindingsTitle = (t) => /^((new|blocking|non-blocking)\s+)?findings$/i.test(t.trim());
-export const isEarlierTitle = (t) => /^earlier\s+findings$/i.test(t.trim());
+// A section title may end in a colon or a count: "Findings:", "Findings (2)".
+const TITLE_END = String.raw`\s*(?:\(\d+\))?\s*:?`;
+export const isFindingsTitle = (t) =>
+  new RegExp(String.raw`^(?:(?:new|blocking|non-blocking)\s+)?findings(?:\s+in\s+this\s+round)?${TITLE_END}$`, "i").test(t.trim());
+export const isEarlierTitle = (t) => new RegExp(String.raw`^earlier\s+findings${TITLE_END}$`, "i").test(t.trim());
 
 // A review report, or null when the body is not one.
 export function parseReport(body) {
@@ -195,9 +227,17 @@ export function parseReport(body) {
   const findings = new Map();
   const earlier = new Map();
   const unread = new Set();
+  const stray = new Set();
   for (const sec of sections(text)) {
     const kind = isEarlierTitle(sec.title) ? "earlier" : isFindingsTitle(sec.title) ? "findings" : null;
-    if (!kind) continue;
+    if (!kind) {
+      // Entries under any other title: not read, but counted, so a findings
+      // section under a title this parser does not know shows.
+      for (const { line, fenced } of sec.lines) {
+        if (!fenced) for (const e of parseEntries(line)) stray.add(e.id);
+      }
+      continue;
+    }
     const seen = new Set();
     for (const { line, fenced } of sec.lines) {
       if (fenced) continue;
@@ -230,6 +270,8 @@ export function parseReport(body) {
     for (const id of seen) unread.delete(id);
   }
   for (const id of findings.keys()) unread.delete(id);
+  // An entry restated elsewhere (a summary table) was read where it counts.
+  for (const id of [...findings.keys(), ...earlier.keys()]) stray.delete(id);
   return {
     round,
     addendum,
@@ -240,6 +282,7 @@ export function parseReport(body) {
     findings: [...findings.values()],
     earlier: [...earlier.values()],
     unreadIds: [...unread],
+    strayIds: [...stray],
   };
 }
 
