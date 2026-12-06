@@ -147,3 +147,133 @@ export function ownEnvNames(env) {
     .filter((name) => !PLATFORM_ENV.has(name))
     .sort();
 }
+
+// Source for a stub CLI: snapshot(dir), the tree a model would read there
+// (each path to its content, "symlink -> target" or "dir", .git marked
+// but not read), and listHome(dir), the files its home holds.
+export const SNAPSHOT = `
+function snapshot(root) {
+  const out = {};
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const p = rel ? rel + "/" + e.name : e.name;
+      if (p === ".git") { out[p] = "git"; continue; }
+      if (e.isSymbolicLink()) out[p] = "symlink -> " + fs.readlinkSync(path.join(root, p));
+      else if (e.isDirectory()) { out[p] = "dir"; walk(p); }
+      else out[p] = fs.readFileSync(path.join(root, p), "utf8");
+    }
+  };
+  walk("");
+  return out;
+}
+function listHome(home) {
+  const out = [];
+  const walk = (rel) => {
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(home, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = rel ? rel + "/" + e.name : e.name;
+      if (e.isDirectory()) walk(p);
+      else out.push(p);
+    }
+  };
+  if (home) walk("");
+  return out;
+}
+`;
+
+// A stub of OpenCode's CLI that serves the routes the security scan's
+// OpenCode steps call, written to dir/opencode, for tests that run those
+// steps and the local scan command alike. spec: `models` (null fails the
+// listing), `answers` (what the message route returns in turn, the last
+// again once they run out: { status, body } or { status, raw }, either with
+// a `delay` in seconds before the response starts), `session`
+// (what export prints; null fails it), `version`, `modelsError` (what a
+// failing listing prints on stderr) and `log` (a line the server logs
+// first). Every call is recorded
+// in dir/opencode-calls.jsonl with its arguments, environment, working
+// directory, home and, for serve, the working tree; every request to the
+// server too.
+export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3", modelsError = "Error: no provider\n", log: logLine = "" }) {
+  const spec = path.join(dir, "opencode-spec.json");
+  fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version, modelsError, logLine }));
+  const log = path.join(dir, "opencode-calls.jsonl");
+  const stub = path.join(dir, "opencode");
+  fs.writeFileSync(
+    stub,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const spec = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
+const record = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
+${SNAPSHOT}
+// Answers count across runs (the scan's server, then the verification's).
+const counter = ${JSON.stringify(path.join(dir, "opencode-asked"))};
+const nextAnswer = () => {
+  const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
+  fs.writeFileSync(counter, String(n + 1));
+  return spec.answers[Math.min(n, spec.answers.length - 1)];
+};
+const [command, ...rest] = process.argv.slice(2);
+record({ command, args: rest, env: process.env, cwd: process.cwd(), pid: process.pid,
+  tree: command === "serve" ? snapshot(process.cwd()) : undefined, home: listHome(process.env.HOME) });
+if (command === "--version") {
+  process.stdout.write(spec.version + "\\n");
+} else if (command === "models") {
+  if (spec.models === null) {
+    process.stderr.write(spec.modelsError);
+    process.exit(1);
+  }
+  process.stdout.write(spec.models);
+} else if (command === "export") {
+  if (spec.session === null) process.exit(1);
+  process.stdout.write(JSON.stringify(spec.session, null, 2));
+} else if (command === "serve") {
+  const auth = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_SERVER_PASSWORD).toString("base64");
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      record({ request: req.method + " " + req.url, authorised: req.headers.authorization === auth, body: body ? JSON.parse(body) : null });
+      const send = (status, value) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(value));
+      };
+      if (req.headers.authorization !== auth) return send(401, { name: "Unauthorized" });
+      if (req.method === "POST" && req.url === "/session") return send(200, { id: "ses_1" });
+      if (req.method === "POST" && req.url === "/session/ses_1/message") {
+        const answer = nextAnswer();
+        // An answer may come late (delay, in seconds), headers and all, as
+        // the real server answers only when the model's run is over.
+        return setTimeout(() => {
+          if (answer.raw !== undefined) {
+            res.writeHead(answer.status, { "content-type": "application/json" });
+            return res.end(answer.raw);
+          }
+          send(answer.status, answer.body);
+        }, (answer.delay ?? 0) * 1000);
+      }
+      send(404, { name: "NotFound" });
+    });
+  });
+  if (spec.logLine) console.log(spec.logLine);
+  server.listen(0, rest[rest.indexOf("--hostname") + 1], () => {
+    console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
+  });
+} else {
+  process.exit(2);
+}
+`,
+    { mode: 0o755 },
+  );
+  const calls = () =>
+    fs.existsSync(log)
+      ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+      : [];
+  const reset = () => {
+    fs.rmSync(log, { force: true });
+    fs.rmSync(path.join(dir, "opencode-asked"), { force: true });
+  };
+  return { stub, calls, reset };
+}

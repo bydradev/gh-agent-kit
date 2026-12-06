@@ -258,6 +258,33 @@ One line per criterion, as the PR body lists them after the last fix. A
 *not verified* line says what would show it after merge (a scheduled run,
 a release) and is a caveat for the operator too.
 
+**A hosted scan that cannot complete.** When the kit's hosted
+`security-scan` has twice failed to complete on the pull request's current
+head because of a time limit, a stall or a provider error, you may run the
+local scan on that head and post its result, as the kit's setup guide says
+under *The local security scan*: launch the command as the base's copy,
+written outside the checkout, never the head's, which the pull request
+may have changed (`git fetch origin <base>`, then
+`git show origin/<base>:.github/scripts/security-scan-local.mjs` into a
+file in a new temporary directory, then `node` that file with
+`--pr <pr>`, then its `post` step with the result file). The `git` and
+`node` that launch it are your shell's, so check them first
+(`command -v git node`) or launch from a checkout of the base with
+`--head <sha>`, as the guide says. Re-running the failed hosted scan once to get
+the second attempt is an ordinary re-run and is allowed. Any other failure
+(a size limit, a refusal for lack of write access, a failed settings job, a
+moved base) is not such an attempt. A result the scan marks eligible stands in for the hosted scan on
+that head, and lapses when the head moves: a new head needs the hosted scan
+again. Its findings are handled as any scan finding is (step 5). This
+narrows only the "checks pass" terms of this step and of `AGENTS.md`
+*Autonomy and escalation*: with an eligible stand-in posted, the failed
+`security-scan` check does not keep you from reporting the pull request
+ready, and the report's *Caveats for the operator* line says the check is
+red and why, and links the posted result. The check itself stays red: the
+stand-in neither re-runs nor overrides it, a `security-scan` check that
+branch protection requires is never bypassed, and merging stays the
+operator's decision.
+
 Leave `in-progress` on; the PR's `Closes #<n>` closes the issue on merge.
 Review rounds that arrive on the open PR afterwards are worked from the PR
 (step 5) with its approval re-check, not by re-running step 1 on the issue.

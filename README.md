@@ -36,7 +36,10 @@ which program and which model each workflow uses.
   rest are posted on the changed lines (marked unverified when it gave no
   verdict), with a record of what was scanned. Known-vulnerable
   dependencies are left to a dependency scanner such as Dependabot
-  ([The security scan](docs/setup.md#the-security-scan)).
+  ([The security scan](docs/setup.md#the-security-scan)). The same scan
+  runs from a local checkout too, and its result can stand in for a hosted
+  scan that twice failed to complete
+  ([The local security scan](docs/setup.md#the-local-security-scan)).
 - **An update notice.** A weekly check opens one issue when the kit's
   latest release has changed files your repository installed from it, or
   when your `AGENTS.md` lacks the release's *Work tracking* block, and
@@ -239,7 +242,7 @@ decisions).
 
 The kit's files sit in this repository at the paths they take in a target,
 so this repository runs them on itself. `kit-manifest.txt` lists these
-seventeen, and `install.sh` copies them:
+eighteen, and `install.sh` copies them:
 
 ```text
 .github/workflows/pr-review.yml
@@ -249,6 +252,7 @@ seventeen, and `install.sh` copies them:
 .github/workflows/pr-issue-link.yml
 .github/scripts/mcp-server.mjs
 .github/scripts/sync-labels.sh
+.github/scripts/security-scan-local.mjs
 .github/ISSUE_TEMPLATE/{bug,task,config}.yml
 .github/security-review-instructions.md   (seed: copied once, then yours)
 .agents/skills/{github-pr-review,github-security-scan}/SKILL.md
