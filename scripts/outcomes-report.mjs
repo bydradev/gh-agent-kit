@@ -74,14 +74,17 @@ export function parseEntry(line) {
 }
 
 // Every entry on a line: the first as parseEntry reads it, and any further
-// finding opened in bold on the same line.
+// finding opened in bold on the same line. Each keeps its own text, up to
+// the next entry, so its status is read from it.
 export function parseEntries(line) {
   const first = parseEntry(line);
   if (!first || first.form === "table") return first ? [first] : [];
-  const out = [first];
-  for (const m of first.rest.matchAll(MORE)) {
-    out.push({ form: first.form, id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: "", second: true });
-  }
+  const more = [...first.rest.matchAll(MORE)];
+  const out = [{ ...first, rest: more.length ? first.rest.slice(0, more[0].index) : first.rest }];
+  more.forEach((m, i) => {
+    const rest = first.rest.slice(m.index + m[0].length, more[i + 1]?.index);
+    out.push({ form: first.form, id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest, second: true });
+  });
   return out;
 }
 
@@ -303,7 +306,9 @@ export function parseScanRecord(body) {
   const notCompleted = /<!-- scan-not-completed -->/.test(text);
   const completed = /^### Security scan: completed, (no findings|(\d+) findings?)\s*$/m.exec(text);
   const scanned = /^Security scan record: scanned head ([0-9a-f]{40}) /m.exec(text);
-  const candidates = /The scan found (\d+) candidate findings?; a separate verification run kept (\d+)\./.exec(text);
+  // Under a not-completed notice the workflow keeps the last completed
+  // scan's record, candidates included; they are not the latest run's.
+  const candidates = notCompleted ? null : /The scan found (\d+) candidate findings?; a separate verification run kept (\d+)\./.exec(text);
   let outcome = "unknown";
   if (notCompleted) outcome = "not completed";
   else if (completed) outcome = completed[2] ? "findings" : "no findings";

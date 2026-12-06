@@ -341,6 +341,23 @@ test("scan records: completed, findings, candidates and a run that did not compl
   assert.equal(n.findings, null);
   assert.equal(n.scannedHead, head);
   assert.equal(parseScanRecord("### Security scan: completed, no findings"), null);
+  // The retained record of a completed scan with candidates, under the
+  // notice: its candidates are not the latest run's.
+  const kept = `<!-- security-scan-record -->\n<!-- scan-not-completed -->\n### Security scan: the latest run did not complete\n\nThe run stopped.\n<!-- /scan-not-completed -->\n${rec(
+    "### Security scan: completed, 1 finding",
+    "\nThe scan found 5 candidate findings; a separate verification run kept 1.",
+  ).replace("<!-- security-scan-record -->\n", "")}`;
+  assert.deepEqual(parseScanRecord(kept), { outcome: "not completed", findings: null, candidates: null, kept: null, scannedHead: head });
+});
+
+test("a second entry on a line keeps its own text, so its status is read", () => {
+  const r = parseReport(
+    "## Review R2: No blocking findings\n\n### Earlier findings\n\n- **R1-01 P1 Fixed** · verified; **R1-02 P2 Fixed** · verified\n- **R1-03 P2 Docs** · Open; **R1-04 P3 Tests** · Withdrawn: the case exists\n- **R1-05 P2 Docs** · see notes; **R1-06 P3 Tests** · Fixed\n- **R1-07 P2 A** · Open; **R1-08 P2 B** · see notes; **R1-09 P3 C** · Fixed\n",
+  );
+  assert.deepEqual(
+    r.earlier.map((e) => `${e.id} ${e.status}`),
+    ["R1-01 Fixed", "R1-02 Fixed", "R1-03 Open", "R1-04 Withdrawn", "R1-05 null", "R1-06 Fixed", "R1-07 Open", "R1-08 null", "R1-09 Fixed"],
+  );
 });
 
 test("triage comments by kind", () => {

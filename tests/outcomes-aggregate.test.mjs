@@ -182,7 +182,15 @@ const triageRuns = [
 function routes() {
   const r = new Map();
   r.set(`/repos/${REPO}`, { full_name: REPO });
-  r.set(`/repos/${REPO}/pulls`, [
+  // The closed pull requests by last update: 16 was created before the
+  // window (so the listing by creation never reaches it) and merged in it,
+  // closing #20; 17 merged a second before the window opened.
+  const closedByUpdate = [
+    { number: 1, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-03T00:00:00Z", merged_at: "2026-11-03T00:00:00Z", body: "Closes #5" },
+    { number: 16, created_at: "2026-09-15T00:00:00Z", updated_at: "2026-11-10T00:00:00Z", merged_at: "2026-11-10T00:00:00Z", body: "Closes #20" },
+    { number: 17, created_at: "2026-09-15T00:00:00Z", updated_at: "2026-10-21T00:00:00Z", merged_at: "2026-10-20T23:59:59Z", body: "Closes #21" },
+  ];
+  const byCreation = [
     { number: 1, created_at: "2026-11-01T00:00:00Z", merged_at: "2026-11-03T00:00:00Z", head: { sha: HEAD2 }, body: "Closes #5" },
     { number: 2, created_at: "2026-11-01T00:00:00Z", merged_at: "2026-11-03T00:00:00Z", head: { sha: HEAD3 }, body: "Fixes acme/widgets#6. Part of #7." },
     { number: 3, created_at: "2026-11-01T00:00:00Z", merged_at: null, head: { sha: HEAD1 }, body: "Closes #8" },
@@ -196,7 +204,10 @@ function routes() {
     { number: 9, created_at: "2026-09-01T00:00:00Z", merged_at: "2026-09-02T00:00:00Z", head: { sha: HEAD1 }, body: "" },
     // Merged after the window: its closing reference is not counted.
     { number: 10, created_at: "2026-09-01T00:00:00Z", merged_at: "2026-12-10T00:00:00Z", head: { sha: HEAD1 }, body: "Closes #8" },
-  ]);
+  ];
+  r.set(`/repos/${REPO}/pulls`, (u) => ({
+    body: u.searchParams.get("state") === "closed" && u.searchParams.get("sort") === "updated" ? closedByUpdate : byCreation,
+  }));
   r.set(`/repos/${REPO}/issues`, [
     { number: 5, created_at: "2026-10-30T00:00:00Z" },
     { number: 6, created_at: "2026-10-30T00:00:00Z" },
@@ -365,9 +376,11 @@ test("triage figures: plans, revised plans, questions, re-triage and closing pul
     withPlan: 2,
     lastQuestions: 2,
     moreThanOnce: 2,
-    // #5 and #6 are closed by merged pull requests; #7 is "part of", #8's
-    // pull requests are not merged, or merged after the window.
-    closedByMergedPr: 2,
+    // #5 and #6 are closed by merged pull requests, and #20 by one created
+    // before the window and merged in it; #7 is "part of", #8's pull
+    // requests are not merged, or merged after the window, and #21's merged
+    // before it.
+    closedByMergedPr: 3,
   });
 });
 
@@ -539,7 +552,7 @@ test("redirects: within the API host they are followed, to another host refused"
   assert.equal(ok.status, 200);
   assert.deepEqual(seen, ["https://api.github.com/repos/old/name", "https://api.github.com/repos/new/name"]);
   await assert.rejects(api.get("/repos/evil/x"), /refusing a redirect outside/);
-  assert.ok(!seen.some((u) => u.includes("evil.example.com")));
+  assert.ok(!seen.some((u) => new URL(u).hostname === "evil.example.com"));
 });
 
 test("redirects: a loop stops after five", async () => {

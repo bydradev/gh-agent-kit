@@ -251,6 +251,13 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
   const pulls = await api.paginate(`/repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`, {
     stop: before,
   });
+  // Pull requests closed since the window opened, whenever created: one
+  // created before the window and merged in it can close an issue created
+  // in it. A merge updates the pull request, so the listing stops at the
+  // first page that reaches back before the window.
+  const closedPulls = await api.paginate(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100`, {
+    stop: (items) => items.length > 0 && Date.parse(items[items.length - 1].updated_at) < w.start,
+  });
   const issues = await api.paginate(
     `/repos/${repo}/issues?state=all&sort=created&direction=desc&since=${sinceIso}&per_page=100`,
     { stop: before },
@@ -260,6 +267,7 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
   );
   const unreadable = [];
   if (pulls.status !== 200) unreadable.push(`pull requests (HTTP ${pulls.status})`);
+  if (closedPulls.status !== 200) unreadable.push(`closed pull requests (HTTP ${closedPulls.status})`);
   if (issues.status !== 200) unreadable.push(`issues (HTTP ${issues.status})`);
   if (comments.status !== 200) unreadable.push(`comments (HTTP ${comments.status})`);
 
@@ -305,6 +313,7 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
     unreadable: unreadable.length ? unreadable.join(", ") : null,
     absent,
     pulls: pulls.items,
+    closedPulls: closedPulls.items,
     issues: issues.items,
     comments: comments.items,
     runs,
@@ -552,8 +561,9 @@ export function addRepo(t, data, w) {
     if (list[list.length - 1].kind === "questions") t.triage.lastQuestions++;
   }
   const closed = new Set();
-  for (const p of data.pulls) {
-    if (!p.merged_at || !upTo(p.merged_at, w)) continue;
+  // Pull requests merged in the window, from either listing.
+  for (const p of [...data.pulls, ...(data.closedPulls ?? [])]) {
+    if (!p.merged_at || !inWindow(p.merged_at, w)) continue;
     for (const n of closingRefs(p.body, data.repo)) if (issueNums.has(n)) closed.add(n);
   }
   t.triage.closedByMergedPr += closed.size;
