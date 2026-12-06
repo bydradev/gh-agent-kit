@@ -30,9 +30,10 @@ Your *Reviewer* line is `Claude Code (<model>)`, or `OpenCode
 report and every addendum carries it. `post_report` ends the report with
 its four *reviewed* lines (`Closes reviewed`, `Base reviewed`, `Title
 reviewed`, `Head reviewed`) from what this run read: do not write them.
-It refuses until you have called `pr`, and when the title or closing
-references changed since `pr` served them: call `pr` again and check the
-change before you post. The
+It refuses until you have called `pr`, when the title or closing
+references changed since `pr` served them (call `pr` again and check the
+change before you post), and until you have read every page of a long
+`pr` answer (`page: 2` and so on). The
 workflow's prompt names the event that started the run (`opened`,
 `synchronize`, `ready_for_review`, `reopened`, `edited`, `edited-base`
 for a change of base branch, `edited-title` for a change of title alone, or

@@ -1070,9 +1070,12 @@ characters (U+200B to U+200D, U+2060, U+FEFF). A
 `range_diff` fetch of a gone base reads the `Base reviewed` line in the
 server's block before the run marker only (or, in a report from before
 this, the one such line its server accepted). The server refuses to post
-when the run never called `pr`, or when the pull request's title or
-closing references changed since `pr` served them (the model reads `pr`
-again and checks the change first). The report check then compares the
+when the run never called `pr`, when the pull request's title or closing
+references changed since `pr` served them (the model reads `pr` again and
+checks the change first), or until `pr` has served the run every page of
+the current title and body: `pr` puts the closing references and every
+other short field before the body, and a long body comes in pages, so a
+closing reference late in the body is never named as reviewed unread. The report check then compares the
 four lines with the pull request as it is when the run ends. The server
 and the workflow read closing references the same way, as `grep` does in
 the C locale, whatever the runner's locale: ASCII spaces, word characters

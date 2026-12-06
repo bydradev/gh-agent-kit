@@ -130,6 +130,8 @@ test("with STATE_FILE, a carried-on run's new server keeps the run's report and 
     pr_closes: ["#3"],
     // SHA-256 of "feat: add a widget" and of "Closes #3", as UTF-8.
     pr_read: { title: SHA256("feat: add a widget"), body: SHA256("Closes #3") },
+    // A one-page title and body: served whole by the one call.
+    pr_pages: { of: 1, served: [1] },
   });
   // The next server posts with the title and references the first served.
   const carried = await startServer(t, { mode: "review", env, rules });
@@ -363,6 +365,64 @@ test("post_report writes the closed issues the pr tool read, in this and other r
   const r = await server.call("post_report", { body: BODY });
   assert.equal(r.isError, false, r.text);
   assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f, { closes: "#3, #5, acme/other#4" })));
+});
+
+// A body longer than a page: the closing references post_report writes are
+// on page 1, ahead of the body, and post_report refuses until the run was
+// served every page of the title and body it attests.
+const LONG = `${"x".repeat(30000)}\n\nCloses #9`;
+test("pr serves the closing references on page 1, ahead of a long body", async (t) => {
+  const f = reviewFixture(t);
+  const server = await reviewing(t, f, [prRule(f.pull({ body: LONG })), postRule("u")]);
+  const first = (await server.call("pr")).text;
+  assert.match(first, /^\[page 1 of 2, /);
+  const head = first.slice(0, first.indexOf('"body"'));
+  assert.match(head, /"closes": \[\n  "#9"\n \]/);
+  for (const field of ["number", "title", "base", "base_sha", "head", "live_head", "live_base", "draft", "author", "state"])
+    assert.ok(head.includes(`"${field}"`), field);
+});
+
+test("post_report refuses a long body until every page was served, and says which to read", async (t) => {
+  const f = reviewFixture(t);
+  const state = path.join(tempDir(t), "agent-kit-state.json");
+  const env = { ...f.env, STATE_FILE: state };
+  const rules = [prRule(f.pull({ body: LONG })), postRule("u")];
+  const server = await startServer(t, { mode: "review", env, rules });
+  assert.equal((await server.call("pr")).isError, false);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, true, r.text);
+  assert.match(
+    r.text,
+    /^the pull request's title and body come in 2 pages and this run was served page 1 only; nothing posted\. Call pr with page: 2, read it, then post again/,
+  );
+  assert.equal(posts(server).length, 0);
+  // A carried-on run's new server keeps the pages served.
+  const carried = await startServer(t, { mode: "review", env, rules });
+  assert.equal((await carried.call("pr", { page: 2 })).isError, false);
+  const ok = await carried.call("post_report", { body: BODY });
+  assert.equal(ok.isError, false, ok.text);
+  assert.ok(posts(carried)[0].stdin.endsWith(LINES_OF(f, { closes: "#9" })));
+});
+
+test("a body edited between its pages starts the count again", async (t) => {
+  const f = reviewFixture(t);
+  const edited = `${LONG}\n\nFixes #10`;
+  const server = await reviewing(t, f, [
+    {
+      match: "^api --method GET repos/acme/widgets/pulls/7$",
+      sequence: [f.pull({ body: LONG }), f.pull({ body: edited })],
+    },
+    postRule("u"),
+  ]);
+  // Page 1 of the first body, then page 2 of the edited one.
+  assert.equal((await server.call("pr", { page: 2 })).isError, false);
+  const r = await server.call("post_report", { body: BODY });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /served page 2 only; nothing posted\. Call pr with page: 1/);
+  assert.equal((await server.call("pr", { page: 1 })).isError, false);
+  const ok = await server.call("post_report", { body: BODY });
+  assert.equal(ok.isError, false, ok.text);
+  assert.ok(posts(server)[0].stdin.endsWith(LINES_OF(f, { closes: "#10, #9" })));
 });
 
 test("post_report refuses until the pr tool was called in the run", async (t) => {
