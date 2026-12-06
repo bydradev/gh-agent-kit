@@ -320,6 +320,20 @@ test("a cancelled job whose annotations cannot be read is unclassified", () => {
   assert.equal(classifyJob(settings(3), undefined), null);
 });
 
+test("verdict check runs are not jobs, step-less jobs did not start, and the old scan action is a model step", () => {
+  assert.equal(classifyJob(job(4, "pr-review verdict", "success", []), undefined), null);
+  assert.deepEqual(classifyJob(job(5, "security-scan", "skipped", []), undefined), { kind: "not started", conclusion: "skipped" });
+  assert.equal(classifyJob(job(6, "pr-review", "cancelled", []), undefined).kind, "not started");
+  assert.equal(classifyJob(job(7, "security-scan", "success", [step("Some other step", "success", T(1), T(2))]), undefined).kind, "unrecognised");
+  const old = classifyJob(
+    job(8, "security-scan", "failure", [step("Run anthropics/claude-code-security-review@0c6a49f1fa56", "failure", T(1), T(4))]),
+    undefined,
+  );
+  assert.equal(old.kind, "model");
+  assert.equal(old.runner, "Claude Code");
+  assert.equal(old.outcome, "failure");
+});
+
 test("the default output names no repository and says how the failure rate is defined", async () => {
   const { result } = await run();
   const out = formatReport(result);

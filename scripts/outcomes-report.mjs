@@ -111,7 +111,9 @@ export function parseReport(body) {
   const addendum = Boolean(head[2]);
   const verdict = head[3].replace(/[*_`]/g, "").trim();
   const reviewerLine = /^\s*(?:[-*]\s+)?(?:\*\*)?Reviewer:?(?:\*\*)?:?\s*(.+)$/im.exec(text);
-  const reviewer = reviewerLine ? reviewerLine[1].trim() : null;
+  // Some reports name the reviewer on a bare line, without "Reviewer:".
+  const bareLine = /^\s*((?:OpenCode|Claude Code) \(.+\))\s*$/m.exec(text);
+  const reviewer = reviewerLine ? reviewerLine[1].trim() : bareLine ? bareLine[1] : null;
   const runner = !reviewer
     ? null
     : /^OpenCode\b/i.test(reviewer)

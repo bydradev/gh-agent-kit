@@ -107,6 +107,12 @@ test("entries outside the Findings section are not findings", () => {
   assert.deepEqual(r.findings, []);
 });
 
+test("a reviewer named on a bare line, without Reviewer:, is read", () => {
+  const r = parseReport("## Review R1: No blocking findings\n\nOpenCode (deepseek-v4.1-flash)\nCloses reviewed: none\n");
+  assert.equal(r.runner, "OpenCode");
+  assert.equal(parseReport("## Review R1: No blocking findings\n\nNo reviewer here.\n").runner, null);
+});
+
 test("an addendum is recognised as one", () => {
   const r = parseReport("## Review R2 addendum: No blocking findings\n\n- **Reviewer:** OpenCode (m)\n\nNo content change since R2.\n");
   assert.equal(r.round, 2);

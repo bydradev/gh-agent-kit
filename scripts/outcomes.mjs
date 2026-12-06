@@ -59,8 +59,10 @@ import { closingRefs, parseReport, parseScanRecord, SEVERITIES, STATUSES, triage
 export const BOT = "github-actions[bot]";
 export const WORKFLOWS = ["pr-review", "security-scan", "issue-triage"];
 // The steps that run a model, by workflow; "on OpenCode" names OpenCode's
-// runner, the others Claude Code.
-export const MODEL_STEP = /^(Run the review|Run the scan|Verify the candidate findings|Run the triage)( on OpenCode)?$/;
+// runner, the others Claude Code. The last form is the scan of kit
+// releases before 2026-10-23, which ran Anthropic's security-review action.
+export const MODEL_STEP =
+  /^((Run the review|Run the scan|Verify the candidate findings|Run the triage)( on OpenCode)?|Run anthropics\/claude-code-security-review@[0-9a-f]+)$/;
 const API = "https://api.github.com";
 
 // ---------------------------------------------------------------- API client
@@ -313,7 +315,12 @@ export function classifyJob(job, annotations) {
   const steps = job.steps ?? [];
   const named = steps.filter((s) => MODEL_STEP.test(s.name));
   if (!named.length) {
-    return /settings|dispatch/i.test(job.name ?? "") ? null : { kind: "unrecognised" };
+    // The settings and dispatch jobs, and the "pr-review verdict" check run
+    // the review records, which the jobs API lists with the run's jobs.
+    if (/settings|dispatch|verdict/i.test(job.name ?? "")) return null;
+    // A job skipped, or cancelled while still queued, ran no step.
+    if (job.conclusion === "skipped" || !steps.length) return { kind: "not started", conclusion: job.conclusion };
+    return { kind: "unrecognised" };
   }
   const ran = named.filter((s) => s.started_at && s.conclusion !== "skipped");
   if (!ran.length) return { kind: "not started", conclusion: job.conclusion };
@@ -669,7 +676,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push("");
   L.push("## Model jobs");
   L.push(
-    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form); one per run attempt. The runner is read from the step that ran.",
+    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. \"Not started\" counts main jobs that were skipped, cancelled while queued, or ended before their model step; \"unrecognised\" counts main jobs with none of those steps.",
   );
   const mj = t.modelJobs;
   L.push(
@@ -679,7 +686,7 @@ export function formatReport(result, { perRepo = false } = {}) {
     "Time limit and superseded are told apart by the job's annotations (the API gives both the conclusion \"cancelled\"); a cancelled job with neither annotation is \"cancelled (by hand or other)\".",
   );
   L.push("");
-  L.push("| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs | Ended before the model |");
+  L.push("| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs | Not started |");
   L.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const wf of WORKFLOWS) {
     const j = t.jobs[wf] ?? { started: 0, byOutcome: {}, minutes: 0, failed: 0, denominator: 0 };
