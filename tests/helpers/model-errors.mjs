@@ -117,8 +117,12 @@ export function cliCarryOnTests(test, { file, step, kind, run, done }) {
       hasLine(r.stdout, `result: ${withheld}`, why);
       assert.ok(!r.stdout.includes(MARK), why + r.stdout);
       assert.ok(!r.stdout.includes("OpenCode's log"), why + r.stdout);
-      // Not closed, the same run carries on.
-      const open = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }], state: { report: false, closed: false } });
+      // Not closed, the same run carries on (and posts its report there,
+      // so the review does not ask for it again).
+      const open = run(t, {
+        runs: [{ events: failing(error), exit: 1 }, { events: DONE, state: { report: true, closed: false } }],
+        state: { report: false, closed: false },
+      });
       assert.equal(open.status, 0, why + open.stdout + open.stderr);
       assert.equal(open.calls.length, 2, why);
       assert.deepEqual(open.slept, ["60"], why);

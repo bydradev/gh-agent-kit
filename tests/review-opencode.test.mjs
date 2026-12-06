@@ -12,12 +12,15 @@ import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
-import { root, tempDir } from "./helpers/server.mjs";
+import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
 const REVIEW_ALLOWED =
   "Read,Grep,Glob,mcp__agent-kit__inline_comment,mcp__agent-kit__pr,mcp__agent-kit__conversation,mcp__agent-kit__inline,mcp__agent-kit__reviews,mcp__agent-kit__checks,mcp__agent-kit__issue,mcp__agent-kit__issue_comments,mcp__agent-kit__comment_body,mcp__agent-kit__files,mcp__agent-kit__diff,mcp__agent-kit__show,mcp__agent-kit__log,mcp__agent-kit__range_diff,mcp__agent-kit__file_issue,mcp__agent-kit__post_report";
+
+// The first line of the review's own block after the shared loop.
+const ASK_AGAIN_BLOCK = "# The review's own, after the loop and the checks it shares with\n";
 
 const workflow = () => fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
 
@@ -241,8 +244,9 @@ function run(
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
   modelErrorGuard(temp, FILE);
-  if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit });
+  const stateFile = path.join(temp, "agent-kit-state.json");
+  if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, stateFile });
   const sleep = sleepStub(dir);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
@@ -580,11 +584,15 @@ test("pr-review.yml, Run the review on OpenCode: a run Go turns away as at capac
   assert.match(late.stdout, /a wait of 60 s would not fit in what KIT_REVIEW_TIMEOUT_MINUTES leaves/);
 
   // The same loop as triage's, on the review's settings, and the same
-  // summary and error output after it, to the end of the step.
+  // summary and error output after it, to the end of triage's step: the
+  // review's step goes on with its own block, which asks a run without a
+  // report for it once more (#134).
   const loop = (file, kind) => {
     const script = stepScript(file, kind === "REVIEW" ? "Run the review on OpenCode" : "Run the triage on OpenCode");
+    const own = script.indexOf(ASK_AGAIN_BLOCK);
+    assert.equal(own === -1, kind !== "REVIEW", `${file}: the review's own block, and only there`);
     return script
-      .slice(script.indexOf("# Go turns a request away"))
+      .slice(script.indexOf("# Go turns a request away"), own === -1 ? undefined : own)
       .replaceAll(`KIT_${kind}_`, "KIT_X_")
       .replace("# pull request steered could", "# issue steered could");
   };
@@ -755,3 +763,212 @@ test("pr-review.yml, Run the review on OpenCode: a closed run withholds its erro
 
 // Errors other than Go's capacity refusal (#133).
 cliCarryOnTests(test, { file: FILE, step: "Run the review on OpenCode", kind: "REVIEW", run, done: SUCCESS });
+
+// A run that ends cleanly without its report is asked for it once more, in
+// the same session (#134). UNREPORTED is the server's state file of a run
+// that read the pull request and posted nothing; POSTED the same after a
+// report.
+const UNREPORTED = { report: false, inline: 0, issues: 0, comment: false, pr_title: "fix: page the listing" };
+const POSTED = { ...UNREPORTED, report: true };
+const askedAgain = (stdout) => stdout.split("\n").filter((l) => /asked once more|to ask it again/.test(l));
+
+// The report check, run with a stub gh after the run step, on the state
+// file the run left in temp; comments is what the pull request holds.
+const HEAD = "a".repeat(40);
+const BASE_SHA = "b".repeat(40);
+const PULL = { title: "fix: page the listing", body: "", base: { ref: "main", sha: BASE_SHA }, head: { sha: HEAD } };
+function reportCheck(t, temp, comments) {
+  const dir = tempDir(t);
+  const stub = stubGh(dir, [
+    { match: "^api --paginate repos/acme/widgets/issues/7/comments --jq", json: comments },
+    { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: PULL },
+  ]);
+  const githubEnv = path.join(dir, "github-env");
+  fs.writeFileSync(githubEnv, "");
+  const script = stepScript(FILE, "Fail when no review report was posted").replaceAll(
+    "/opt/agent-kit/mcp-server.mjs",
+    '"$KIT_SERVER"',
+  );
+  return runStep(dir, script, {
+    PATH: `${stub.bin}${path.delimiter}${process.env.PATH}`,
+    GH_STUB_RULES: stub.rulesFile,
+    GH_STUB_LOG: stub.log,
+    GH_TOKEN: "job-token",
+    REPO: "acme/widgets",
+    PR: "7",
+    RUNNER_TEMP: temp,
+    GITHUB_ENV: githubEnv,
+    GITHUB_RUN_ID: "11",
+    GITHUB_RUN_ATTEMPT: "1",
+    LAST_COMMENT_ID: "0",
+    STARTED: "2026-01-01T00:00:00Z",
+    KIT_SERVER: path.join(root, ".github/scripts/mcp-server.mjs"),
+    EVENT_HEAD: HEAD,
+  });
+}
+const REPORT = {
+  id: 1,
+  user: { login: "github-actions[bot]" },
+  body: [
+    "## Review R1: Changes required",
+    "",
+    "Body.",
+    "",
+    "Closes reviewed: none",
+    `Base reviewed: main at ${BASE_SHA}`,
+    `Title reviewed: ${PULL.title}`,
+    `Head reviewed: ${HEAD}`,
+    "",
+    "<!-- pr-review run 11.1 -->",
+  ].join("\n"),
+};
+
+test("pr-review.yml, Run the review on OpenCode: a run that ends without its report is asked once more in the same session, and posts it", (t) => {
+  const r = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, effort: "high" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.calls.length, 2);
+  const args = r.calls[1].args;
+  assert.deepEqual(args.slice(0, 10), ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "high", "--session", "ses_1"]);
+  assert.equal(args.length, 11);
+  // The steps the run has left, and nothing else of the configuration changed.
+  assert.deepEqual(r.calls[1].config.agent, { build: { steps: 118 } });
+  assert.deepEqual({ ...r.calls[1].config, agent: null }, { ...r.calls[0].config, agent: null });
+  assert.deepEqual(askedAgain(r.stdout), ["::warning::the reviewer's run ended without posting its report, so it is asked once more in the same session, with 118 steps left"]);
+  assert.match(r.stdout, /^asked again: steps: 2\nlast step: stop\nerrors: \nresult: Posted the report\.$/m);
+  const check = reportCheck(t, r.temp, [REPORT]);
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+});
+
+test("pr-review.yml, Run the review on OpenCode: the message asking again is not a request for a hurried report", (t) => {
+  const r = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED });
+  const ask = r.calls[1].args.at(-1);
+  // Its three branches, in this order: post a complete review; otherwise
+  // finish it first; only when the budget does not allow that, a report
+  // that names what was not read, with an incomplete review's verdict.
+  const branches = [
+    "If your review is complete, post the report now",
+    "Otherwise, finish the review first",
+    "Only if the steps or the time you have left do not allow that",
+  ].map((b) => ask.indexOf(b));
+  assert.ok(branches.every((at) => at !== -1), ask);
+  assert.deepEqual([...branches].sort((a, b) => a - b), branches, ask);
+  assert.match(ask, /Do not hurry a report/);
+  assert.match(ask, /lists under Limits everything you did not read/);
+  assert.match(ask, /the verdict the skills give a review that is not complete/);
+  assert.doesNotMatch(ask, /no blocking findings/i);
+});
+
+test("pr-review.yml, Run the review on OpenCode: a run still without its report after the message fails at the report check", (t) => {
+  const r = run(t, { runs: [{ events: DONE }, { events: DONE }], state: UNREPORTED });
+  // The step leaves it to the report check, and asks only once.
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.calls.length, 2);
+  assert.equal(askedAgain(r.stdout).length, 1);
+  const check = reportCheck(t, r.temp, []);
+  assert.equal(check.status, 1, check.stdout + check.stderr);
+  assert.match(check.stdout, /^::error::the reviewer posted no report on pull request 7$/m);
+});
+
+test("pr-review.yml, Run the review on OpenCode: a run whose report was refused as stale, or that was closed, is not asked again", (t) => {
+  // The server refused the report because the pull request changed: the
+  // run ends superseded at the report check.
+  const stale = run(t, {
+    runs: [{ events: DONE }, { events: DONE, state: POSTED }],
+    state: { ...UNREPORTED, stale: "the pull request's head moved to " + "c".repeat(40) },
+  });
+  assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+  assert.equal(stale.calls.length, 1);
+  assert.deepEqual(askedAgain(stale.stdout), []);
+  const check = reportCheck(t, stale.temp, []);
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+  assert.match(check.stdout, /^superseded: the server refused the report because the pull request changed during the review/m);
+  // Closed on a private repository name: the run fails as a closed run does.
+  const closed = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: { ...UNREPORTED, closed: true } });
+  assert.equal(closed.status, 1, closed.stdout + closed.stderr);
+  assert.equal(closed.calls.length, 1);
+  assert.match(closed.stdout, /^::error::A text the run was to post held a private repository name/m);
+  oneError(closed.stdout);
+});
+
+test("pr-review.yml, Run the review on OpenCode: a posted report, no state file, no session, no steps or no time left ask nothing", (t) => {
+  for (const [why, opts] of [
+    ["a posted report", { state: POSTED }],
+    ["no state file", {}],
+    ["no session", { events: SUCCESS, state: UNREPORTED }],
+  ]) {
+    const r = run(t, { events: DONE, ...opts });
+    assert.equal(r.status, 0, why + r.stdout + r.stderr);
+    assert.equal(r.calls.length, 1, why);
+    assert.deepEqual(askedAgain(r.stdout), [], why);
+  }
+  // Every step used: the turn limit fails the run before it is asked.
+  const turns = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns: "2" });
+  assert.equal(turns.status, 1, turns.stdout + turns.stderr);
+  assert.equal(turns.calls.length, 1);
+  annotated(turns.stdout, "turn limit");
+  // The job's time limit less the reserve is spent: a warning, and the
+  // report check fails the run.
+  const late = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, timeout: "10", startedAgo: 301 });
+  assert.equal(late.status, 0, late.stdout + late.stderr);
+  assert.equal(late.calls.length, 1);
+  assert.deepEqual(askedAgain(late.stdout), [
+    "::warning::the reviewer's run ended without posting its report, and KIT_REVIEW_TIMEOUT_MINUTES leaves no time to ask it again",
+  ]);
+  // With time left, it is asked.
+  const inTime = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, timeout: "10", startedAgo: 280 });
+  assert.equal(inTime.calls.length, 2, inTime.stdout);
+});
+
+test("pr-review.yml, Run the review on OpenCode: asked again, a run that fails, is closed or reaches the turn limit fails the step", (t) => {
+  // An error: the log, with commands stopped, and the cause.
+  const error = sess([
+    { type: "step_start", part: {} },
+    { type: "error", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } },
+  ]);
+  const failed = run(t, { runs: [{ events: DONE }, { events: error, exit: 1 }], state: UNREPORTED });
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.equal(failed.calls.length, 2);
+  assert.match(failed.stdout, /^errors: Upstream request failed: Invalid credential$/m);
+  assert.ok(failed.stdout.includes(LOG_LINE), failed.stdout);
+  assert.match(failed.stdout, /^::error::OpenCode's run ended in error when asked again for its report \(exit status 1\); cause: key or credit$/m);
+  oneError(failed.stdout);
+  // A last step that did not stop on its own.
+  const length = sess([{ type: "step_start", part: {} }, { type: "step_finish", part: { reason: "length" } }]);
+  const unfinished = run(t, { runs: [{ events: DONE }, { events: length }], state: UNREPORTED });
+  assert.equal(unfinished.status, 1, unfinished.stdout);
+  assert.match(unfinished.stdout, /^last step: length$/m);
+  assert.match(unfinished.stdout, /^::error::OpenCode's run ended in error when asked again for its report \(exit status 0\); cause: other$/m);
+  // Closed while asked again: its message and log are withheld.
+  const text = DONE.map((e) => (e.type === "text" ? { ...e, part: { ...e.part, text: "secret-ish detail" } } : e));
+  const closed = run(t, { runs: [{ events: DONE }, { events: text, state: { ...UNREPORTED, closed: true } }], state: UNREPORTED });
+  assert.equal(closed.status, 1, closed.stdout);
+  assert.doesNotMatch(closed.stdout, /secret-ish detail/);
+  assert.match(closed.stdout, /^result: \(withheld: the run closed on a private repository name\)$/m);
+  assert.match(closed.stdout, /^::error::A text the run was to post held a private repository name/m);
+  oneError(closed.stdout);
+  // Every step left used, even with the report posted: the turn limit, as
+  // for any run.
+  const turns = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns: "4" });
+  assert.equal(turns.status, 1, turns.stdout);
+  assert.equal(turns.calls.length, 2);
+  assert.deepEqual(turns.calls[1].config.agent, { build: { steps: 2 } });
+  annotated(turns.stdout, "turn limit");
+});
+
+test("pr-review.yml, Run the review on OpenCode: the model's text when asked again cannot run workflow commands", (t) => {
+  const text = DONE.map((e) => (e.type === "text" ? { ...e, part: { ...e.part, text: "Done.\n::error::steered" } } : e));
+  const r = run(t, { runs: [{ events: DONE }, { events: text, state: POSTED }], state: UNREPORTED });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const at = lines.findIndex((l) => l.startsWith("asked again: "));
+  const begin = lines[at - 1].match(/^::stop-commands::([0-9a-f]{32})$/);
+  assert.ok(begin, r.stdout);
+  const steered = lines.lastIndexOf("::error::steered");
+  assert.ok(at < steered && steered < lines.indexOf(`::${begin[1]}::`), r.stdout);
+});
+
+test("pr-review.yml: Claude Code keeps no session, so its run is not asked again", () => {
+  const script = stepScript(FILE, "Run the review");
+  assert.match(script, /--no-session-persistence/);
+  assert.doesNotMatch(script, /--resume|--continue/);
+});

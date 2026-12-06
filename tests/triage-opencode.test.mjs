@@ -189,9 +189,10 @@ function run(
   fs.mkdirSync(temp);
   modelErrorGuard(temp, FILE);
   // state: the server's state file; result: what the events file held before.
-  if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
+  const stateFile = path.join(temp, "agent-kit-state.json");
+  if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
   if (result !== undefined) fs.writeFileSync(path.join(temp, "opencode-events.jsonl"), result);
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, stateFile });
   const sleep = sleepStub(dir);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
