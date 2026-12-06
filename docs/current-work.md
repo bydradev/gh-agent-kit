@@ -47,10 +47,15 @@ differently:
   heading forms (two on one line, a severity in a later cell or in
   parentheses), and leaves out anything under *Earlier findings* or
   attributed to another reviewer, a finding restated from an earlier
-  round, a nested list item, and anything in a code block. Only one
-  finding ID in a findings section was in a form it does not read, and no
-  entry sat under a title it does not read as a findings title. No P0 in
-  either.
+  round, a nested list item, and anything in a code block. No finding ID
+  stood where an entry starts in a form it does not read (another
+  reviewer's IDs and mentions after an entry are not counted as such), and
+  no entry sat under a title it does not read as a findings title. No P0
+  in either.
+- Issues closed by a merged pull request, 399: a closing keyword counts
+  only outside HTML comments and fenced code, as GitHub links it, and pull
+  requests created before the window but merged in it are read too; on
+  this window neither changed the figure.
 - Failed or timed-out model runs: the assessment had 99 of about 2,940 in
   the 30 days before it; the script gives 196 of 3,022 over the 45-day
   window, and 103 of 2,419 for 2026-11-05 to 2026-12-04. Its denominator
@@ -90,7 +95,7 @@ Share of reports with no new finding (a finding is new the first time its ID app
 - all reports, addenda included: 914 of 1,393 (66%)
 Reports by runner (from the *Reviewer* line): Claude Code 303, OpenCode 1,090.
 Findings (unique by pull request and ID): 677; P0 0, P1 50, P2 391, P3 236.
-Finding IDs in a findings section not read as an entry: 1.
+Finding IDs in a findings section not read as an entry: 0.
 Entries under a title read neither as findings nor as earlier findings, and not read elsewhere in their report (not counted above): 0.
 Final status (the latest status a later report of the same reviewer gave under *Earlier findings*; "no later status" when no later report restated it):
 | Severity | Open | Partly fixed | Fixed | Withdrawn | Superseded | Declined | Accepted | no later status |
@@ -108,7 +113,7 @@ The record is one comment the workflow edits after each scan, so these are each 
 ## Triage
 Issues created in the window: 533; triaged (at least one triage comment): 489 (92%).
 Triage comments: 409 plans, 92 revised plans, 83 questions. Issues with a plan: 456; whose latest triage comment asks questions: 33; triaged more than once: 77.
-Issues closed by a merged pull request (a closing keyword in the body of a pull request merged in the window): 399.
+Issues closed by a merged pull request (a closing keyword in the body of a pull request merged in the window, outside HTML comments and fenced code): 399.
 
 ## Final-head coverage
 Pull requests created and merged in the window: 1,173. Merged head had a completed review: 747 (64%); a completed scan: 432 (37%); both: 428 (36%).
