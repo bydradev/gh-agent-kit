@@ -48,18 +48,20 @@ differently:
   parentheses), and leaves out anything under *Earlier findings* or
   attributed to another reviewer, a finding restated from an earlier
   round, a nested list item, and anything in a code block. Only one
-  finding ID in a findings section was in a form it does not read. No P0
-  in either.
+  finding ID in a findings section was in a form it does not read, and no
+  entry sat under a title it does not read as a findings title. No P0 in
+  either.
 - Failed or timed-out model runs: the assessment had 99 of about 2,940 in
   the 30 days before it; the script gives 196 of 3,022 over the 45-day
   window, and 103 of 2,419 for 2026-11-05 to 2026-12-04. Its denominator
   is model jobs whose model step started, less those superseded by a
   newer run (205 reviews, 38 scans and 10 triage runs in the window), so
   it is smaller than a count of runs; the assessment's 30 days also ended
-  later. The wider rate counts every main job that ran a step, those that
-  skipped their model step by design included, and the 10 that failed at
-  an earlier step: 206 of 4,056. Another 11 failed before any step ran and
-  are in neither rate; the output lists them by workflow.
+  later. The wider rate adds the 21 main jobs that failed before their
+  model step, 11 of them before any step ran, to both parts, and leaves
+  out, as the model-job rate does, those that skipped their model step by
+  design, were superseded or were cancelled while queued: 217 of 3,043.
+  The output lists them by workflow and step.
 - Two scan records from 2026-10-22, written by a release before the
   record carried an outcome line, are counted as unrecognised.
 - The time limit is told from a superseded cancel by the job's
@@ -89,6 +91,7 @@ Share of reports with no new finding (a finding is new the first time its ID app
 Reports by runner (from the *Reviewer* line): Claude Code 303, OpenCode 1,090.
 Findings (unique by pull request and ID): 677; P0 0, P1 50, P2 391, P3 236.
 Finding IDs in a findings section not read as an entry: 1.
+Entries under a title read neither as findings nor as earlier findings, and not read elsewhere in their report (not counted above): 0.
 Final status (the latest status a later report of the same reviewer gave under *Earlier findings*; "no later status" when no later report restated it):
 | Severity | Open | Partly fixed | Fixed | Withdrawn | Superseded | Declined | Accepted | no later status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -114,7 +117,7 @@ A completed review is a report whose *Head reviewed* line names the merged head;
 ## Model jobs
 A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. "Not started" counts main jobs that ended before their model step: skipped by design, or failed, timed out or cancelled first; "unrecognised" counts main jobs with none of those steps.
 Failure rate of model jobs: 196 of 3,022 (6%). Numerator: model jobs that failed or reached their time limit. Denominator: model jobs whose model step started, less those superseded by a newer run; jobs cancelled by hand stay in the denominator; skipped jobs and jobs that ended before their model step are in neither.
-Wider failure rate: 206 of 4,056 (5%). Numerator: main jobs that failed or reached their time limit, before their model step or in it. Denominator: main jobs that ran at least one step, less those superseded.
+Wider failure rate: 217 of 3,043 (7%). Numerator: main jobs that failed or reached their time limit, in their model step, before it, or before any step ran. Denominator: main jobs, less those skipped by design, superseded or cancelled while queued.
 Time limit and superseded are told apart by the job's annotations (the API gives both the conclusion "cancelled"); a cancelled job with neither annotation is "cancelled (by hand or other)".
 
 | Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs |
