@@ -186,7 +186,8 @@ function listHome(home) {
 // OpenCode steps call, written to dir/opencode, for tests that run those
 // steps and the local scan command alike. spec: `models` (null fails the
 // listing), `answers` (what the message route returns in turn, the last
-// again once they run out: { status, body } or { status, raw }), `session`
+// again once they run out: { status, body } or { status, raw }, either with
+// a `delay` in seconds before the response starts), `session`
 // (what export prints; null fails it), `version`, `modelsError` (what a
 // failing listing prints on stderr) and `log` (a line the server logs
 // first). Every call is recorded
@@ -243,11 +244,15 @@ if (command === "--version") {
       if (req.method === "POST" && req.url === "/session") return send(200, { id: "ses_1" });
       if (req.method === "POST" && req.url === "/session/ses_1/message") {
         const answer = nextAnswer();
-        if (answer.raw !== undefined) {
-          res.writeHead(answer.status, { "content-type": "application/json" });
-          return res.end(answer.raw);
-        }
-        return send(answer.status, answer.body);
+        // An answer may come late (delay, in seconds), headers and all, as
+        // the real server answers only when the model's run is over.
+        return setTimeout(() => {
+          if (answer.raw !== undefined) {
+            res.writeHead(answer.status, { "content-type": "application/json" });
+            return res.end(answer.raw);
+          }
+          send(answer.status, answer.body);
+        }, (answer.delay ?? 0) * 1000);
       }
       send(404, { name: "NotFound" });
     });

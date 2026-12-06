@@ -262,9 +262,11 @@ a release) and is a caveat for the operator too.
 `security-scan` has twice failed to complete on the pull request's current
 head because of a time limit, a stall or a provider error, you may run the
 local scan on that head and post its result, as the kit's setup guide says
-under *The local security scan*
-(`node .github/scripts/security-scan-local.mjs --pr <pr>`, then its `post`
-step with the result file). Re-running the failed hosted scan once to get
+under *The local security scan*: launch the base branch's copy of the
+command from outside the checkout, never the head's, which the pull
+request may have changed (`git show origin/<base>:.github/scripts/security-scan-local.mjs`
+into a file in a new temporary directory, then `node` that file with
+`--pr <pr>`, then its `post` step with the result file). Re-running the failed hosted scan once to get
 the second attempt is an ordinary re-run and is allowed. Any other failure
 (a size limit, a refusal for lack of write access, a failed settings job, a
 moved base) is not such an attempt. A result the scan marks eligible stands in for the hosted scan on

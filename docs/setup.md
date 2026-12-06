@@ -853,17 +853,33 @@ left out.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
-packages), git 2.40 or later, the CLI version the kit pins on the path
-(Claude Code, or OpenCode on the `opencode` runner; `--claude` or
-`--opencode` names another path) and the provider's key in
-`ANTHROPIC_API_KEY` or `OPENCODE_API_KEY`. `gh` only reads (the pull
-request, the repository's variables, the default branch) until the
-separate `post` step:
+packages), git 2.41 or later (for `git --attr-source`, which Git 2.41.0's
+release notes introduce), the CLI version the kit pins on the path (Claude
+Code, or OpenCode on the `opencode` runner; `--claude` or `--opencode`
+names another path) and the provider's key in `ANTHROPIC_API_KEY` or
+`OPENCODE_API_KEY`. `gh` only reads (the pull request, the repository's
+variables, the default branch) until the separate `post` step.
+
+Run the base branch's copy of the command, from outside the checkout. A
+pull request's head can change `.github/scripts/security-scan-local.mjs`,
+and the copy in the checkout would then run with your model key, your
+files and `gh`'s login. From the checkout, with `main` standing for the
+pull request's base branch:
 
 ```sh
-node .github/scripts/security-scan-local.mjs --pr 42
-node .github/scripts/security-scan-local.mjs post --result <the result file it names>
+git fetch origin main
+scan=$(mktemp -d)/security-scan-local.mjs
+git show origin/main:.github/scripts/security-scan-local.mjs > "$scan"
+node "$scan" --pr 42
+node "$scan" post --result <the result file it names>
 ```
+
+The command needs no other file of the kit. It compares itself with the
+base's copy and stops (exit 3), saying how to launch it, when it is not
+that copy; `post` does the same with the result's base. That check runs
+after the file has been read, so it cannot undo what a copy the head
+changed has already done, and such a copy need not check at all: it only
+catches launching the checkout's copy by mistake.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
@@ -886,7 +902,14 @@ read as an object store and fetched into; its worktree and index are
 untouched. The model gets the workflow's prompt, schemas, turn limit and
 tools (`Read`, `Grep` and `Glob` only), in an empty home and configuration
 of its own, with no GitHub token and nothing of the user's environment but
-the absolute `PATH` directories outside the scan's working directory; a
+the absolute `PATH` directories outside the scan's working directory and
+the user's repository. The command finds the CLI, `git`, `gh` and
+`python3` the same way: only in absolute `PATH` directories, by their real
+path, and never in the repository (a `node_modules/.bin` or a direnv `bin`
+there) or through a symlink into it; `--claude` or `--opencode` naming a
+file in the repository is refused. On OpenCode the requests to its local
+server have no time limit, as the workflow's `curl` has none (Node's
+`fetch` would give up after 300 s without an answer); a
 verification run follows when the scan has candidates, and the answers
 are checked and applied as the workflow applies them. The time limit is
 not applied, as the hosted scan this stands in for is the one that ran out
@@ -987,9 +1010,9 @@ ones scanned; the base fetched, and either the pull request's base commit
 or one with the same merge base with the head; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
 the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
-and its checksum where one is held; no Claude Code managed configuration
-on the machine; and the command itself the base's copy. The result lists
-what made it ineligible.
+and its checksum where one is held; and no Claude Code managed
+configuration on the machine. (A command that is not the base's copy does
+not scan at all.) The result lists what made it ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the

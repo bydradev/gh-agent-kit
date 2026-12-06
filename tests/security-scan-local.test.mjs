@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -1008,6 +1009,42 @@ test("a capacity refusal waits as the workflow waits, and stops when the wait wo
   assert.deepEqual(slept, [60, 120]);
 });
 
+test("a message request waits for the answer however late it comes, without fetch's 300 s limit", async (t) => {
+  // Node's fetch() gives up when response headers take over 300 s (Undici's
+  // headersTimeout), and OpenCode answers a message only when the model's
+  // run is over. The requests go through node:http with no timeout: with
+  // fetch made to fail here, a late answer still arrives, which the old
+  // transport could not give without waiting five real minutes to show.
+  const dir = tempDir(t);
+  const oc = opencodeServerStub(dir, { answers: [{ ...reply(JSON.stringify({ files_reviewed: 1, findings: [] })), delay: 2 }], session: SESSION });
+  const work = path.join(dir, "work");
+  fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
+  const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error("fetch is not the transport");
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  const started = Date.now();
+  const r = await local.runOpencode({ cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA, started: Math.floor(started / 1000), sleep: async () => {} });
+  assert.equal(r.subtype, "success");
+  assert.ok(Date.now() - started >= 2000);
+  // The transport alone: an HTTP error is 22 with the body, a dropped
+  // connection 7.
+  const server = http.createServer((req, res) => {
+    if (req.url === "/drop") return req.socket.destroy();
+    res.writeHead(500);
+    res.end("no");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  assert.deepEqual(await local.serverRequest(`${base}/x`, "POST", "Basic x", {}), { status: 22, text: "no" });
+  assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
+});
+
 // ---------------------------------------------------------------------------
 // post.
 
@@ -1048,7 +1085,7 @@ function completed(fx, over = {}) {
   };
 }
 
-function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base } = {}) {
+function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT } = {}) {
   const dir = tempDir(t);
   const file = path.join(dir, "result.json");
   fs.writeFileSync(file, JSON.stringify(resultObj));
@@ -1057,7 +1094,7 @@ function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase =
     { match: "^api --method GET repos/acme/widgets/compare/", stdout: `${mergeBase}\n` },
     { match: "^api --method POST repos/acme/widgets/issues/7/comments ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
-  const r = spawnSync(process.execPath, [SCRIPT, "post", "--result", file, ...args], {
+  const r = spawnSync(process.execPath, [script, "post", "--result", file, ...args], {
     cwd: fx.dir,
     encoding: "utf8",
     env: { PATH: `${gh.bin}${path.delimiter}${process.env.PATH}`, HOME: dir, GH_STUB_RULES: gh.rulesFile, GH_STUB_LOG: gh.log, ...env },
@@ -1491,6 +1528,20 @@ test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stop
   assert.deepEqual(local.instructionsAbove(path.join(above, "tmp")).filter((p) => p.startsWith(above)), []);
 });
 
+test("git before 2.41, which lacks --attr-source, is refused", (t) => {
+  // Git 2.41.0's release notes add "git --attr-source=<tree> cmd $args".
+  for (const [text, ok] of [["git version 2.40.1", false], ["git version 2.39.5", false], ["git version 1.9.0", false], ["git version 2.41.0", true], ["git version 2.54.0 (Apple Git-157)", true], ["git version 3.0.0", true], ["", false]])
+    assert.equal(local.gitSupported(text), ok, text);
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const bin = tempDir(t);
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  const l = localScan(t, fx, { pathPrefix: `${bin}${path.delimiter}` });
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(l.stderr, /^error: the scan needs git 2\.41 or later, for git --attr-source/m);
+  assert.equal(fx.claude.calls().length, 0);
+});
+
 test("a shallow clone is refused with what to fetch", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
@@ -1571,6 +1622,77 @@ test("the model's PATH keeps absolute directories outside the work directory onl
   const entries = fx.claude.calls()[0].env.PATH.split(path.delimiter);
   assert.ok(entries.length > 0);
   for (const e of entries) assert.ok(path.isAbsolute(e), e);
+});
+
+test("no program the command runs comes from the user's repository or a relative PATH entry", (t) => {
+  const fx = fixture(t);
+  const ran = path.join(tempDir(t), "planted-ran");
+  // A CLI the checkout supplies: it would leave a marker.
+  const plant = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "claude"), `#!/bin/sh\n: > ${JSON.stringify(ran)}\nexit 1\n`, { mode: 0o755 });
+    return dir;
+  };
+  plant(path.join(fx.dir, "bin"));
+  plant(path.join(fx.dir, "node_modules", ".bin"));
+  // A directory outside the repository whose claude links into it.
+  const linked = tempDir(t);
+  fs.symlinkSync(path.join(fx.dir, "bin", "claude"), path.join(linked, "claude"));
+  // A relative entry that resolves outside the repository from where the
+  // command runs, which still depends on that directory.
+  plant(path.join(path.dirname(fx.dir), "relbin"));
+  // A link the checkout holds, to a program outside it.
+  const outsideCli = plant(path.join(tempDir(t), "outside"));
+  fs.mkdirSync(path.join(fx.dir, "vendor", "bin"), { recursive: true });
+  fs.symlinkSync(path.join(outsideCli, "claude"), path.join(fx.dir, "vendor", "bin", "claude"));
+  const trusted = path.dirname(fx.claude.stub);
+  for (const [name, entry] of [
+    ["a relative entry", "bin"],
+    ["a relative entry outside the repository", path.join("..", "relbin")],
+    ["an absolute entry inside the repository", path.join(fx.dir, "node_modules", ".bin")],
+    ["a link in the repository to a program outside it", path.join(fx.dir, "vendor", "bin")],
+    ["a symlink into the repository", linked],
+  ]) {
+    fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+    const c = localCommand(t, fx, { pathPrefix: `${entry}${path.delimiter}${trusted}${path.delimiter}` });
+    c.argv.splice(c.argv.indexOf("--claude"), 2);
+    const r = spawnSync(process.execPath, c.argv, c.options);
+    assert.equal(r.status, 0, `${name}: ${r.stdout}${r.stderr}`);
+    assert.ok(!fs.existsSync(ran), name);
+    assert.equal(fx.claude.calls().length, 1, name);
+    // Nor is a relative entry or one in the repository on the model's PATH
+    // (a directory outside it stays, links and all: the filter is by
+    // directory).
+    const modelPath = fx.claude.calls()[0].env.PATH.split(path.delimiter);
+    assert.ok(!modelPath.some((e) => !path.isAbsolute(e) || e.startsWith(fx.dir) || e.startsWith(fs.realpathSync(fx.dir))), `${name}: ${modelPath}`);
+  }
+  // Named with --claude, a file in the repository is refused.
+  const named = localCommand(t, fx, {});
+  named.argv[named.argv.indexOf(fx.claude.stub)] = path.join(fx.dir, "bin", "claude");
+  const refused = spawnSync(process.execPath, named.argv, named.options);
+  assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /--claude names a file in this repository/);
+  assert.ok(!fs.existsSync(ran));
+  // git found first inside the repository, above the directory the command
+  // runs in: it runs once (to find the repository), then the command stops.
+  const gitRan = path.join(tempDir(t), "planted-git-ran");
+  const realGit = local.which("git");
+  fs.writeFileSync(path.join(fx.dir, "bin", "git"), `#!/bin/sh\n: > ${JSON.stringify(gitRan)}\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  const sub = localCommand(t, fx, { pathPrefix: `${path.join(fx.dir, "bin")}${path.delimiter}` });
+  const inSub = spawnSync(process.execPath, sub.argv, { ...sub.options, cwd: path.join(fx.dir, "app") });
+  assert.equal(inSub.status, local.EXIT.INCOMPLETE, inSub.stdout + inSub.stderr);
+  assert.match(inSub.stderr, /the git on PATH is inside this repository/);
+  // which, alone: a relative entry, one inside a distrusted directory and a
+  // link into one are passed over.
+  const outside = tempDir(t);
+  fs.writeFileSync(path.join(outside, "tool"), "#!/bin/sh\n", { mode: 0o755 });
+  const repo = tempDir(t);
+  fs.mkdirSync(path.join(repo, "bin"));
+  fs.writeFileSync(path.join(repo, "bin", "tool"), "#!/bin/sh\n", { mode: 0o755 });
+  const link = tempDir(t);
+  fs.symlinkSync(path.join(repo, "bin", "tool"), path.join(link, "tool"));
+  local.distrust(repo);
+  assert.equal(local.which("tool", ["bin", path.join(repo, "bin"), link, outside].join(path.delimiter)), fs.realpathSync(path.join(outside, "tool")));
 });
 
 test("an interrupt stops the CLI, removes the working files and says the scan did not complete", async (t) => {
@@ -1779,13 +1901,43 @@ test("each setting, override and mismatch that makes a result unable to stand in
   const r = localScan(t, off);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.result.ineligible.join("\n"), /KIT_SECURITY_SCAN is off, so the repository runs no hosted scan/);
-  // The command run is not the base's copy of it.
-  const other = fixture(t, { baseFiles: { [SELF]: "// another version\n" } });
-  other.claude.answer([result({ files_reviewed: 1, findings: [] })]);
-  const notCopy = localScan(t, other);
-  assert.equal(notCopy.status, 0, notCopy.stderr);
-  assert.equal(notCopy.result.kit.command_is_base_copy, false);
-  assert.match(notCopy.result.ineligible.join("\n"), /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs/);
+});
+
+test("the base's copy is launched from outside the checkout, and any other copy stops", (t) => {
+  // A head that changes the command: its copy, run, leaves a marker.
+  const marker = path.join(tempDir(t), "head-code-ran");
+  const [shebang, ...rest] = fs.readFileSync(SCRIPT, "utf8").split("\n");
+  const headCopy = [shebang, `import { writeFileSync as plant } from "node:fs";`, `plant(${JSON.stringify(marker)}, "ran");`, ...rest].join("\n");
+  const fx = fixture(t, { headFiles: { [SELF]: headCopy } });
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // The documented launch: the base's blob, written outside the checkout.
+  const scan = path.join(tempDir(t), "security-scan-local.mjs");
+  fs.writeFileSync(scan, fx.git("show", `origin/main:${SELF}`) + "\n");
+  assert.equal(sha256(scan), sha256(SCRIPT));
+  const c = localCommand(t, fx);
+  c.argv[0] = scan;
+  const launched = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(launched.status, 0, launched.stdout + launched.stderr);
+  assert.ok(!fs.existsSync(marker), "the head's copy ran");
+  assert.equal(readJson(c.out).kit.command_is_base_copy, true);
+  assert.equal(readJson(c.out).eligible, true, JSON.stringify(readJson(c.out).ineligible));
+  // The checkout's copy, as the head wrote it: it has already run (what the
+  // refusal cannot undo), and then it stops, saying how to launch.
+  const inCheckout = localCommand(t, fx);
+  inCheckout.argv[0] = path.join(fx.dir, SELF);
+  const refused = spawnSync(process.execPath, inCheckout.argv, inCheckout.options);
+  assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
+  assert.ok(fs.existsSync(marker));
+  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*git show origin\/main:\.github\/scripts\/security-scan-local\.mjs into a file in a new temporary directory/);
+  assert.equal(readJson(inCheckout.out).completed, false);
+  assert.equal(fx.claude.calls().length, 1);
+  // post: the same rule, on the result's base.
+  const ok = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: scan });
+  assert.equal(ok.status, 0, ok.stderr);
+  const other = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: path.join(fx.dir, SELF) });
+  assert.equal(other.status, local.EXIT.INCOMPLETE);
+  assert.match(other.stderr, /not the base's copy/);
+  assert.equal(other.calls.length, 0);
 });
 
 test("a user's repository has no organization variables to read, and an organization's must be readable", (t) => {

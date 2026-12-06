@@ -1,15 +1,26 @@
 #!/usr/bin/env node
 // The security scan run from a local checkout, outside GitHub Actions, with
 // the security-scan workflow's skill, rules, limits and two passes, and no
-// GitHub writes. It needs Node, git 2.40 or later, and the CLI the kit pins
+// GitHub writes. It needs Node, git 2.41 or later, and the CLI the kit pins
 // (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
 // request, the repository's variables or its default branch, and to post.
 //
-//   node .github/scripts/security-scan-local.mjs [--pr <n>] [--base <branch>] [--head <rev>]
+// Run the base branch's copy, from outside the checkout: a head can change
+// the copy in the checkout, and that copy would run with your model key,
+// files and gh login. From the checkout, with <base> the pull request's
+// base branch:
+//
+//   git fetch origin <base>
+//   scan=$(mktemp -d)/security-scan-local.mjs
+//   git show origin/<base>:.github/scripts/security-scan-local.mjs > "$scan"
+//   node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
 //     [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
 //     [--max-turns <n>] [--claude <path>] [--opencode <path>] [--allow-unpinned]
 //     [--no-fetch] [--out <file>]
-//   node .github/scripts/security-scan-local.mjs post --result <file> [--dry-run]
+//   node "$scan" post --result <file> [--dry-run]
+//
+// It stops when it is not the base's copy; that check runs after the file
+// has been read, so it cannot undo what a changed copy already did.
 //
 // The scan: the head (HEAD unless --head) against the base branch (the pull
 // request's base with --pr, otherwise the default branch, unless --base),
@@ -30,6 +41,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
@@ -280,18 +292,67 @@ export function checkScanSettings(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// git and gh.
+// The programs the command runs, and git and gh.
+
+// Whether p is dir or under it.
+function within(p, dir) {
+  const r = path.relative(dir, p);
+  return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
+}
+const realOr = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+// Directories no program may come from: the user's repository, whose
+// files the head may have written, and the scan's working directory.
+const untrusted = new Set();
+export function distrust(dir) {
+  untrusted.add(path.resolve(dir));
+  untrusted.add(realOr(dir));
+  for (const k of Object.keys(found)) delete found[k];
+}
+const isUntrusted = (p) => [...untrusted].some((d) => within(p, d));
+
+// A program on PATH, as an absolute real path: only absolute PATH entries,
+// and neither an entry nor the file (after its symlinks) in an untrusted
+// directory, so that a relative entry (bin), an entry inside the checkout
+// (node_modules/.bin, a direnv bin) or a link into it cannot supply it.
+// null when none is found.
+export function which(name, value = process.env.PATH ?? "") {
+  for (const dir of value.split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    if (isUntrusted(path.resolve(dir)) || isUntrusted(realOr(dir))) continue;
+    try {
+      const f = path.join(dir, name);
+      fs.accessSync(f, fs.constants.X_OK);
+      const real = fs.realpathSync(f);
+      if (fs.statSync(real).isFile() && !isUntrusted(real)) return real;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+// A program by name, found once per set of untrusted directories; the
+// name itself when none is found, so that spawning it fails as missing.
+const found = {};
+const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outside-the-repository`);
 
 // git in dir; stdout as a string (or a Buffer with raw), Incomplete on a
 // failure unless ok is given, which then gets null.
 function git(dir, args, { env, raw = false, ok = false, input } = {}) {
-  const r = spawnSync("git", args, {
+  const r = spawnSync(tool("git"), args, {
     cwd: dir,
     env: env ?? process.env,
     input,
     maxBuffer: 1 << 30,
     encoding: raw ? "buffer" : "utf8",
   });
+  if (r.error?.code === "ENOENT")
+    fail("git is not on PATH outside this repository and the scan's working directory");
   if (r.status !== 0) {
     if (ok) return null;
     fail(
@@ -339,7 +400,7 @@ export function scratchRepo(userRepo, work) {
 // gh with these arguments: { status, stdout, stderr }; status null when gh
 // is missing. Only reads, but for post's one comment.
 function gh(args) {
-  const r = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 1 << 26 });
+  const r = spawnSync(tool("gh"), args, { encoding: "utf8", maxBuffer: 1 << 26 });
   if (r.error) return { status: null, stdout: "", stderr: String(r.error.message) };
   return r;
 }
@@ -459,20 +520,6 @@ export function checkCli({ runner, cli, pin, platform, versionText, allowUnpinne
       `${problems.join("; ")}; install the pinned build, or pass --allow-unpinned to scan anyway (the result then cannot stand in for the hosted scan)`,
     );
   return { version, pinned: pin?.version ?? null, checksum, ineligible: problems };
-}
-
-function which(name) {
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
-    const f = path.join(dir, name);
-    try {
-      fs.accessSync(f, fs.constants.X_OK);
-      if (fs.statSync(f).isFile()) return f;
-    } catch {
-      // not here
-    }
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -979,14 +1026,13 @@ export function coverage({ run, base, head }) {
 // The model's environment: an empty home and configuration of its own, no
 // GitHub token, nothing else of the user's but PATH, and of PATH only its
 // absolute directories outside the work directory (which holds the
-// checkout): a relative entry would resolve in the checkout the head wrote.
+// checkout) and the user's repository: a relative entry would resolve in
+// the checkout the head wrote, and one in the repository holds files the
+// head may have written.
 
-const inside = (p, dir) => {
-  const r = path.relative(dir, p);
-  return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
-};
+const inside = within;
 export function modelPath(work, value = process.env.PATH ?? "") {
-  const roots = [path.resolve(work)];
+  const roots = [path.resolve(work), ...untrusted];
   try {
     roots.push(fs.realpathSync(work));
   } catch {
@@ -1251,6 +1297,45 @@ export const opencodeConfig = ({ input, model, maxTurns }) => ({
 
 const realSleep = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
 
+// One request to OpenCode's server, as the workflow's curl sends it (no
+// --max-time): node:http, with no socket timeout and no wait limit, for the
+// server answers a message only when the model's whole run is over. Node's
+// fetch() would give up after 300 s without response headers (Undici's
+// headersTimeout, default 300e3: undici docs/api/Client.md, read
+// 2026-12-07). { status, text }: status 0, 22 for an HTTP error (curl
+// --fail-with-body) or 7 when the connection fails or drops.
+export function serverRequest(url, method, auth, body) {
+  return new Promise((resolve) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    const req = httpRequest(
+      url,
+      {
+        method,
+        agent: false,
+        headers: {
+          authorization: auth,
+          "content-type": "application/json",
+          ...(payload === undefined ? {} : { "content-length": Buffer.byteLength(payload) }),
+        },
+      },
+      (res) => {
+        res.setEncoding("utf8");
+        let text = "";
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () =>
+          resolve({ status: res.statusCode >= 200 && res.statusCode < 300 ? 0 : 22, text }),
+        );
+        res.on("error", () => resolve({ status: 7, text: "" }));
+        res.on("close", () => {
+          if (!res.complete) resolve({ status: 7, text: "" });
+        });
+      },
+    );
+    req.on("error", () => resolve({ status: 7, text: "" }));
+    req.end(payload);
+  });
+}
+
 export async function runOpencode({
   cli,
   checkout,
@@ -1350,18 +1435,7 @@ export async function runOpencode({
     }
     const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
     // curl --fail-with-body: the body, and status 22 for an HTTP error.
-    const api = async (method, route, body) => {
-      try {
-        const res = await fetch(`${url}${route}`, {
-          method,
-          headers: { authorization: auth, "content-type": "application/json" },
-          body: body === undefined ? undefined : JSON.stringify(body),
-        });
-        return { status: res.ok ? 0 : 22, text: await res.text() };
-      } catch {
-        return { status: 7, text: "" };
-      }
-    };
+    const api = (method, route, body) => serverRequest(`${url}${route}`, method, auth, body);
     const created = await api("POST", "/session", {});
     let session;
     try {
@@ -1743,6 +1817,48 @@ function refuseAbove(work, where) {
     );
 }
 
+// This command must be the base's copy, launched from outside the
+// checkout, for a head can change the copy in the checkout: run from there,
+// the head's code runs with the user's model key, files and gh login. The
+// check runs after this file has been evaluated, so it cannot undo what a
+// changed copy already did, and a changed copy need not check at all; it
+// catches launching the checkout's copy by mistake. Launching the base's
+// copy is how the guide and --help say to run it.
+const isSelf = (run, rev) => {
+  const entry = lsTree(run, rev, [SELF])[0];
+  return (
+    entry?.type === "blob" &&
+    sha256(run(["cat-file", "blob", entry.oid], { raw: true })) ===
+      sha256(fs.readFileSync(fileURLToPath(import.meta.url)))
+  );
+};
+const notBaseCopy = (baseName) =>
+  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy from outside the checkout: git fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
+
+// git --attr-source, which the inputs need, came in Git 2.41.0 ("git
+// --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses
+// it with exit 129, seen 2026-12-07).
+export function gitSupported(versionText) {
+  const v = String(versionText).match(/(\d+)\.(\d+)/);
+  return !!v && (Number(v[1]) > 2 || (Number(v[1]) === 2 && Number(v[2]) >= 41));
+}
+
+// The repository the command runs in, with it (and cwd) untrusted as a
+// place programs come from. git is first found outside cwd; when the
+// repository's top is above cwd and that git is inside it, the command
+// stops.
+function trustedRepository(cwd) {
+  distrust(cwd);
+  const first = tool("git");
+  const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+  distrust(repoDir);
+  if (tool("git") !== first)
+    fail(
+      "the git on PATH is inside this repository, which the head may have written; put a git outside it first on PATH",
+    );
+  return repoDir;
+}
+
 // A shallow clone lacks the history the diff and the merge bases need.
 function refuseShallow(repoDir) {
   if (git(repoDir, ["rev-parse", "--is-shallow-repository"], { ok: true }) === "true")
@@ -1769,7 +1885,7 @@ const isBranch = (b) =>
   typeof b === "string" &&
   b !== "" &&
   !b.startsWith("-") &&
-  spawnSync("git", ["check-ref-format", `refs/heads/${b}`]).status === 0;
+  spawnSync(tool("git"), ["check-ref-format", `refs/heads/${b}`]).status === 0;
 const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
 export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}) {
@@ -1790,18 +1906,14 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     if (out) writeResult(out, result);
   };
   try {
-    const gitVersion = git(cwd, ["--version"]).match(/(\d+)\.(\d+)/);
-    if (
-      !gitVersion ||
-      Number(gitVersion[1]) < 2 ||
-      (Number(gitVersion[1]) === 2 && Number(gitVersion[2]) < 40)
-    )
-      fail("the scan needs git 2.40 or later (for --attr-source)");
-    const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    const repoDir = trustedRepository(cwd);
+    if (!gitSupported(git(cwd, ["--version"])))
+      fail("the scan needs git 2.41 or later, for git --attr-source (Git 2.41.0's release notes)");
     refuseShallow(repoDir);
     // The command's own repository and working files; on an interrupt they
     // go, and the result says the scan did not complete.
     work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-"));
+    distrust(work);
     running.work = work;
     running.abort = (why) => {
       result.completed = false;
@@ -1973,21 +2085,15 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     );
     // The kit: the base's lock and this command against the base's copy.
     const self = fs.readFileSync(fileURLToPath(import.meta.url));
-    const baseSelf = lsTree(run, base, [SELF])[0];
     const lock = lsTree(run, base, [".github/gh-agent-kit.lock"])[0];
     const lockText = lock?.type === "blob" ? run(["cat-file", "blob", lock.oid]) : "";
     result.kit = {
       lock_ref: lockText.match(/^ {2}"ref": "([0-9a-f]{40})"/m)?.[1] ?? null,
       lock_dirty: lockText ? /^ {2}"dirty": true/m.test(lockText) : null,
       command_sha256: sha256(self),
-      command_is_base_copy:
-        baseSelf?.type === "blob" &&
-        sha256(run(["cat-file", "blob", baseSelf.oid], { raw: true })) === sha256(self),
+      command_is_base_copy: isSelf(run, base),
     };
-    if (!result.kit.command_is_base_copy)
-      ineligible.push(
-        `this command is not the base's copy of ${SELF}, so the scan did not run the base's code`,
-      );
+    if (!result.kit.command_is_base_copy) fail(notBaseCopy(baseName));
     // The CLI, against the base's pins.
     const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
     const pins =
@@ -1995,7 +2101,13 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     const cliName = settings.runner === "opencode" ? "opencode" : "claude";
     const cli = opts[cliName] ? path.resolve(cwd, opts[cliName]) : which(cliName);
     if (!cli || !fs.existsSync(cli))
-      fail(`no ${cliName} CLI found; install the version the kit pins or pass --${cliName}`);
+      fail(
+        `no ${cliName} CLI found on PATH outside this repository; install the version the kit pins or pass --${cliName}`,
+      );
+    if (isUntrusted(path.resolve(cli)) || isUntrusted(realOr(cli)))
+      fail(
+        `--${cliName} names a file in this repository or the scan's working directory, which the head may have written; name one outside it`,
+      );
     // Nothing above the checkout that Claude Code would load, and no
     // managed configuration it would apply.
     const checkout = path.join(work, "checkout");
@@ -2250,7 +2362,9 @@ export function publicContentCheck({ run, base, text, env = process.env }) {
     fs.writeFileSync(check, run(["cat-file", "blob", found.oid], { raw: true }));
     const file = path.join(dir, "text.md");
     fs.writeFileSync(file, text);
-    const interp = check.endsWith(".py") ? ["python3", ["-I", check]] : [process.execPath, [check]];
+    const interp = check.endsWith(".py")
+      ? [tool("python3"), ["-I", check]]
+      : [process.execPath, [check]];
     const r = spawnSync(interp[0], [...interp[1], `--text=${file}`], {
       cwd: dir,
       env: {
@@ -2412,13 +2526,22 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(`could not read the result file: ${e.message}`);
     }
     checkResultFile(result);
-    const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    const repoDir = trustedRepository(cwd);
     work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-post-"));
+    distrust(work);
     // post runs its children synchronously, so an interrupt from the
     // terminal (which reaches gh too) ends the child, and the failure below
     // says what to check, then finally removes the working files. The
     // signal handler runs only after post has returned.
     const run = scratchRepo(repoDir, work);
+    // The base's copy, as the scan is.
+    let own = false;
+    try {
+      own = isSelf(run, result.base.commit);
+    } catch {
+      fail("the result's base commit is not in this repository; fetch it and post again");
+    }
+    if (!own) fail(notBaseCopy(result.base.ref));
     const r = gh([
       "pr",
       "view",
