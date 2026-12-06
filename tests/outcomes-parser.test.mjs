@@ -58,8 +58,17 @@ test("earlier findings are statuses, not new findings", () => {
 
 test("another reviewer's finding is not counted", () => {
   const r = parseReport(fixture("other-reviewer.md"));
-  assert.deepEqual(ids(r), ["R1-01 P2"]);
+  // Codex's R1-06 and R1-07, named in bold after a word on this reviewer's
+  // own lines, are references.
+  assert.deepEqual(ids(r), ["R1-01 P2", "R1-02 P3", "R1-03 P3"]);
   assert.deepEqual(r.earlier, []);
+});
+
+test("a second finding on a line follows a semicolon, and a finding's severity is its own entry's", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 Docs** · see **R1-02 P1** below\n- **R1-02 P3 Tests** · x\n- **R1-03 P2 A** · x; **R1-04 P1 B** · y\n- **R1-04 P3 B** · its own entry\n- **R1-05 P2 C** · x; duplicates Codex **R1-06 P1 D**\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P2", "R1-02 P3", "R1-03 P2", "R1-04 P3", "R1-05 P2"]);
 });
 
 test("a report mixing the forms counts each finding once, and only this round's", () => {
@@ -86,13 +95,13 @@ test("all six fixtures together give the expected total (the list-only parser's 
     "mixed-form.md",
   ];
   const total = files.reduce((a, f) => a + parseReport(fixture(f)).findings.length, 0);
-  assert.equal(total, 2 + 3 + 2 + 1 + 1 + 3);
-  // A parser that reads list items only finds 2 + 1 + 1 of them.
+  assert.equal(total, 2 + 3 + 2 + 1 + 3 + 3);
+  // A parser that reads list items only finds 2 + 1 + 2 + 1 of them.
   const listOnly = files.reduce(
     (a, f) => a + parseReport(fixture(f)).findings.filter((x) => x.forms.includes("list")).length,
     0,
   );
-  assert.equal(listOnly, 4);
+  assert.equal(listOnly, 6);
 });
 
 test("a finding written as a level-3 heading stays in its section", () => {

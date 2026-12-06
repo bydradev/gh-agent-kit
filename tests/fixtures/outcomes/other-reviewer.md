@@ -15,6 +15,8 @@ Head reviewed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 
 - **Codex R1-04 P2 Privacy** · `src/log.ts:3` · Codex's second finding.
 - Codex R1-05 P1 Reliability: restated from Codex's review.
+- **R1-02 P3 Docs** · `docs/check.md:4` · duplicates Codex **R1-06 P1 Security**
+- **R1-03 P3 Docs** · `docs/check.md:9` · same root cause as Codex's **R1-07 P1**
 
 ### Earlier findings
 

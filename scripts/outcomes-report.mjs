@@ -33,8 +33,10 @@ const LIST_ENTRY = new RegExp(String.raw`^ ?(?:[-*+]|\d+[.)])\s+${EM}${ID}${EM}$
 const HEADING_ENTRY = new RegExp(String.raw`^\s{0,3}#{3,6}\s+${EM}${ID}${EM}${GAP}${EM}${SEV}\)?\b(.*)$`);
 const TABLE_ID = new RegExp(String.raw`^${EM}${ID}${EM}(?:${GAP}${EM}${SEV}${EM}\)?)?$`);
 const SEV_CELL = new RegExp(String.raw`^${EM}${SEV}${EM}$`);
-// A further finding on the same line, opened in bold: "...; **R1-02 P3 ...".
-const MORE = new RegExp(String.raw`(?:^|[\s;,])\*\*${ID}${GAP}${SEV}\b`, "g");
+// A further finding on the same line: "...; **R1-02 P3 ...", the bold ID
+// straight after a semicolon. A bold ID after any word ("duplicates Codex
+// **R1-02 P1**", "see **R1-02 P1** below") is a reference, not a finding.
+const MORE = new RegExp(String.raw`;\s*\*\*${ID}${GAP}${SEV}\b`, "g");
 // Any ID of a finding (not a question), for the count of IDs not read.
 const ANY_ID = /(?<![\w-])R(\d+)-(\d+)(?![\w-])/g;
 
@@ -78,7 +80,7 @@ export function parseEntries(line) {
   if (!first || first.form === "table") return first ? [first] : [];
   const out = [first];
   for (const m of first.rest.matchAll(MORE)) {
-    out.push({ form: first.form, id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: "" });
+    out.push({ form: first.form, id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: "", second: true });
   }
   return out;
 }
@@ -249,8 +251,13 @@ export function parseReport(body) {
           // new in this round.
           if (e.round !== round) continue;
           const had = findings.get(e.id);
-          if (!had) findings.set(e.id, { id: e.id, severity: e.severity, forms: [e.form] });
-          else if (!had.forms.includes(e.form)) had.forms.push(e.form);
+          if (!had) findings.set(e.id, { id: e.id, severity: e.severity, forms: [e.form], second: Boolean(e.second) });
+          else {
+            if (!had.forms.includes(e.form)) had.forms.push(e.form);
+            // The severity is the finding's own entry's, not a mention's
+            // further along an earlier line.
+            if (had.second && !e.second) Object.assign(had, { severity: e.severity, second: false });
+          }
         } else {
           const status = entryStatus(e);
           // The first entry that gives a status wins (a summary row before
@@ -279,7 +286,7 @@ export function parseReport(body) {
     reviewer,
     runner,
     headReviewed: headLine ? headLine[1].toLowerCase() : null,
-    findings: [...findings.values()],
+    findings: [...findings.values()].map(({ second, ...f }) => f),
     earlier: [...earlier.values()],
     unreadIds: [...unread],
     strayIds: [...stray],
