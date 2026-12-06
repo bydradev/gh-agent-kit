@@ -777,7 +777,9 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push(
     `Triage comments: ${num(tr.comments.plan)} plans, ${num(tr.comments.revised)} revised plans, ${num(tr.comments.questions)} questions. Issues with a plan: ${num(tr.withPlan)}; whose latest triage comment asks questions: ${num(tr.lastQuestions)}; triaged more than once: ${num(tr.moreThanOnce)}.`,
   );
-  L.push(`Issues closed by a merged pull request (a closing keyword in the body of a pull request merged in the window): ${num(tr.closedByMergedPr)}.`);
+  L.push(
+    `Issues closed by a merged pull request (a closing keyword in the body of a pull request merged in the window, outside HTML comments and fenced code): ${num(tr.closedByMergedPr)}.`,
+  );
   L.push("");
   L.push("## Final-head coverage");
   const m = t.merged;
@@ -917,6 +919,14 @@ export function gitWorkTree(dir) {
   }
 }
 
+// A whole number of at least `min` (written in digits), or a usage error.
+function integer(flag, v, min) {
+  if (!/^\d+$/.test(v ?? "") || Number(v) < min || !Number.isSafeInteger(Number(v))) {
+    throw new Error(`--${flag} must be a whole number of at least ${min}`);
+  }
+  return Number(v);
+}
+
 export function parseArgs(argv) {
   const o = { perRepo: false, json: false, reserve: 500, concurrency: 3 };
   for (const a of argv) {
@@ -939,8 +949,8 @@ export function parseArgs(argv) {
     else if (k === "per-repo") o.perRepo = true;
     else if (k === "json") o.json = true;
     else if (k === "cache") o.cache = v;
-    else if (k === "reserve") o.reserve = Number(v);
-    else if (k === "concurrency") o.concurrency = Number(v);
+    else if (k === "reserve") o.reserve = integer(k, v, 0);
+    else if (k === "concurrency") o.concurrency = integer(k, v, 1);
     else throw new Error(`unknown argument: --${k}`);
   }
   if (!o.repos?.length) throw new Error("--repos or --repos-file is required");

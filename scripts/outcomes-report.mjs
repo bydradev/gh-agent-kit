@@ -37,8 +37,11 @@ const SEV_CELL = new RegExp(String.raw`^${EM}${SEV}${EM}$`);
 // straight after a semicolon. A bold ID after any word ("duplicates Codex
 // **R1-02 P1**", "see **R1-02 P1** below") is a reference, not a finding.
 const MORE = new RegExp(String.raw`;\s*\*\*${ID}${GAP}${SEV}\b`, "g");
-// Any ID of a finding (not a question), for the count of IDs not read.
-const ANY_ID = /(?<![\w-])R(\d+)-(\d+)(?![\w-])/g;
+// An ID of a finding (not a question) where an entry would start: the
+// line's text, after a list marker, heading marks or a table's first pipe,
+// and emphasis. An ID after a word ("Codex R1-04", "see R1-02") is a
+// mention or another reviewer's, so it is not counted as an entry not read.
+const ENTRY_START_ID = new RegExp(String.raw`^\s*(?:(?:[-*+]|\d+[.)]|#{1,6}|\|)\s*)?${EM}R(\d+)-(\d+)(?![\w-])`);
 
 const cells = (line) => {
   const t = line.trim().replace(/^\|/, "").replace(/\|$/, "");
@@ -271,10 +274,11 @@ export function parseReport(body) {
         }
       }
       if (kind === "findings") {
-        // IDs of this round written in a form not read as an entry.
-        for (const m of line.matchAll(ANY_ID)) {
-          if (Number(m[1]) === round) unread.add(key(m[1], m[2]));
-        }
+        // An ID of this round where an entry would start. On an entry's
+        // line that is the entry's own ID, dropped as seen below; any other
+        // ID on it is a mention.
+        const m = ENTRY_START_ID.exec(line);
+        if (m && Number(m[1]) === round) unread.add(key(m[1], m[2]));
       }
     }
     for (const id of seen) unread.delete(id);
@@ -340,6 +344,34 @@ export function closingRefs(body, repo) {
     "gi",
   );
   const out = new Set();
-  for (const m of String(body ?? "").matchAll(re)) out.add(Number(m[2]));
+  for (const m of linkedText(body).matchAll(re)) out.add(Number(m[2]));
   return [...out];
+}
+
+// The text of a body where GitHub links a closing keyword, as
+// pr-issue-link.yml reads it: HTML comments out first (a template's hint
+// that shows the syntax), then fenced code. A comment never closed hides
+// the rest of the body, as GitHub renders it.
+export function linkedText(body) {
+  const text = String(body ?? "")
+    .replace(/\r/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*$/, "");
+  const kept = [];
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const l = line.replace(/^ {0,3}/, "");
+    const f = /^(`{3,}|~{3,})(.*)$/.exec(l);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^[ \t]*$/.test(f[2])) fence = null;
+      continue;
+    }
+    // A backtick fence's info string has no backtick.
+    if (f && !(f[1][0] === "`" && f[2].includes("`"))) {
+      fence = f[1];
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n");
 }

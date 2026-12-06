@@ -189,6 +189,15 @@ function routes() {
     { number: 1, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-03T00:00:00Z", merged_at: "2026-11-03T00:00:00Z", body: "Closes #5" },
     { number: 16, created_at: "2026-09-15T00:00:00Z", updated_at: "2026-11-10T00:00:00Z", merged_at: "2026-11-10T00:00:00Z", body: "Closes #20" },
     { number: 17, created_at: "2026-09-15T00:00:00Z", updated_at: "2026-10-21T00:00:00Z", merged_at: "2026-10-20T23:59:59Z", body: "Closes #21" },
+    // Merged in the window; its closing keywords are a template's hint and
+    // an example in a fence, which GitHub does not link.
+    {
+      number: 18,
+      created_at: "2026-09-15T00:00:00Z",
+      updated_at: "2026-11-12T00:00:00Z",
+      merged_at: "2026-11-12T00:00:00Z",
+      body: "<!-- Write Closes #21 when it closes an issue -->\nTidies the docs.\n\n```text\nCloses #21\n```\n",
+    },
   ];
   const byCreation = [
     { number: 1, created_at: "2026-11-01T00:00:00Z", merged_at: "2026-11-03T00:00:00Z", head: { sha: HEAD2 }, body: "Closes #5" },
@@ -347,6 +356,10 @@ test("the share lines: R2 and later leaves R1 out, and all reports count addenda
   assert.match(out, /^- all full reports: 3 of 5 \(60%\)$/m);
   assert.match(out, /^- all reports, addenda included: 4 of 6 \(67%\)$/m);
   assert.match(out, /^Bot comments containing "## Review R" that did not parse as a report: 1\.$/m);
+  assert.match(
+    out,
+    /^Issues closed by a merged pull request \(a closing keyword in the body of a pull request merged in the window, outside HTML comments and fenced code\): 3\.$/m,
+  );
   assert.match(out, /^Finding IDs in a findings section not read as an entry: 1\.$/m);
   assert.match(
     out,
@@ -379,7 +392,7 @@ test("triage figures: plans, revised plans, questions, re-triage and closing pul
     // #5 and #6 are closed by merged pull requests, and #20 by one created
     // before the window and merged in it; #7 is "part of", #8's pull
     // requests are not merged, or merged after the window, and #21's merged
-    // before it.
+    // before it or name it only in a comment and a fence.
     closedByMergedPr: 3,
   });
 });
@@ -658,6 +671,17 @@ test("arguments: repositories, window and flags", () => {
   // A date that does not round-trip is refused, not read as no window.
   assert.throws(() => parseArgs(["--repos=a/b", "--since=2026-10-21", "--until=2026-13-01"]), /real date/);
   assert.throws(() => parseArgs(["--repos=a/b", "--since=2026-02-30", "--until=2026-03-01"]), /real date/);
+  // The numeric flags are whole numbers: at least one worker, a reserve of
+  // zero or more.
+  const w = ["--repos=a/b", "--since=2026-10-21", "--until=2026-12-04"];
+  assert.equal(parseArgs([...w, "--concurrency=1"]).concurrency, 1);
+  assert.equal(parseArgs([...w, "--reserve=0"]).reserve, 0);
+  for (const bad of ["0", "abc", "-2", "1.5", ""]) {
+    assert.throws(() => parseArgs([...w, `--concurrency=${bad}`]), /--concurrency must be a whole number of at least 1/, bad);
+  }
+  for (const bad of ["abc", "-1", "2.5", "3.", "1e1"]) {
+    assert.throws(() => parseArgs([...w, `--reserve=${bad}`]), /--reserve must be a whole number of at least 0/, bad);
+  }
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90), 9);
   assert.equal(percentile([1, 2, 3], 50), 2);
 });

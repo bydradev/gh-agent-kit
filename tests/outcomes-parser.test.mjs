@@ -62,6 +62,17 @@ test("another reviewer's finding is not counted", () => {
   // own lines, are references.
   assert.deepEqual(ids(r), ["R1-01 P2", "R1-02 P3", "R1-03 P3"]);
   assert.deepEqual(r.earlier, []);
+  // Codex's IDs, and the mentions after this reviewer's entries, are not
+  // entries this parser failed to read.
+  assert.deepEqual(r.unreadIds, []);
+});
+
+test("an ID counts as not read only where an entry would start", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 A** · same cause as R1-08 and Codex R1-09\n- Codex R1-10 P1 Reliability: restated.\nSee R1-11 for the history.\n**R1-02 P2 Bold paragraph**: not a list item.\n- R1-03 without a severity\n| R1-04 P2 x | y |\n#### R1-05 no severity either\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P2"]);
+  assert.deepEqual(r.unreadIds.sort(), ["R1-02", "R1-03", "R1-04", "R1-05"]);
 });
 
 test("a second finding on a line follows a semicolon, and a finding's severity is its own entry's", () => {
@@ -375,4 +386,19 @@ test("closing references in the forms GitHub links, for this repository only", (
   assert.deepEqual(closingRefs("Fixed https://github.com/acme/widgets/issues/9.", repo), [9]);
   assert.deepEqual(closingRefs("Closes other/repo#5; part of #6; see #7", repo), []);
   assert.deepEqual(closingRefs("Enclosed #8", repo), []);
+});
+
+test("a closing keyword in a comment or fenced code closes nothing, as GitHub links it", () => {
+  const repo = "acme/widgets";
+  // A template's hint, a fence, a tilde fence, and a comment never closed.
+  assert.deepEqual(closingRefs("Fixes a bug.\n<!-- Closes #12 when it closes an issue -->\nCloses #2", repo), [2]);
+  assert.deepEqual(closingRefs("Example:\n```sh\nCloses #13\n```\nCloses #3", repo), [3]);
+  assert.deepEqual(closingRefs("~~~~\nCloses #14\n~~~\nstill fenced\n~~~~\nCloses #4", repo), [4]);
+  assert.deepEqual(closingRefs("Closes #5\n<!-- a hint\nCloses #15\n", repo), [5]);
+  // A fence that is never closed hides the rest; one that only looks like
+  // a fence (a backtick in its info string) hides nothing.
+  assert.deepEqual(closingRefs("Closes #6\n```\nCloses #16\n", repo), [6]);
+  assert.deepEqual(closingRefs("```x``` Closes #7", repo), [7]);
+  // Up to three spaces of indent still open a fence.
+  assert.deepEqual(closingRefs("   ```\nCloses #17\n   ```\nCloses #8", repo), [8]);
 });
