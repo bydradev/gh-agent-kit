@@ -332,6 +332,15 @@ test("post_report leaves every other reviewed as written, and neutralised text a
   const server = await reviewing(t, f);
   assert.equal((await server.call("post_report", { body: `${BODY}\n\n${prose}` })).isError, false);
   assert.equal(posts(server)[0].stdin, `${BODY}\n\n${prose}${LINES_OF(f)}`);
+  // A word ending in one of the four names counts as that name, as the
+  // tool's description says: no word boundary is asked for before it.
+  const ending = "The database reviewed, the subtitle reviewed, what encloses reviewed.";
+  const named = await reviewing(t, f);
+  assert.equal((await named.call("post_report", { body: `${BODY}\n\n${ending}` })).isError, false);
+  assert.equal(
+    posts(named)[0].stdin,
+    `${BODY}\n\n${ending.replaceAll(" reviewed", ` r${WJ}eviewed`)}${LINES_OF(f)}`,
+  );
   // Every hostile row at once, then what that posted, posted again.
   const hostile = `${BODY}\n\n${HOSTILE.map(([, , text]) => text).join("\n")}`
     .replace(/\r\n?/g, "\n")

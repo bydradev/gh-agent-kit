@@ -575,7 +575,8 @@ const sameRefs = (a, b) => a.length === b.length && a.every((r, i) => r === b[i]
 // against, and the head it checked out. The model's text is kept as it
 // wrote it, but neutralised so that no reader takes any of it for one of
 // those lines or for the run marker: a "reviewed" after "closes", "base",
-// "title" or "head" and any run of spaces (in any case) gets a word joiner
+// "title" or "head", or a word ending in one ("database"), and any run of
+// spaces (in any case) gets a word joiner
 // (U+2060, which GitHub does not show) after its "r", unless it has one
 // there already, and the "<" of every "<!--" before "pr-review" (in any
 // case, past any space) becomes "&lt;", which GitHub shows as "<". Both
@@ -1343,7 +1344,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head" and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, or when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
+      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head", or a word ending in one, and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, or when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
     schema: {
       type: "object",
       properties: { body: { type: "string" } },

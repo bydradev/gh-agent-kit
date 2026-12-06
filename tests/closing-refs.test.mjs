@@ -45,13 +45,16 @@ const CASES = [
   // Beyond ASCII, as refs() reads in the C locale it pins: a space is one
   // of the six ASCII ones, \b's word characters are ASCII, -i folds ASCII
   // letters only. Under C.UTF-8, before the pin, GNU grep read the first
-  // five, the long s and the next four the other way.
+  // five, the long s, the dotless i and the next four the other way (and
+  // any Unicode space but a no-break one: U+1680, U+2000 to U+200A,
+  // U+2028, U+2029, U+205F, U+3000).
   ["an ideographic space after the keyword", "Fixes\u3000#5", []],
   ["an em space after the keyword", "Fixes\u2003#5", []],
   ["a thin space after a second keyword", "FIXES #21 and Fixes\u2009#22", ["#21"]],
   ["a line separator after the keyword", "Fixes\u2028#5", []],
   ["an ideographic space after the colon", "fixes:\u3000#19", []],
   ["a long s in the keyword", "clo\u017fes #4", []],
+  ["a dotless i in the keyword", "f\u0131xes #4", []],
   ["an accented letter before the keyword", "\u00e9fixes #9", ["#9"]],
   ["a CJK character before the keyword", "\u65e5\u672cfixes #8", ["#8"]],
   ["a sharp s before the keyword", "\u00dffixes #16", ["#16"]],

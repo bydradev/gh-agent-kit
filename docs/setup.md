@@ -1060,10 +1060,11 @@ the base branch and commit the run diffed against, and `Head reviewed` the
 commit it checked out. The model's text is posted as it wrote it, but
 neutralised so that nothing reads any of it as one of those lines or as
 the report's run marker: a "reviewed" after `Closes`, `Base`, `Title` or
-`Head` and spaces (in any case) gets an invisible word joiner (U+2060)
-after its "r", once, and the `<` of a `<!--` before `pr-review` is posted
-as `&lt;` (GitHub shows `<`, but `&lt;` inside code); any other
-"reviewed" is posted as written. The public-content check reads the text
+`Head`, or a word ending in one ("database reviewed"), and spaces (in any
+case) gets an invisible word joiner (U+2060) after its "r", once, and the
+`<` of a `<!--` before `pr-review` is posted as `&lt;` (GitHub shows `<`,
+but `&lt;` inside code); any other "reviewed" ("Reviewed:",
+"unreviewed", "was reviewed") is posted as written. The public-content check reads the text
 as the model wrote it as well as as posted, and each without zero-width
 characters (U+200B to U+200D, U+2060, U+FEFF). A
 `range_diff` fetch of a gone base reads the `Base reviewed` line in the
