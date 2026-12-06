@@ -123,7 +123,7 @@ test("an addendum is recognised as one", () => {
 
 test("a body that is not a report is not parsed as one", () => {
   assert.equal(parseReport("## Triage\n\n- R1-01 P1 x"), null);
-  assert.equal(parseReport("Some text\n## Review R1: Changes required"), null);
+  assert.equal(parseReport("Some text\n## Reviews\n"), null);
   assert.equal(parseReport(""), null);
 });
 
@@ -138,11 +138,91 @@ test("entries: emphasis and separators, and what is not an entry", () => {
   assert.equal(parseEntry("R1-01 P1 at the start of a sentence"), null);
 });
 
-test("statuses: Partly fixed is not read as Fixed, and an unknown word is none", () => {
-  assert.equal(entryStatus(" | Partly fixed | x"), "Partly fixed");
-  assert.equal(entryStatus(" Fixed** · Verified"), "Fixed");
-  assert.equal(entryStatus(" | accepted | link"), "Accepted");
-  assert.equal(entryStatus(" | Pending | x"), null);
+const status = (line) => entryStatus(parseEntry(line));
+
+test("statuses are read where the template puts them, not from the title", () => {
+  assert.equal(status("| R1-01 | P2 | Partly fixed | x |"), "Partly fixed");
+  assert.equal(status("- **R1-01 P1 Fixed** · Verified at `abc1234`."), "Fixed");
+  assert.equal(status("| R1-01 | P3 | accepted | link |"), "Accepted");
+  assert.equal(status("| R1-01 | P3 | Pending | x |"), null);
+  assert.equal(status("#### R1-04 P3 Declined"), "Declined");
+  // The title holds a status word; the status follows it.
+  assert.equal(status("- **R1-01 P1 Access control: membership check fails open** · Fixed"), "Fixed");
+  assert.equal(status("| R1-01 | P1 | Security: open redirect | Fixed |"), "Fixed");
+  assert.equal(status("- **R1-01 P1 Open redirect: the target is not re-validated** · Withdrawn: the guard holds"), "Withdrawn");
+  // "Not fixed" is Open, never Fixed.
+  assert.equal(status("- **R1-01 P1 Reliability** · Not fixed: the trigger remains"), "Open");
+  assert.equal(status("| R1-01 | P1 | Not fixed | the trigger remains |"), "Open");
+  // No status anywhere it belongs.
+  assert.equal(status("- **R1-01 P1 Reliability** · the fix is still open upstream"), null);
+});
+
+test("a report's heading is its first line starting ## Review R, and a bare addendum counts", () => {
+  const above = parseReport("<!-- marker -->\n## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 X** · y\n");
+  assert.equal(above.round, 1);
+  assert.deepEqual(ids(above), ["R1-01 P2"]);
+  const bare = parseReport("## Review R3 addendum\n\n- **Reviewer:** OpenCode (m)\n");
+  assert.equal(bare.addendum, true);
+  assert.equal(bare.round, 3);
+  assert.equal(bare.verdict, null);
+  // A quoted heading further down does not make a report of a line that
+  // only mentions one.
+  assert.equal(parseReport("Text about `## Review R1` in code"), null);
+});
+
+test("a fence closes only on a fence as long as the one that opened it", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n````markdown\n```\n- **R1-09 P0 Phantom** · inside the fence\n````\n\n- **R1-01 P2 Real** · after the fence\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P2"]);
+});
+
+test("a nested list item is not a finding of its own", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 Real** · y\n  - R1-02 P1 is a sub-bullet of R1-01\n    1. R1-03 P0 deeper still\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P2"]);
+});
+
+test("two findings on one line are both counted", () => {
+  const r = parseReport("## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P2 A** · x; **R1-02 P3 B** · y\n");
+  assert.deepEqual(ids(r), ["R1-01 P2", "R1-02 P3"]);
+});
+
+test("a Reviewers line is not the Reviewer line", () => {
+  const r = parseReport("## Review R1: No blocking findings\n\nReviewers: Codex and others\n- **Reviewer:** OpenCode (m)\n");
+  assert.equal(r.reviewer, "OpenCode (m)");
+  assert.equal(parseReport("## Review R1: No blocking findings\n\nReviewers: Codex\n").reviewer, null);
+});
+
+test("findings sections: Findings and its blocking forms, not other titles with the word", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Blocking findings\n\n- **R1-01 P1 A** · x\n\n### Non-blocking findings\n\n- **R1-02 P3 B** · y\n\n### Findings filed as issues\n\n- **R1-03 P2 C** · filed\n\n### Other reviewers' findings\n\n| R1-04 | P1 | x |\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P1", "R1-02 P3"]);
+});
+
+test("the first earlier-findings entry with a status wins over a later one without", () => {
+  const r = parseReport(
+    "## Review R2: No blocking findings\n\n### Earlier findings\n\n| ID | Severity | Status | Note |\n| --- | --- | --- | --- |\n| R1-01 | P1 | Fixed | verified |\n\n#### R1-01 P1 Access control: membership check\n\nDetail.\n",
+  );
+  assert.deepEqual(r.earlier, [{ id: "R1-01", severity: "P1", status: "Fixed" }]);
+});
+
+test("more table and list forms: severity in a later cell or in the ID's cell, and in parentheses", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n| ID | Area | Severity |\n| --- | --- | --- |\n| R1-01 | Security | P1 |\n| R1-02 P2 | Docs | x |\n\n- **R1-03** (P3) Tests · y\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P1", "R1-02 P2", "R1-03 P3"]);
+  assert.deepEqual(r.unreadIds, []);
+});
+
+test("finding IDs in a findings section that are not read as entries are counted", () => {
+  const r = parseReport(
+    "## Review R1: Changes required\n\n### Findings\n\n- **R1-01 P1 A** · x\n\n**R1-02 P2 Bold paragraph**: not a list item.\n\nSee R1-01 again, and R1-Q1.\n\n### Coverage\n\nR1-05 mentioned here is not in a findings section.\n",
+  );
+  assert.deepEqual(ids(r), ["R1-01 P1"]);
+  assert.deepEqual(r.unreadIds, ["R1-02"]);
 });
 
 test("scan records: completed, findings, candidates and a run that did not complete", () => {

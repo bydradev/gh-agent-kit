@@ -2,10 +2,11 @@
 // measure review, scan and triage outcomes. Pure functions: no I/O.
 //
 // Review reports follow review-guidelines' *Report template*: a heading
-// `## Review R<n>: <verdict>` (or `## Review R<n> addendum: <verdict>`),
-// new findings under `### Findings` and the status of earlier ones under
-// `### Earlier findings`. Reviewers write a finding in three forms, often
-// two at once (a summary table and a heading per finding):
+// `## Review R<n>: <verdict>` (or `## Review R<n> addendum: <verdict>`, or a
+// bare `## Review R<n> addendum` from an older skill), new findings under
+// `### Findings` and the status of earlier ones under `### Earlier findings`.
+// Reviewers write a finding in three forms, often two at once (a summary
+// table and a heading per finding):
 //
 //   - **R2-01 P1 Reliability** · `lib/sync.ts:88` · ...      (list item)
 //   | R2-01 | P1 | Reliability | `lib/sync.ts:88` | ... |      (table row)
@@ -17,77 +18,121 @@
 // this reviewer's. Nothing under *Earlier findings* is a new finding.
 
 export const SEVERITIES = ["P0", "P1", "P2", "P3"];
-export const STATUSES = [
-  "Open",
-  "Partly fixed",
-  "Fixed",
-  "Withdrawn",
-  "Superseded",
-  "Declined",
-  "Accepted",
-];
+// review-guidelines, *Status of earlier findings*.
+export const STATUSES = ["Open", "Partly fixed", "Fixed", "Withdrawn", "Superseded", "Declined", "Accepted"];
 
 const ID = String.raw`R(\d+)-(\d+)`;
 const SEV = String.raw`(P[0-3])`;
 // Emphasis a reviewer may wrap the ID or the severity in.
 const EM = String.raw`(?:\*\*|__|\*|_|\x60)?`;
-const LIST_ENTRY = new RegExp(String.raw`^\s*(?:[-*+]|\d+[.)])\s+${EM}${ID}${EM}[\s:·,–—-]+${EM}${SEV}\b(.*)$`);
-const TABLE_ENTRY = new RegExp(String.raw`^\s*\|\s*${EM}${ID}${EM}\s*\|\s*${EM}${SEV}${EM}\s*\|(.*)$`);
-const HEADING_ENTRY = new RegExp(String.raw`^\s*#{3,6}\s+${EM}${ID}${EM}[\s:·,–—-]+${EM}${SEV}\b(.*)$`);
+// Between the ID and the severity: spaces, a separator, or an opening
+// parenthesis, as in "R1-01 (P1)".
+const GAP = String.raw`[\s:·,–—(-]+`;
+// A list item at the top level (a nested one is not a finding of its own).
+const LIST_ENTRY = new RegExp(String.raw`^ ?(?:[-*+]|\d+[.)])\s+${EM}${ID}${EM}${GAP}${EM}${SEV}\)?\b(.*)$`);
+const HEADING_ENTRY = new RegExp(String.raw`^\s{0,3}#{3,6}\s+${EM}${ID}${EM}${GAP}${EM}${SEV}\)?\b(.*)$`);
+const TABLE_ID = new RegExp(String.raw`^${EM}${ID}${EM}(?:${GAP}${EM}${SEV}${EM}\)?)?$`);
+const SEV_CELL = new RegExp(String.raw`^${EM}${SEV}${EM}$`);
+// A further finding on the same line, opened in bold: "...; **R1-02 P3 ...".
+const MORE = new RegExp(String.raw`(?:^|[\s;,])\*\*${ID}${GAP}${SEV}\b`, "g");
+// Any ID of a finding (not a question), for the count of IDs not read.
+const ANY_ID = /(?<![\w-])R(\d+)-(\d+)(?![\w-])/g;
 
-const STATUS_RE = new RegExp(
-  String.raw`(?:^|[\s|*_:·(])(${STATUSES.map((s) => s.replace(" ", String.raw`\s+`)).join("|")})(?=$|[\s|*_:·.,;)])`,
-  "i",
-);
+const cells = (line) => {
+  const t = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return t.split("|").map((c) => c.trim());
+};
 
-// One entry of either section: the finding's ID, its round, its severity
-// and the rest of the line, or null.
+const key = (round, n) => `R${Number(round)}-${String(n).padStart(2, "0")}`;
+
+// One entry of either section: the finding's ID, its round, its severity,
+// its form, and what follows the severity (the rest of the line, or for a
+// table row the cells after the severity cell), or null.
 export function parseEntry(line) {
-  for (const [form, re] of [
-    ["list", LIST_ENTRY],
-    ["table", TABLE_ENTRY],
-    ["heading", HEADING_ENTRY],
-  ]) {
-    const m = re.exec(line);
-    if (m) {
-      return {
-        form,
-        id: `R${Number(m[1])}-${m[2].padStart(2, "0")}`,
-        round: Number(m[1]),
-        severity: m[3].toUpperCase(),
-        rest: m[4],
-      };
+  let m = LIST_ENTRY.exec(line);
+  if (m) return { form: "list", id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: m[4] };
+  m = HEADING_ENTRY.exec(line);
+  if (m) return { form: "heading", id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: m[4] };
+  if (/^\s*\|/.test(line)) {
+    const c = cells(line);
+    const id = TABLE_ID.exec(c[0] ?? "");
+    if (!id) return null;
+    // The severity is in the ID's cell or the first cell that is only one.
+    let sev = id[3] ?? null;
+    let after = 1;
+    if (!sev) {
+      const i = c.findIndex((x, k) => k > 0 && SEV_CELL.test(x));
+      if (i < 0) return null;
+      sev = SEV_CELL.exec(c[i])[1];
+      after = i + 1;
     }
+    return { form: "table", id: key(id[1], id[2]), round: Number(id[1]), severity: sev, rest: c.slice(after).join(" | ") };
   }
   return null;
 }
 
-// The status an *Earlier findings* entry gives, from the text after its
-// severity; "Partly fixed" is matched before "Fixed".
-export function entryStatus(rest) {
-  const m = STATUS_RE.exec(rest);
-  if (!m) return null;
-  const word = m[1].replace(/\s+/g, " ").toLowerCase();
-  return STATUSES.find((s) => s.toLowerCase() === word) ?? null;
+// Every entry on a line: the first as parseEntry reads it, and any further
+// finding opened in bold on the same line.
+export function parseEntries(line) {
+  const first = parseEntry(line);
+  if (!first || first.form === "table") return first ? [first] : [];
+  const out = [first];
+  for (const m of first.rest.matchAll(MORE)) {
+    out.push({ form: first.form, id: key(m[1], m[2]), round: Number(m[1]), severity: m[3], rest: "" });
+  }
+  return out;
+}
+
+const STATUS_WORD = new RegExp(String.raw`^(Not\s+fixed|Partly\s+fixed|${STATUSES.join("|")})(?=$|[\s*_\x60·:.,;|)—–-])`, "i");
+const clean = (s) => s.replace(/^[\s*_\x60:·,;.—–-]+/, "");
+const statusOf = (word) => {
+  const w = word.replace(/\s+/g, " ").toLowerCase();
+  if (w === "not fixed") return "Open";
+  return STATUSES.find((s) => s.toLowerCase() === w) ?? null;
+};
+
+// The status an *Earlier findings* entry gives, read where the template
+// puts it, never from the finding's title: a table cell that holds only a
+// status, or the words straight after the severity (`**R1-01 P1 Fixed**`),
+// or straight after a separator that ends the title (`... · Fixed`).
+// "Not fixed" reads as Open.
+export function entryStatus(entry) {
+  // A table row's rest is its cells after the severity, joined by " | ",
+  // so a status cell is a segment like any other.
+  const rest = entry.rest ?? "";
+  const direct = STATUS_WORD.exec(clean(rest));
+  if (direct) {
+    // A status straight after the severity ends its phrase: the bold, the
+    // line, or a separator follow, not more words of a title.
+    const after = clean(rest).slice(direct[0].length);
+    if (/^\s*($|[*_\x60·:.,;|)—–]|\s[·—–-]\s)/.test(after)) return statusOf(direct[1]);
+  }
+  for (const seg of rest.split(/\s[·|—–]\s|\s-\s/).slice(1)) {
+    const m = /^(Not\s+fixed|Partly\s+fixed|Open|Fixed|Withdrawn|Superseded|Declined|Accepted)(?=$|[\s*_\x60·:.,;)])/.exec(clean(seg));
+    if (m) return statusOf(m[1]);
+  }
+  return null;
 }
 
 // Split a Markdown body into sections by its level-2 and level-3 headings
 // (level 4 and deeper stay inside their section, as the per-finding
-// headings do). Fenced code is kept with its section but not split on.
+// headings do, and so does a level-3 heading that is itself a finding).
+// Fenced code is kept with its section, marked, and never split on; a fence
+// closes only on the same character, at least as long as the one it opened
+// with (CommonMark).
 export function sections(body) {
   const out = [{ title: "", lines: [] }];
   let fence = null;
   for (const line of String(body ?? "").replace(/\r\n?/g, "\n").split("\n")) {
-    const f = /^\s*(```+|~~~+)/.exec(line);
+    const f = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (f) {
-      if (!fence) fence = f[1][0];
-      else if (f[1][0] === fence) fence = null;
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === "") fence = null;
       out[out.length - 1].lines.push({ line, fenced: true });
       continue;
     }
     if (!fence) {
       const h = /^\s{0,3}#{2,3}\s+(.*?)\s*#*\s*$/.exec(line);
-      // A finding written as a level-3 heading stays in its section.
       if (h && !parseEntry(line)) {
         out.push({ title: h[1].replace(/[*_`]/g, "").trim(), lines: [] });
         continue;
@@ -98,19 +143,23 @@ export function sections(body) {
   return out;
 }
 
-const HEAD_RE = /^\s*##\s+Review\s+R(\d+)(\s+addendum)?\s*:\s*(.+?)\s*$/i;
+// A report's heading is its first line that starts "## Review R<n>", as
+// pr-review.yml's "Record the verdict as a check run" reads it; a bare
+// addendum heading has no verdict.
+const HEAD_RE = /^##\s+Review\s+R(\d+)(\s+addendum)?(?:\s*:\s*(.*?))?\s*$/i;
+export const isFindingsTitle = (t) => /^((new|blocking|non-blocking)\s+)?findings$/i.test(t.trim());
+export const isEarlierTitle = (t) => /^earlier\s+findings$/i.test(t.trim());
 
-// A review report, or null when the body is not one. Only the first line
-// that is not blank is read for the heading, as the workflow does.
+// A review report, or null when the body is not one.
 export function parseReport(body) {
   const text = String(body ?? "").replace(/\r\n?/g, "\n");
-  const first = text.split("\n").find((l) => l.trim() !== "") ?? "";
+  const first = text.split("\n").find((l) => /^## Review R\d+/.test(l)) ?? "";
   const head = HEAD_RE.exec(first);
   if (!head) return null;
   const round = Number(head[1]);
   const addendum = Boolean(head[2]);
-  const verdict = head[3].replace(/[*_`]/g, "").trim();
-  const reviewerLine = /^\s*(?:[-*]\s+)?(?:\*\*)?Reviewer:?(?:\*\*)?:?\s*(.+)$/im.exec(text);
+  const verdict = head[3] ? head[3].replace(/[*_`]/g, "").trim() : null;
+  const reviewerLine = /^\s*(?:[-*]\s+)?(?:\*\*)?Reviewer(?:\*\*)?:(?:\*\*)?\s*(.+)$/im.exec(text);
   // Some reports name the reviewer on a bare line, without "Reviewer:".
   const bareLine = /^\s*((?:OpenCode|Claude Code) \(.+\))\s*$/m.exec(text);
   const reviewer = reviewerLine ? reviewerLine[1].trim() : bareLine ? bareLine[1] : null;
@@ -125,31 +174,42 @@ export function parseReport(body) {
 
   const findings = new Map();
   const earlier = new Map();
-  const secs = sections(text);
-  const isEarlier = (t) => /earlier findings/i.test(t);
-  const isFindings = (t) => /^(new\s+)?findings\b/i.test(t) && !isEarlier(t);
-  for (const sec of secs) {
-    const kind = isEarlier(sec.title) ? "earlier" : isFindings(sec.title) ? "findings" : null;
+  const unread = new Set();
+  for (const sec of sections(text)) {
+    const kind = isEarlierTitle(sec.title) ? "earlier" : isFindingsTitle(sec.title) ? "findings" : null;
     if (!kind) continue;
+    const seen = new Set();
     for (const { line, fenced } of sec.lines) {
       if (fenced) continue;
-      const e = parseEntry(line);
-      if (!e) continue;
+      const entries = parseEntries(line);
+      for (const e of entries) {
+        seen.add(e.id);
+        if (kind === "findings") {
+          // An entry from an earlier round restated under *Findings* is not
+          // new in this round.
+          if (e.round !== round) continue;
+          const had = findings.get(e.id);
+          if (!had) findings.set(e.id, { id: e.id, severity: e.severity, forms: [e.form] });
+          else if (!had.forms.includes(e.form)) had.forms.push(e.form);
+        } else {
+          const status = entryStatus(e);
+          // The first entry that gives a status wins (a summary row before
+          // the finding's own heading).
+          if (!earlier.has(e.id) || (status && !earlier.get(e.id).status)) {
+            earlier.set(e.id, { id: e.id, severity: e.severity, status });
+          }
+        }
+      }
       if (kind === "findings") {
-        // An entry from an earlier round restated under *Findings* is not
-        // new in this round.
-        if (e.round !== round) continue;
-        const had = findings.get(e.id);
-        if (!had) findings.set(e.id, { id: e.id, severity: e.severity, forms: [e.form] });
-        else if (!had.forms.includes(e.form)) had.forms.push(e.form);
-      } else {
-        const status = entryStatus(e.rest);
-        if (!earlier.has(e.id) || (status && !earlier.get(e.id).status)) {
-          earlier.set(e.id, { id: e.id, severity: e.severity, status });
+        // IDs of this round written in a form not read as an entry.
+        for (const m of line.matchAll(ANY_ID)) {
+          if (Number(m[1]) === round) unread.add(key(m[1], m[2]));
         }
       }
     }
+    for (const id of seen) unread.delete(id);
   }
+  for (const id of findings.keys()) unread.delete(id);
   return {
     round,
     addendum,
@@ -159,6 +219,7 @@ export function parseReport(body) {
     headReviewed: headLine ? headLine[1].toLowerCase() : null,
     findings: [...findings.values()],
     earlier: [...earlier.values()],
+    unreadIds: [...unread],
   };
 }
 
