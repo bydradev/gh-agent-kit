@@ -10,9 +10,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { FATAL, MARK, PASSING, annotated } from "./helpers/model-errors.mjs";
 import { LOG_LINE, MODELS, readEnv, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
+import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const workflow = () => fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
@@ -210,6 +211,7 @@ function scan(
   const input = path.join(temp, "scan-input");
   fs.mkdirSync(input, { recursive: true });
   publicContentGuard(t, temp, baseFiles);
+  modelErrorGuard(temp, FILE);
   const schema = path.join(temp, "scan-schema.json");
   fs.writeFileSync(schema, JSON.stringify(SCAN_SCHEMA));
   const spec = path.join(dir, "spec.json");
@@ -592,7 +594,7 @@ test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON or
   const misses = scan(t, { answer: [PROSE, PROSE, PROSE, ANSWER] });
   assert.equal(misses.status, 1, misses.stdout + misses.stderr);
   assert.match(misses.stdout, /^errors: no JSON answer that fits the schema$/m);
-  assert.match(misses.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\)$/m);
+  assert.match(misses.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: other$/m);
   assert.equal(misses.result.structured_output, null);
   assert.equal(misses.messages.length, 3);
   assert.equal(misses.alive, false);
@@ -600,7 +602,7 @@ test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON or
 
 test("security-scan.yml, Run the scan on OpenCode: errors are not asked again", (t) => {
   for (const answer of [
-    { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } }, parts: [] } },
+    { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Invalid API key", statusCode: 401 } } }, parts: [] } },
     { status: 500, body: { name: "UnknownError" } },
     { status: 200, body: {} },
   ]) {
@@ -631,15 +633,15 @@ test("security-scan.yml, Run the scan on OpenCode: the step limit counts the run
   assert.equal(r.result.num_turns, 3);
   const limit = scan(t, { answer: [PROSE, ANSWER], session, maxTurns: "2" });
   assert.equal(limit.status, 1, limit.stdout + limit.stderr);
-  assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=2\)$/m);
+  assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=2\); cause: turn limit$/m);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: no answer, an error or the turn limit fails the step", (t) => {
   for (const [opts, message] of [
     [{ answer: { status: 200, body: { info: { role: "assistant", finish: "stop" } } } }, /^errors: no JSON answer that fits the schema$/m],
     [
-      { answer: { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } } } } },
-      /^errors: Upstream request failed$/m,
+      { answer: { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Invalid API key", statusCode: 401 } } } } } },
+      /^errors: Invalid API key$/m,
     ],
     // The server's own error, with curl's status.
     [{ answer: { status: 400, body: { name: "BadRequest", data: { message: "Expected model" } } } }, /^errors: Expected model$/m],
@@ -788,7 +790,7 @@ test("security-scan.yml, Run the scan on OpenCode: the scan stops on a refusal w
     /^::warning::OpenCode Go turned a request away as at capacity, and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal$/m,
   );
   assert.match(r.stdout, /^errors: Upstream request failed: \[ttft_admission_refused\] the cell is at capacity; retry shortly \(after 4 s\)$/m);
-  assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\)$/m);
+  assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: time budget$/m);
   assert.equal(r.alive, false);
 
   // Other errors end the run at once.
@@ -819,7 +821,7 @@ test("security-scan.yml, Run the scan on OpenCode: the step limit counts the ste
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const limit = scan(t, { answer, session, maxTurns: "3" });
   assert.equal(limit.status, 1, limit.stdout + limit.stderr);
-  assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=3\)$/m);
+  assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=3\); cause: turn limit$/m);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a server that does not start shows its log, with commands stopped", (t) => {
@@ -1010,3 +1012,71 @@ test("security-scan.yml, Run the scan on OpenCode: a failed request is not waite
     assert.equal(r.messages.length, 1, step);
   }
 });
+
+// Errors other than Go's capacity refusal (#133), in both steps: the reply
+// the message route gives for each, and the carry-on's text.
+const failed = (error) => ({ status: 200, body: { info: { role: "assistant", error }, parts: [] } });
+const PASSING_CARRY_ON =
+  "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
+for (const [step, candidates] of [
+  ["Run the scan on OpenCode", ""],
+  ["Verify the candidate findings on OpenCode", "1"],
+]) {
+  test(`security-scan.yml, ${step}: an error a wait can fix carries the scan on in the same session`, (t) => {
+    for (const [why, error, cause] of PASSING) {
+      const r = scan(t, { step, candidates, answer: [failed(error), ANSWER] });
+      assert.equal(r.status, 0, why + r.stdout + r.stderr);
+      assert.equal(r.messages.length, 2, why);
+      assert.equal(r.messages[1].parts[0].text, PASSING_CARRY_ON, why);
+      assert.equal(r.requests.filter((q) => q.request === "POST /session").length, 1, why);
+      assert.deepEqual(r.slept, ["60"], why);
+      assert.match(r.stdout, new RegExp(`^::warning::OpenCode Go's request failed \\(${cause}\\), so the run carries on in the same session in 60 s \\(carry-on 1 of 3\\)$`, "m"), why);
+    }
+  });
+
+  test(`security-scan.yml, ${step}: the carry-on stops after three, and a wait that does not fit stops it on the time budget`, (t) => {
+    for (const [why, error, cause] of PASSING) {
+      const r = scan(t, { step, candidates, answer: [failed(error)] });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.messages.length, 4, why);
+      assert.deepEqual(r.slept, ["60", "120", "180"], why);
+      annotated(r.stdout, cause, why);
+      assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: /m, why);
+    }
+    // The count of three holds across asking for the answer again.
+    const asking = scan(t, { step, candidates, answer: [failed(PASSING[0][1]), PROSE, failed(PASSING[0][1])] });
+    assert.equal(asking.status, 1, asking.stdout + asking.stderr);
+    assert.deepEqual(asking.slept, ["60", "120", "180"]);
+    // A step served between failures starts the row of waits again.
+    const reset = scan(t, { step, candidates, answer: [failed(PASSING[0][1])], served: [1, 2, 3] });
+    assert.deepEqual(reset.slept, ["60", "60", "60"]);
+    // 30 minutes less the 300 s reserve leaves 1500 s; 1350 s gone leaves
+    // 150, enough for 60 and 120 s but not 180.
+    const late = scan(t, { step, candidates, answer: [failed(PASSING[2][1])], startedAgo: 1350 });
+    assert.equal(late.status, 1, late.stdout + late.stderr);
+    assert.deepEqual(late.slept, ["60", "120"]);
+    assert.match(
+      late.stdout,
+      /^::warning::OpenCode Go's request failed \(rate limit\), and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error$/m,
+    );
+    annotated(late.stdout, "time budget");
+  });
+
+  test(`security-scan.yml, ${step}: an error a wait cannot fix fails at once, naming its class`, (t) => {
+    for (const [why, error, cause] of FATAL) {
+      const r = scan(t, { step, candidates, answer: [failed(error), ANSWER] });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.messages.length, 1, why);
+      assert.deepEqual(r.slept, [], why);
+      annotated(r.stdout, cause, why);
+    }
+    // The server's own error, when the reply is not a message.
+    const server = scan(t, { step, candidates, answer: { status: 500, body: { name: "UnknownError", data: { message: `boom ${MARK}` } } } });
+    annotated(server.stdout, "other");
+    const refused = scan(t, { step, candidates, answer: [failed({ name: "APIError", data: { message: "[ttft_admission_refused] the cell is at capacity" } })], timeout: "5" });
+    assert.equal(refused.messages.length, 1);
+    annotated(refused.stdout, "time budget");
+    annotated(scan(t, { step, candidates, maxTurns: "2" }).stdout, "turn limit");
+    annotated(scan(t, { step, candidates, answer: PROSE }).stdout, "other");
+  });
+}

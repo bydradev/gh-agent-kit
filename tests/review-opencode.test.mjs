@@ -10,9 +10,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, runStep, stepScript } from "./helpers/workflow.mjs";
+import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
 const REVIEW_ALLOWED =
@@ -239,6 +240,7 @@ function run(
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
+  modelErrorGuard(temp, FILE);
   if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
   const files = opencodeStub(dir, { events, exit, runs, models, modelsExit });
   const sleep = sleepStub(dir);
@@ -742,6 +744,9 @@ test("pr-review.yml, Run the review on OpenCode: a closed run withholds its erro
   assert.equal(empty.status, 1, empty.stdout + empty.stderr);
   assert.doesNotMatch(empty.stdout, /withheld/);
   assert.ok(empty.stdout.includes(LOG_LINE), empty.stdout);
-  assert.match(empty.stdout, /^::error::OpenCode exited with status 2 and no events$/m);
+  assert.match(empty.stdout, /^::error::OpenCode exited with status 2 and no events; cause: other$/m);
   oneError(empty.stdout);
 });
+
+// Errors other than Go's capacity refusal (#133).
+cliCarryOnTests(test, { file: FILE, step: "Run the review on OpenCode", kind: "REVIEW", run, done: SUCCESS });

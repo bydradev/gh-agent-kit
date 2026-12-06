@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { gitRepo, root, tempDir } from "./helpers/server.mjs";
-import { publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
+import { publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const WORKFLOW = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
@@ -48,6 +48,7 @@ function runner(t, baseFiles = {}, baseLinks = {}) {
   const input = path.join(temp, "scan-input");
   fs.mkdirSync(input, { recursive: true });
   const find = publicContentGuard(t, temp, baseFiles, baseLinks);
+  modelErrorGuard(temp, FILE);
   const run = (script, env = {}) =>
     runStep(dir, script, { RUNNER_TEMP: temp, SCAN_INPUT: input, ...env });
   return { dir, temp, input, find, run, file: (name) => path.join(temp, name) };

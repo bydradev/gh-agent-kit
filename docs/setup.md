@@ -412,6 +412,47 @@ Each run's log ends with the result: subtype, turns, cost in dollars (the
 review's and the scan's also token counts: input, cache read, cache write,
 output), any errors and the model's last message, so a failed run says why.
 
+### When a model run fails
+
+The step that runs the model ends a failed run with one annotation, which
+names the cause as one of these classes, after `cause:`:
+
+| Class | What it covers |
+| --- | --- |
+| capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
+| provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout |
+| rate limit | a rate limit (429) |
+| key or credit | a refused key (401, 403), no credit (402) or a provider's authentication error |
+| turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
+| time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit |
+| other | anything else, an unknown model included |
+
+The annotation carries only the class and the exit or curl status, never
+the provider's message, which can carry the model's or the repository's
+text; the message stays in the run's log, which a public repository's
+public-content handling treats as before. The classifier is written into
+the run's temporary directory by the workflow (*Write the model-error
+classifier*), never read from the checkout. It reads the structured fields
+where the CLI gives them: Claude Code's `subtype` and OpenCode's error
+name, `statusCode` and `isRetryable` (OpenCode 1.19.3's `APIError` and
+`ProviderAuthError`, `packages/core/src/v1/session.ts`, read 2026-12-07).
+Claude Code's result has no status field, so there, and for an OpenCode
+error without a status code, the error's text decides, by patterns taken
+from Claude Code's [error reference](https://code.claude.com/docs/en/errors)
+(read 2026-12-07) and the errors seen from Go; text they do not match is
+*other*. How Claude Code words an error in its print-mode result is
+unverified beyond that page and may change with a new pin.
+
+On OpenCode, the review, the scan, its verification and triage carry a
+capacity refusal and a passing error on in the same session ([OpenCode
+CLI](#opencode-cli)). On Claude Code, which retries a passing API error
+itself (up to 10 times, its error reference says), a run that ended in
+error within its first turn, with nothing posted according to the MCP
+server's state file (the scan and its verification post nothing), on a
+capacity refusal, an overload or server error or a rate limit, runs once
+more a minute later; a second failure is final. Any other failed run,
+including a refused key, no credit or an unknown model, is not run again.
+
 ## Costs
 
 Observed on a small Next.js repository with Opus for review and Sonnet for
@@ -693,6 +734,19 @@ allows (all read 2026-10-26 unless a date is given):
     lines, with workflow commands stopped. 1.19.3 also writes the log to a
     file, but in the replay the file lacked its last lines when the CLI
     exited.
+- Other errors that a wait can fix carry the run on the same way: an
+  overload or a server error (5xx, or Go's "The inference service is
+  overloaded. Please try again later."), a dropped connection and a rate
+  limit (429), as the workflow's classifier names them ([When a model run
+  fails](#when-a-model-run-fails)). 1.19.3 has already retried such a
+  request itself for about a minute, so the run carries on in the same
+  session, told why, after a wait of 60, 120 and then 180 seconds, on a
+  row of its own that a served step starts again, at most three times in
+  a step and only while the wait fits the same time limit and reserve as
+  the capacity carry-on. After the third, or once a wait no longer fits,
+  the step fails. A refused key, no credit, an unknown model and any error
+  the classifier does not know fail at once. The capacity carry-on itself
+  is unchanged.
 - The review's prompt says it runs in OpenCode's CLI, so the report's
   *Reviewer* line names OpenCode; a later round finds earlier reports by
   either runner.
