@@ -745,12 +745,14 @@ jobs:
       # error classes in packages/opencode/src/provider/error.ts) is a
       # passing error. isRetryable alone is not: parseStreamError in that
       # error.ts sets it true for every in-stream error it does not know,
-      # and an error marked false is never a passing one. Go prefixes every
-      # upstream error with "Upstream request failed", so that says nothing.
-      # Claude Code's result carries no status field, so its error text
-      # decides there, as for an OpenCode error without a status code; an
-      # explicit "API Error: 4xx" other than 429 is never a passing error,
-      # whatever numbers its message holds. The patterns follow Claude
+      # and without a status code an error marked false is never a passing
+      # one. Go prefixes every upstream error with "Upstream request
+      # failed", so that says nothing. A 408 is the provider's own request
+      # time-out, a passing error. Claude Code's result carries no status
+      # field, so its error text decides there, as for an OpenCode error
+      # without a status code; an explicit "API Error: 4xx" other than 408
+      # and 429 is never a passing error, whatever numbers its message
+      # holds. The patterns follow Claude
       # Code's error reference (code.claude.com/docs/en/errors, read
       # 2026-12-07) and the errors seen from Go, and text they do not know
       # is "other". The same file in pr-review.yml, security-scan.yml and
@@ -781,11 +783,13 @@ jobs:
                 elif $e.name == "ProviderAuthError" then "key or credit"
                 elif $text | test("ttft_admission_refused|at capacity") then "capacity refusal"
                 elif $code == 429 then "rate limit"
+                elif $code == 408 then "provider overload or server error"
                 elif $code == 401 or $code == 402 or $code == 403 then "key or credit"
                 elif $code != null and $code >= 500 then "provider overload or server error"
                 elif $code != null then "other"
                 elif $e.name == "APIError" and ($e.data.metadata.code? | IN("ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError")) then "provider overload or server error"
                 elif $text | test("api error:? 40[123]\\b") then "key or credit"
+                elif $text | test("api error:? 408\\b") then "provider overload or server error"
                 elif $text | test("api error:? 4(?!29)[0-9][0-9]\\b") then "other"
                 elif $e.data.isRetryable? != false and ($text | test("\\b429\\b|rate.?limit|too many requests|limiting requests")) then "rate limit"
                 elif $text | test("\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required") then "key or credit"

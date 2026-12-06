@@ -416,8 +416,8 @@ output), any errors and the model's last message, so a failed run says why.
 
 A run that reached the model and failed ends its step with one annotation,
 which names the cause as one of these classes, after `cause:`. The
-annotations for a step that stopped before the model ran, or that the
-workflow stopped for a reason of its own, name no class and say what
+annotations for a step that stopped before the model ran, or for a run the
+MCP server closed on a private repository name, name no class and say what
 happened instead: a missing key secret, a model or effort setting the
 pinned OpenCode does not list or offer, OpenCode's model list that could
 not be read, OpenCode's server that did not start (the scan and its
@@ -427,7 +427,7 @@ name.
 | Class | What it covers |
 | --- | --- |
 | capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
-| provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout |
+| provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout (408 included) |
 | rate limit | a rate limit (429) |
 | key or credit | a refused key (401, 403), no credit (402) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
@@ -449,13 +449,15 @@ status code, an error whose `metadata.code` names one of OpenCode's own
 transport errors (a reset connection, a failed decompression, a header
 time-out, a broken response stream) is a passing error. `isRetryable` alone
 does not make one, since 1.19.3 sets it for every in-stream error it does
-not recognise, but an error marked not retryable is never passing. Go
+not recognise, but without a status code an error marked not retryable is
+never passing (a status code decides first: a 503 marked not retryable is
+still an overload). Go
 starts every upstream error with "Upstream request failed", so that prefix
 says nothing about the cause. Claude Code's result has no status field, so
 there, and for an OpenCode error without a status code, the error's text
 decides, by patterns taken from Claude Code's [error
 reference](https://code.claude.com/docs/en/errors) (read 2026-12-07) and the
-errors seen from Go; an explicit `API Error: 4xx` other than 429 is never
+errors seen from Go; an explicit `API Error: 4xx` other than 408 and 429 is never
 passing, whatever numbers its message holds, and text the patterns do not
 match is *other*. How Claude Code words an error in its print-mode result
 is unverified beyond that page and may change with a new pin.
@@ -761,9 +763,9 @@ allows (all read 2026-10-26 unless a date is given):
   fails](#when-a-model-run-fails)). 1.19.3 has already retried such a
   request itself for about a minute, so the run carries on in the same
   session, told why, after a wait of 60, 120 and then 180 seconds, on a
-  row of its own that a served step starts again: up to three carry-ons
-  after the first attempt in a step, one for each of those waits, and only
-  while the wait fits the same time limit and reserve as the capacity
+  row of its own that a served step starts again (the count does not
+  start again): at most three carry-ons after the first attempt in a step,
+  each on the row's next wait, and only while the wait fits the same time limit and reserve as the capacity
   carry-on. When the third carry-on fails too, or once a wait no longer
   fits, the step fails. A refused key, no credit, an unknown model and any error
   the classifier does not know fail at once. The capacity carry-on itself

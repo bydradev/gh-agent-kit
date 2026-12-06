@@ -113,6 +113,23 @@ test("the classifier: an explicit 4xx API error other than 429 is never a passin
   assert.equal(classOf(t, result("API Error: 529 Overloaded")), "provider overload or server error");
 });
 
+// Review round 2: a provider's own request time-out (408) is a provider
+// error, on both runners; the 4xx codes around it are not.
+test("the classifier: a 408 is the provider's own time-out, a passing error, and the 4xx around it are not", (t) => {
+  const result = (text) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: text });
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", statusCode: 408, isRetryable: false } }), "provider overload or server error");
+  assert.equal(classOf(t, result("API Error: 408 Request Timeout")), "provider overload or server error");
+  for (let code = 400; code <= 428; code++) {
+    if (code === 408) continue;
+    const want = [401, 402, 403].includes(code) ? "key or credit" : "other";
+    assert.equal(classOf(t, { name: "APIError", data: { message: "?", statusCode: code } }), want, `statusCode ${code}`);
+    assert.equal(classOf(t, result(`API Error: ${code} timeout 503`)), want, `API Error: ${code}`);
+  }
+  // A status code decides before isRetryable.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", statusCode: 503, isRetryable: false } }), "provider overload or server error");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", statusCode: 429, isRetryable: false } }), "rate limit");
+});
+
 test("the classifier names Claude Code's results by their subtype, and their error text", (t) => {
   const result = (over) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, ...over });
   assert.equal(classOf(t, result({ subtype: "error_max_turns", result: "API Error: 529" })), "turn limit");
