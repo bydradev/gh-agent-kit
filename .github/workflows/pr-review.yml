@@ -475,10 +475,13 @@ jobs:
           BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
           # The issue numbers a closing keyword references, in the forms
           # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL.
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -493,14 +496,17 @@ jobs:
           # whose review job was skipped (the review was off, or the
           # settings job failed) counts as none, as a skipped run does: with
           # the settings job ahead of it, such a run concludes "success" or
-          # "failure", not "skipped".
+          # "failure", not "skipped". A run that ended superseded (the pull
+          # request changed during its review, so it left the verdict to
+          # the next run) passed without a review that stands: it counts as
+          # "superseded", read from its "Mark the review superseded" step.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | .conclusion // "skipped"') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -899,10 +905,13 @@ jobs:
           BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
           # The issue numbers a closing keyword references, in the forms
           # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL.
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -917,14 +926,17 @@ jobs:
           # whose review job was skipped (the review was off, or the
           # settings job failed) counts as none, as a skipped run does: with
           # the settings job ahead of it, such a run concludes "success" or
-          # "failure", not "skipped".
+          # "failure", not "skipped". A run that ended superseded (the pull
+          # request changed during its review, so it left the verdict to
+          # the next run) passed without a review that stands: it counts as
+          # "superseded", read from its "Mark the review superseded" step.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | .conclusion // "skipped"') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -987,9 +999,10 @@ jobs:
             fi
           fi
       # In mode "open" a push is reviewed only while the pull request has no
-      # successful review: the opening review may have failed (a report
-      # that does not describe the pull request fails its run), or a push
-      # during it made the server refuse to post, and a skipped job would
+      # successful review: the opening review may have failed, or ended
+      # superseded because a push or another change during it made the
+      # server refuse to post or left its report describing an earlier
+      # pull request (review_conclusion counts neither), and a skipped job would
       # leave the pull request green with no review at all. The check is
       # the last report's reviewed head and the conclusion of this
       # workflow's latest completed run on it (a dispatched run's workflow
@@ -1011,14 +1024,17 @@ jobs:
           # whose review job was skipped (the review was off, or the
           # settings job failed) counts as none, as a skipped run does: with
           # the settings job ahead of it, such a run concludes "success" or
-          # "failure", not "skipped".
+          # "failure", not "skipped". A run that ended superseded (the pull
+          # request changed during its review, so it left the verdict to
+          # the next run) passed without a review that stands: it counts as
+          # "superseded", read from its "Mark the review superseded" step.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | .conclusion // "skipped"') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -1807,14 +1823,33 @@ jobs:
       # was posted; every run that reaches it owes a report or an
       # addendum, both headed "## Review R" and posted by the Actions bot,
       # and each carries one "Closes reviewed", "Base reviewed", "Title
-      # reviewed" and "Head reviewed" line, checked against the pull request,
-      # which the body-edit check above reads from the latest report.
+      # reviewed" and "Head reviewed" line, which the body-edit check above
+      # reads from the latest report. The server writes the four lines from
+      # what the run read and keeps them in the state file as it posted
+      # them; a server from before that leaves the model's lines, which are
+      # checked as they always were. Either way the lines must describe the
+      # pull request as it is now. When they do not, and the server wrote
+      # them, the pull request changed after the report was posted: the run
+      # ends superseded, as one whose report the server refused as stale
+      # does. A superseded run passes, records action_required on the head
+      # it reviewed instead of the report's verdict, and marks itself (the
+      # next step) so the skip steps of later events never count it as a
+      # review: the event that made the change, or the next one, reviews.
       - name: Fail when no review report was posted
         if: env.RUN != 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          STATE="$RUNNER_TEMP/agent-kit-state.json"
+          # The reason goes to a file for the verdict step, not through
+          # GITHUB_ENV, so no text in it can set another variable.
+          supersede() {
+            printf '%s\n' "$1" > "$RUNNER_TEMP/superseded-reason"
+            echo "SUPERSEDED=true" >> "$GITHUB_ENV"
+            echo "superseded: $1; no verdict from this run, the next run reviews"
+          }
           # --paginate runs the jq filter once per page, so count lines.
           # This run's report carries the marker the server appends with
           # this run's id and attempt (a re-run keeps the id): a timestamp
@@ -1838,7 +1873,19 @@ jobs:
               --jq ".[] | select(.id > $LAST_COMMENT_ID and .created_at >= \"$STARTED\" and .user.login == \"github-actions[bot]\" and (.body | contains(\"## Review R\")) and $legacy) | .body")
             [ -z "$reports" ] || echo "::warning::the base branch's server predates the run marker; the report is matched by start time and comment id"
           fi
+          # A run whose report the server refused because the pull request
+          # changed under it (stale(): closed, back in draft, retargeted, a
+          # new head, or a base move that changes the diff) posted nothing
+          # and ends superseded: the server kept the reason in the state
+          # file, outside the checkout, which the model cannot write. A
+          # server from before that records nothing, so its run fails here
+          # as it always did.
           if [ -z "$reports" ]; then
+            stale=$(jq -r '.stale // empty' "$STATE" 2>/dev/null || true)
+            if [ -n "$stale" ]; then
+              supersede "the server refused the report because the pull request changed during the review: $stale"
+              exit 0
+            fi
             echo "::error::the reviewer posted no report on pull request $PR"
             exit 1
           fi
@@ -1852,6 +1899,28 @@ jobs:
           heads=$(printf '%s\n' "$reports" | grep -cE '^Head reviewed: [0-9a-f]{40}$' || true)
           if [ "$closes" -ne 1 ] || [ "$bases" -ne 1 ] || [ "$titles" -ne 1 ] || [ "$heads" -ne 1 ]; then
             echo "::error::the report must carry exactly one well-formed 'Closes reviewed:', 'Base reviewed:', 'Title reviewed:' and 'Head reviewed:' line (found $closes, $bases, $titles and $heads)"
+            exit 1
+          fi
+          # The lines the server wrote, as it posted them, when it is one
+          # that writes them: the report must carry exactly those.
+          posted=$(jq -c '.posted // empty' "$STATE" 2>/dev/null || true)
+          if [ -n "$posted" ]; then
+            for name in Closes Base Title Head; do
+              want_line=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$name")" '.[$k]' <<<"$posted")
+              got_line=$(printf '%s\n' "$reports" | grep "^$name reviewed:" || true)
+              if [ "$got_line" != "$want_line" ]; then
+                echo "::error::the report's '$name reviewed:' line is not the one the server wrote"
+                exit 1
+              fi
+            done
+          fi
+          # The head is the one this run checked out and reviewed, as the
+          # MCP configuration step chose it, whatever the pull request's
+          # head is now.
+          run_head="${EVENT_HEAD:-$HEAD_SHA}"
+          got_head=$(printf '%s\n' "$reports" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//')
+          if [ "$got_head" != "$run_head" ]; then
+            echo "::error::the report's Head reviewed line names $got_head, but this run reviewed $run_head"
             exit 1
           fi
           # The lines must describe this pull request as it is now, not
@@ -1868,15 +1937,22 @@ jobs:
           base_now=$(jq -r .base.sha <<<"$pr")
           got_base_sha=$(printf '%s\n' "$reports" | grep '^Base reviewed:' | sed -E 's/^Base reviewed: [^[:space:]]+ at //')
           if [ "$got_base_sha" != "$base_now" ] && [ "$got_base_sha" != "" ]; then
-            mb_reviewed=$(gh api --method GET "repos/$REPO/compare/$got_base_sha...$want_head" --jq .merge_base_commit.sha 2>/dev/null || echo none)
-            mb_now=$(gh api --method GET "repos/$REPO/compare/$base_now...$want_head" --jq .merge_base_commit.sha 2>/dev/null || echo live)
+            # Both merge bases, or the run fails: a lookup that failed
+            # shows no change, so it must not supersede the run (nor pass
+            # it).
+            mb_reviewed=$(gh api --method GET "repos/$REPO/compare/$got_base_sha...$want_head" --jq .merge_base_commit.sha 2>/dev/null) || mb_reviewed=""
+            mb_now=$(gh api --method GET "repos/$REPO/compare/$base_now...$want_head" --jq .merge_base_commit.sha 2>/dev/null) || mb_now=""
+            if ! [[ "$mb_reviewed" =~ ^[0-9a-f]{40}$ && "$mb_now" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::the merge base of $want_head with the reviewed base $got_base_sha or with the pull request's base $base_now could not be looked up, so whether the base change changed the diff is unknown"
+              exit 1
+            fi
             if [ "$mb_reviewed" = "$mb_now" ]; then
               want_base="$(jq -r .base.ref <<<"$pr") at $got_base_sha"
             fi
           fi
           refs() {
             printf '%s' "$1" \
-              | grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
               | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
@@ -1887,16 +1963,52 @@ jobs:
           got_title=$(printf '%s\n' "$reports" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//')
           got_base=${got_base//"$zwsp"/}; want_base=${want_base//"$zwsp"/}
           got_title=${got_title//"$zwsp"/}
-          got_head=$(printf '%s\n' "$reports" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//')
           if [ "$got_closes" != "$want_closes" ] || [ "$got_base" != "$want_base" ] || [ "$got_title" != "$want_title" ] || [ "$got_head" != "$want_head" ]; then
+            if [ -n "$posted" ]; then
+              # The server keeps the SHA-256 of the title and body its
+              # Title and Closes reviewed lines came from. When the pull
+              # request's are still those, a line that differs is no change
+              # but the server and refs() reading one text two ways: that
+              # fails the run, and never supersedes it.
+              read_title=$(jq -r '.pr_read.title // empty' "$STATE")
+              read_body=$(jq -r '.pr_read.body // empty' "$STATE")
+              live_title=$(jq -j '.title // ""' <<<"$pr" | sha256sum | cut -d ' ' -f 1)
+              live_body=$(jq -j '.body // ""' <<<"$pr" | sha256sum | cut -d ' ' -f 1)
+              if { [ "$got_closes" != "$want_closes" ] || [ "$got_title" != "$want_title" ]; } && [ "$read_title" = "$live_title" ] && [ "$read_body" = "$live_body" ]; then
+                echo "::error::parser disagreement: the pull request's title and body are the ones the server read, but its reviewed lines differ from this check's reading of them: closes [$got_closes] vs [$want_closes], title [$got_title] vs [$want_title]"
+                exit 1
+              fi
+              differ=""
+              [ "$got_closes" = "$want_closes" ] || differ="$differ, closing references"
+              [ "$got_base" = "$want_base" ] || differ="$differ, base"
+              [ "$got_title" = "$want_title" ] || differ="$differ, title"
+              [ "$got_head" = "$want_head" ] || differ="$differ, head"
+              echo "the report's reviewed lines no longer describe the pull request: closes [$got_closes] vs [$want_closes], base [$got_base] vs [$want_base], title [$got_title] vs [$want_title], head [$got_head] vs [$want_head]"
+              supersede "the pull request's ${differ#, } changed after the report was posted"
+              exit 0
+            fi
             echo "::error::the report's reviewed lines do not describe the pull request: closes [$got_closes] vs [$want_closes], base [$got_base] vs [$want_base], title [$got_title] vs [$want_title], head [$got_head] vs [$want_head]"
             exit 1
           fi
+      # A superseded run passes, so this step, which runs only then, is
+      # what tells it from a review: the skip steps' review_conclusion
+      # reads it from the run's jobs (GitHub's "List jobs for a workflow
+      # run" lists each job's steps with their conclusions, a skipped one
+      # as "skipped"; seen on this workflow's runs, 2026-12-07). Its name
+      # is in their filter.
+      - name: Mark the review superseded
+        if: env.RUN != 'false' && env.SUPERSEDED == 'true'
+        run: |
+          echo "superseded: $(cat "$RUNNER_TEMP/superseded-reason")"
       # The verdict, as a check run on the reviewed head, so branch
       # protection can require it (a required check passes on success,
       # neutral or skipped; docs.github.com, "About protected branches",
       # read 2026-10-22). It runs only after the report check above passed,
-      # so the head it names is the pull request's head now. A round's
+      # on the head this run reviewed. On a superseded run the pull request
+      # changed during the review, so the report's verdict (if it posted
+      # one) is not the pull request's: the check is action_required with
+      # the reason, and the run the change started, or the next one, sets
+      # the verdict. A round's
       # heading names its verdict; an addendum's names the verdict that
       # stands after it, or, from a base branch whose skill predates that,
       # none, and the latest round's verdict stands. The job token can
@@ -1911,7 +2023,7 @@ jobs:
           EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           # The head this run reviewed, as the MCP configuration step chose
-          # it: the report check above found the pull request still there.
+          # it, which the report check above found the report names.
           head="${EVENT_HEAD:-$HEAD_SHA}"
           verdicts='(Changes required|No blocking findings|Operator decision needed)'
           bot_reports=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
@@ -1964,8 +2076,15 @@ jobs:
           esac
           summary="The reviewer's verdict on \`$head\`: **$verdict** ($round). A verdict is not an approval; merging stays with the operator."
           [ -z "$url" ] || summary="$summary See [the report]($url)."
+          title="$round: $verdict"
+          if [ "${SUPERSEDED:-}" = true ]; then
+            conclusion=action_required
+            title="Superseded: the pull request changed during the review"
+            summary="No verdict on \`$head\` from this run: $(cat "$RUNNER_TEMP/superseded-reason"). The run that change started, or the next one, reviews the pull request as it is now and sets the verdict."
+            [ -z "$url" ] || summary="$summary This run's report, on the pull request as the run read it: [the report]($url)."
+          fi
           jq -n --arg name "pr-review verdict" --arg conclusion "$conclusion" \
-            --arg details "${url:-$GITHUB_SERVER_URL/$REPO/pull/$PR}" --arg title "$round: $verdict" --arg summary "$summary" \
+            --arg details "${url:-$GITHUB_SERVER_URL/$REPO/pull/$PR}" --arg title "$title" --arg summary "$summary" \
             '{name: $name, status: "completed", conclusion: $conclusion, details_url: $details, output: {title: $title, summary: $summary}}' \
             | gh api -X PATCH "repos/$REPO/check-runs/$VERDICT_CHECK_ID" --input - --jq '"recorded \(.name): \(.conclusion) on \(.head_sha)"'
       # The pending verdict, completed when the run failed or was cancelled

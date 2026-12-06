@@ -112,9 +112,9 @@ function pushSkip(t, comments, runs) {
           })),
         },
       },
-      ...runs.map(({ id, review }) => ({
+      ...runs.map(({ id, review, steps }) => ({
         match: `^api repos/acme/widgets/actions/runs/${id}/jobs `,
-        json: { jobs: [{ name: "pr-review", conclusion: review }] },
+        json: { jobs: [{ name: "pr-review", conclusion: review, ...(steps ? { steps } : {}) }] },
       })),
     ],
     env: {
@@ -169,6 +169,32 @@ test("the push skip counts only completed, unskipped runs other than this one", 
   }
   const ok = pushSkip(t, [report()], [{ id: 2, updated: "2026-10-26T02:00:00Z", conclusion: "success", review: "success" }]);
   assert.ok(ok.skipped, ok.stdout);
+});
+
+// #132: a review that a push (or another change) overtook ends superseded
+// and passes. In mode open the push's own run must still review: the
+// superseded run, the latest on the reviewed head, is no review.
+test("a push landing during a review is still reviewed in mode open", (t) => {
+  const superseded = (marker) => ({
+    id: 2,
+    updated: "2026-10-26T02:00:00Z",
+    conclusion: "success",
+    review: "success",
+    steps: [
+      { name: "Fail when no review report was posted", conclusion: "success" },
+      { name: "Mark the review superseded", conclusion: marker },
+    ],
+  });
+  const earlier = { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" };
+  // The newest report is the one the superseded run posted before the
+  // push, or an earlier one when the server refused its report.
+  const r = pushSkip(t, [report()], [earlier, superseded("success")]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!r.skipped, r.stdout);
+  assert.match(r.stdout, /mode open: the latest completed review of a{40} concluded 'superseded'; reviewing this head/);
+  // A run that reviewed and did not end superseded still stops the push.
+  const reviewed = pushSkip(t, [report()], [earlier, superseded("skipped")]);
+  assert.ok(reviewed.skipped, reviewed.stdout);
 });
 
 test("the push skip reads the head only from the bot's reports, and reviews when there is none", (t) => {

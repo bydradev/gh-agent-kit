@@ -191,6 +191,39 @@ test("every review step after the skips runs unless a skip set RUN to false", ()
   }
 });
 
+// #132: a run the pull request changed under passes as superseded, and
+// only then marks itself, which is how the skip steps of later events
+// tell it from a review.
+test("the superseded mark runs only on a superseded run that reviewed", () => {
+  check({ step: "Mark the review superseded" }, [
+    ["a superseded run", ctx({ env: { RUN: "", SUPERSEDED: "true" } }), true],
+    ["a run that reviewed", ctx({ env: { RUN: "" } }), false],
+    ["a skip", ctx({ env: { RUN: "false", SUPERSEDED: "true" } }), false],
+    ["a failure after it was superseded", { ...ctx({ env: { SUPERSEDED: "true" } }), status: "failure" }, false],
+  ]);
+});
+
+// In mode push no skip step runs on a push, so a push that lands during a
+// review, superseding it, is reviewed by its own run whatever that review
+// left.
+test("in mode push no skip step runs on a push", () => {
+  const push = ctx({ action: "synchronize" });
+  for (const step of [
+    "Defer the early skip while another review is in flight",
+    "Skip a body edit that changed no closing reference, before the review job",
+    "Skip a body edit that changed no closing reference",
+    'Skip a push in mode "open" once a review succeeded',
+  ])
+    check({ step }, [["a push in mode push", { ...push, steps: { inflight: { outcome: "success" } } }, false]]);
+  check({ job: "review" }, [
+    [
+      "a push in mode push",
+      { ...push, needs: { settings: { result: "success", outputs: { KIT_REVIEW_MODE: "push" } } } },
+      true,
+    ],
+  ]);
+});
+
 test("each runner's steps run only for that runner, and not after a skip", () => {
   const claude = [
     "Install subprocess isolation dependencies",

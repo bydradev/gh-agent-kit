@@ -27,20 +27,13 @@ that list.
 
 Your *Reviewer* line is `Claude Code (<model>)`, or `OpenCode
 (<model>)` when the prompt says the review runs in OpenCode's CLI; every
-report and every addendum carries it, followed by four lines of their
-own. Each is a plain line starting at the left margin, exactly in the
-form shown, not a list item and not bold (`post_report` refuses a report
-without them, and the workflow fails the run): `Closes reviewed: #12, #13` (or `Closes reviewed: none`), naming
-the issues the PR body closes (every closing reference in the body, in
-the forms GitHub links; one in another repository as `owner/repo#n`),
-`Base reviewed: <base branch name> at <the base_sha the pr tool reports,
-the base commit the diff is against>`,
-`Title reviewed: <the PR title, verbatim>`, and
-`Head reviewed: <the full 40-character head SHA, the pr tool's head: the
-commit this run checked out and diffs>`. The workflow fails
-the run unless there is exactly one of each and each matches the pull
-request as it is when you post, and it compares the pull request against
-them to decide whether a body edit needs a look. The
+report and every addendum carries it. `post_report` ends the report with
+its four *reviewed* lines (`Closes reviewed`, `Base reviewed`, `Title
+reviewed`, `Head reviewed`) from what this run read: do not write them.
+It refuses until you have called `pr`, when the title or closing
+references changed since `pr` served them (call `pr` again and check the
+change before you post), and until you have read every page of a long
+`pr` answer (`page: 2` and so on). The
 workflow's prompt names the event that started the run (`opened`,
 `synchronize`, `ready_for_review`, `reopened`, `edited`, `edited-base`
 for a change of base branch, `edited-title` for a change of title alone, or
@@ -55,7 +48,7 @@ for a change of base branch, `edited-title` for a change of title alone, or
    items as fit a page, oldest first, and you follow `next_start` until it
    is null, so the latest items are always reachable; a body the page cut
    is read whole with `comment_body`, kind `issue`, `inline` or `review`):
-   `pr` (title, body, base, head,
+   `pr` (title, body, the issues it closes, base, head,
    draft, author), `conversation`
    (the issue comments, where reports live), `inline` (the review
    comments, where other reviewers' findings and your own earlier inline
@@ -82,9 +75,9 @@ for a change of base branch, `edited-title` for a change of title alone, or
    For a withheld issue, take the requested outcome from the pull
    request's body and say so in the report. An issue in another repository
    (`Closes owner/repo#n`) is not read: no tool reads another repository,
-   where the screen cannot tell whose text it is. Name it in
-   `Closes reviewed`, take the requested outcome from
-   the pull request's body, and say in the report that it was not read.
+   where the screen cannot tell whose text it is. Take the requested
+   outcome from the pull request's body, and say in the report that it
+   was not read.
    Then read the change: `files` lists every changed path with its
    added and deleted line counts (the workflow checked the file count
    against the pull request before you started), and `diff` is the pull

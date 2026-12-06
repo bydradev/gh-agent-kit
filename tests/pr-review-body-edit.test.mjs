@@ -431,6 +431,32 @@ for (const [copy, run] of [
     assert.ok(skips(older), older.out);
   });
 
+  // A run that ended superseded (#132) passed with no review that stands:
+  // its "Mark the review superseded" step ran. Counted as a review, it
+  // would skip the edit and leave its action_required verdict standing.
+  test(`${copy}: a run that ended superseded is no review, in mode push and in mode open`, (t) => {
+    const at = (h) => `2026-10-26T${h}:00:00Z`;
+    const runs = [{ ...RUN_55, id: 56, updated_at: at(12) }, RUN_55];
+    const marked = (conclusion) => [
+      {
+        name: "pr-review",
+        conclusion: "success",
+        steps: [
+          { name: "Fail when no review report was posted", conclusion: "success" },
+          { name: "Mark the review superseded", conclusion },
+        ],
+      },
+    ];
+    const ok = [{ name: "pr-review", conclusion: "success" }];
+    for (const MODE of ["push", "open"]) {
+      const r = bodyEdit(t, { ...KEPT, run, runs, jobs: { 56: marked("success"), 55: ok }, env: { MODE } });
+      assert.match(r.out, /the latest completed review of a{40} concluded 'superseded'; reviewing/, MODE);
+      assert.equal(r.env, "", MODE);
+      // The same run with the step skipped was a review.
+      assert.ok(skips(bodyEdit(t, { ...KEPT, run, runs, jobs: { 56: marked("skipped"), 55: ok }, env: { MODE } })), MODE);
+    }
+  });
+
   test(`${copy}: the last report is the bot's latest comment headed as a review`, (t) => {
     const comments = [
       { user: { login: "github-actions[bot]" }, body: report(BASE_SHA) },
