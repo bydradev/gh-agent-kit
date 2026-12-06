@@ -1085,7 +1085,7 @@ function completed(fx, over = {}) {
   };
 }
 
-function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT } = {}) {
+function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT, pathPrefix = "" } = {}) {
   const dir = tempDir(t);
   const file = path.join(dir, "result.json");
   fs.writeFileSync(file, JSON.stringify(resultObj));
@@ -1097,7 +1097,7 @@ function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase =
   const r = spawnSync(process.execPath, [script, "post", "--result", file, ...args], {
     cwd: fx.dir,
     encoding: "utf8",
-    env: { PATH: `${gh.bin}${path.delimiter}${process.env.PATH}`, HOME: dir, GH_STUB_RULES: gh.rulesFile, GH_STUB_LOG: gh.log, ...env },
+    env: { PATH: `${pathPrefix}${gh.bin}${path.delimiter}${process.env.PATH}`, HOME: dir, GH_STUB_RULES: gh.rulesFile, GH_STUB_LOG: gh.log, ...env },
   });
   const calls = ghCalls(gh);
   const posted = calls.filter((c) => c.args.includes("POST"));
@@ -1188,7 +1188,7 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
   assert.equal(bullet(read("AGENTS.md")), bullet(read("docs/agents-md-block.md")));
   for (const f of ["AGENTS.md", "docs/agents-md-block.md", ".agents/skills/github-issue-e2e/SKILL.md", "docs/setup.md"]) {
     const text = read(f).replace(/\s+/g, " ");
-    for (const part of [/stays red/, /merging stays the operator's/i, /time limit, a stall or a provider error/, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/])
+    for (const part of [/stays red/, /merging stays the operator's/i, /time limit, a stall or a provider error/, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/, /the base's copy, written outside the checkout/])
       assert.match(text, part, `${f}: ${part}`);
     assert.doesNotMatch(text, /nothing re-runs or overrides it/, f);
   }
@@ -1674,14 +1674,17 @@ test("no program the command runs comes from the user's repository or a relative
   assert.match(refused.stderr, /--claude names a file in this repository/);
   assert.ok(!fs.existsSync(ran));
   // git found first inside the repository, above the directory the command
-  // runs in: it runs once (to find the repository), then the command stops.
+  // runs in: the checkout is found through the disk before any program
+  // runs, so that git never runs, and the scan goes on with one outside it.
   const gitRan = path.join(tempDir(t), "planted-git-ran");
   const realGit = local.which("git");
   fs.writeFileSync(path.join(fx.dir, "bin", "git"), `#!/bin/sh\n: > ${JSON.stringify(gitRan)}\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(fx.dir, "app"), { recursive: true });
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const sub = localCommand(t, fx, { pathPrefix: `${path.join(fx.dir, "bin")}${path.delimiter}` });
   const inSub = spawnSync(process.execPath, sub.argv, { ...sub.options, cwd: path.join(fx.dir, "app") });
-  assert.equal(inSub.status, local.EXIT.INCOMPLETE, inSub.stdout + inSub.stderr);
-  assert.match(inSub.stderr, /the git on PATH is inside this repository/);
+  assert.equal(inSub.status, 0, inSub.stdout + inSub.stderr);
+  assert.ok(!fs.existsSync(gitRan), "the repository's git ran");
   // which, alone: a relative entry, one inside a distrusted directory and a
   // link into one are passed over.
   const outside = tempDir(t);
@@ -1693,6 +1696,89 @@ test("no program the command runs comes from the user's repository or a relative
   fs.symlinkSync(path.join(repo, "bin", "tool"), path.join(link, "tool"));
   local.distrust(repo);
   assert.equal(local.which("tool", ["bin", path.join(repo, "bin"), link, outside].join(path.delimiter)), fs.realpathSync(path.join(outside, "tool")));
+});
+
+// A program that leaves a marker, then runs the real one.
+function planted(dir, name, marker, real) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+}
+
+test("on a disk that folds case, another case of the repository's name is the repository", (t) => {
+  const fx = fixture(t);
+  const swap = (s) => [...s].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("");
+  const variant = path.join(path.dirname(fx.dir), swap(path.basename(fx.dir)));
+  if (!fs.existsSync(variant)) return t.skip("this disk tells case apart");
+  const ran = path.join(tempDir(t), "planted-ran");
+  planted(path.join(fx.dir, "bin"), "git", ran, local.which("git"));
+  planted(path.join(fx.dir, "bin"), "claude", ran, process.execPath);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const c = localCommand(t, fx, { pathPrefix: `${path.join(variant, "bin")}${path.delimiter}${path.dirname(fx.claude.stub)}${path.delimiter}` });
+  c.argv.splice(c.argv.indexOf("--claude"), 2);
+  const r = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(ran), "a program in the repository ran");
+  // Nor is that entry on the model's PATH.
+  const top = fs.realpathSync.native(fx.dir);
+  for (const e of fx.claude.calls()[0].env.PATH.split(path.delimiter)) {
+    let real = e;
+    try {
+      real = fs.realpathSync.native(e);
+    } catch {
+      // not there
+    }
+    assert.ok(!real.startsWith(top), e);
+  }
+});
+
+test("run from a linked worktree, the main checkout supplies no program either", (t) => {
+  const fx = fixture(t);
+  const wt = path.join(tempDir(t), "wt");
+  fx.git("worktree", "add", "-q", "--detach", wt, "HEAD");
+  const ran = path.join(tempDir(t), "planted-git-ran");
+  planted(path.join(fx.dir, "bin"), "git", ran, local.which("git"));
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const c = localCommand(t, fx, { pathPrefix: `${path.join(fx.dir, "bin")}${path.delimiter}` });
+  const r = spawnSync(process.execPath, c.argv, { ...c.options, cwd: wt });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(ran), "the main checkout's git ran");
+});
+
+test("post runs no git from the repository, and needs git 2.41", (t) => {
+  const fx = fixture(t);
+  const ran = path.join(tempDir(t), "planted-git-ran");
+  const bin = path.join(fx.dir, "bin");
+  planted(bin, "git", ran, local.which("git"));
+  const p = runPost(t, fx, completed(fx), { args: ["--dry-run"], pathPrefix: `${bin}${path.delimiter}` });
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.ok(!fs.existsSync(ran), "the repository's git ran");
+  // writeInputs, which post runs, needs git --attr-source.
+  const old = tempDir(t);
+  fs.writeFileSync(path.join(old, "git"), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  const o = runPost(t, fx, completed(fx), { args: ["--dry-run"], pathPrefix: `${old}${path.delimiter}` });
+  assert.equal(o.status, local.EXIT.INCOMPLETE, o.stdout + o.stderr);
+  assert.match(o.stderr, /^error: posting needs git 2\.41 or later, for git --attr-source/m);
+  assert.deepEqual(o.calls, []);
+});
+
+test("git and gh get a PATH without relative entries or ones in the repository", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const log = path.join(tempDir(t), "paths");
+  const wrappers = tempDir(t);
+  const c = localCommand(t, fx, { pathPrefix: `bin${path.delimiter}${path.join(fx.dir, "node_modules", ".bin")}${path.delimiter}${wrappers}${path.delimiter}` });
+  for (const [name, real] of [["git", local.which("git")], ["gh", path.join(c.ghStub.bin, "gh")]])
+    fs.writeFileSync(path.join(wrappers, name), `#!/bin/sh\nprintf '%s\\n' "${name} $PATH" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+  for (const name of ["git", "gh"]) assert.ok(lines.some((l) => l.startsWith(`${name} `)), `${name} did not run`);
+  const top = fs.realpathSync(fx.dir);
+  for (const l of lines) {
+    const entries = l.slice(l.indexOf(" ") + 1).split(path.delimiter);
+    assert.ok(entries.includes(wrappers) || entries.includes(fs.realpathSync(wrappers)), l);
+    for (const e of entries) assert.ok(path.isAbsolute(e) && !e.startsWith(fx.dir) && !e.startsWith(top), l);
+  }
 });
 
 test("an interrupt stops the CLI, removes the working files and says the scan did not complete", async (t) => {
@@ -1903,7 +1989,7 @@ test("each setting, override and mismatch that makes a result unable to stand in
   assert.match(r.result.ineligible.join("\n"), /KIT_SECURITY_SCAN is off, so the repository runs no hosted scan/);
 });
 
-test("the base's copy is launched from outside the checkout, and any other copy stops", (t) => {
+test("the base's copy is launched, written outside the checkout, and any other copy stops", (t) => {
   // A head that changes the command: its copy, run, leaves a marker.
   const marker = path.join(tempDir(t), "head-code-ran");
   const [shebang, ...rest] = fs.readFileSync(SCRIPT, "utf8").split("\n");
@@ -1931,6 +2017,8 @@ test("the base's copy is launched from outside the checkout, and any other copy 
   assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*git show origin\/main:\.github\/scripts\/security-scan-local\.mjs into a file in a new temporary directory/);
   assert.equal(readJson(inCheckout.out).completed, false);
   assert.equal(fx.claude.calls().length, 1);
+  // It stops as soon as the base is known, before the variables are read.
+  assert.ok(!ghCalls(inCheckout.ghStub).some((c) => c.args.join(" ").includes("variables")), JSON.stringify(ghCalls(inCheckout.ghStub)));
   // post: the same rule, on the result's base.
   const ok = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: scan });
   assert.equal(ok.status, 0, ok.stderr);

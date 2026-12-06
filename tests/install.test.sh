@@ -96,7 +96,7 @@ check contains "$kit/docs/setup.md" 'git show origin/main:.github/scripts/securi
 check contains "$kit/docs/setup.md" 'node "$scan" --pr 42'
 (cd "$t" && node .github/scripts/security-scan-local.mjs --help) > "$work/scan-help" 2>&1
 check contains "$work/scan-help" "exits 0 for no findings, 2 for findings and 3 for a scan"
-# --help says to launch the base's copy from outside the checkout.
+# --help says to launch the base's copy, written outside the checkout.
 check contains "$work/scan-help" 'git show origin/<base>:.github/scripts/security-scan-local.mjs > "$scan"'
 # An option it does not take is a scan that did not complete: status 3.
 check test "$(cd "$t" && node .github/scripts/security-scan-local.mjs --colour red > /dev/null 2>&1; echo $?)" = 3

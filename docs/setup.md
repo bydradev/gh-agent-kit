@@ -860,11 +860,11 @@ names another path) and the provider's key in `ANTHROPIC_API_KEY` or
 `OPENCODE_API_KEY`. `gh` only reads (the pull request, the repository's
 variables, the default branch) until the separate `post` step.
 
-Run the base branch's copy of the command, from outside the checkout. A
-pull request's head can change `.github/scripts/security-scan-local.mjs`,
-and the copy in the checkout would then run with your model key, your
-files and `gh`'s login. From the checkout, with `main` standing for the
-pull request's base branch:
+Run the command as the base's copy, written outside the checkout. A pull
+request's head can change `.github/scripts/security-scan-local.mjs`, and
+the copy in the checkout would then run with your model key, your files
+and `gh`'s login. From the checkout, with `main` standing for the pull
+request's base branch:
 
 ```sh
 git fetch origin main
@@ -880,6 +880,14 @@ that copy; `post` does the same with the result's base. That check runs
 after the file has been read, so it cannot undo what a copy the head
 changed has already done, and such a copy need not check at all: it only
 catches launching the checkout's copy by mistake.
+
+The `git` and `node` in those lines are the ones your shell finds, in the
+checkout, before the command starts: a relative or in-repository `PATH`
+entry (`bin`, `node_modules/.bin`), a direnv `.envrc`, or a `path:`
+version in mise or asdf would run the head's code then, and nothing the
+command does afterwards undoes that. Launch it from a working tree with
+the base checked out, passing the pull request's head as `--head <sha>`,
+or at least check `command -v git node` first.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
@@ -907,7 +915,18 @@ the user's repository. The command finds the CLI, `git`, `gh` and
 `python3` the same way: only in absolute `PATH` directories, by their real
 path, and never in the repository (a `node_modules/.bin` or a direnv `bin`
 there) or through a symlink into it; `--claude` or `--opencode` naming a
-file in the repository is refused. On OpenCode the requests to its local
+file in the repository is refused. `git` and `gh` themselves get that
+filtered `PATH`, for the programs they start (`ssh`, a credential
+helper). Before it runs any program, the command rules out the directory
+it runs in and the checkout around it, found on the disk alone: the
+nearest directory above holding `.git` and, when that `.git` is a file (a
+linked worktree or a submodule), the main worktree or superproject its
+`gitdir` lies in. Directories are compared as the disk names them, links
+resolved and, on a disk that folds case (macOS), in the case the disk
+keeps, so another spelling of the repository's path is the repository.
+The model's `PATH` is filtered by directory, not by file: a directory
+outside the repository that holds links to programs inside it stays on
+the model's `PATH`. On OpenCode the requests to its local
 server have no time limit, as the workflow's `curl` has none (Node's
 `fetch` would give up after 300 s without an answer); a
 verification run follows when the scan has candidates, and the answers

@@ -51,8 +51,8 @@ GitHub Issues are the backlog. Keep dated status and issue links in `docs/curren
   current head because of a time limit, a stall or a provider error (not a
   size limit, a refusal for lack of write access, a failed settings job or
   a moved base) may be stood in for: run the kit's local scan on that head
-  and post its result with its `post` step, launching the base branch's
-  copy of the command from outside the checkout (never the head's), as the
+  and post its result with its `post` step, launching the command as the
+  base's copy, written outside the checkout (never the head's), as the
   [setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#the-local-security-scan)
   says. An eligible result stands in for the hosted scan on that head and
   lapses when the head moves; handle its findings as any scan finding. This

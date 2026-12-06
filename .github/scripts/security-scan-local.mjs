@@ -5,10 +5,10 @@
 // (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
 // request, the repository's variables or its default branch, and to post.
 //
-// Run the base branch's copy, from outside the checkout: a head can change
-// the copy in the checkout, and that copy would run with your model key,
-// files and gh login. From the checkout, with <base> the pull request's
-// base branch:
+// Run it as the base's copy, written outside the checkout: a head can
+// change the copy in the checkout, and that copy would run with your model
+// key, files and gh login. From the checkout, with <base> the pull
+// request's base branch:
 //
 //   git fetch origin <base>
 //   scan=$(mktemp -d)/security-scan-local.mjs
@@ -20,7 +20,12 @@
 //   node "$scan" post --result <file> [--dry-run]
 //
 // It stops when it is not the base's copy; that check runs after the file
-// has been read, so it cannot undo what a changed copy already did.
+// has been read, so it cannot undo what a changed copy already did. The git
+// and node above are your shell's, found in the checkout before the command
+// starts: a relative or in-repository PATH entry, a direnv .envrc or a
+// path: version in mise or asdf runs the head's code then. Launch it from a
+// working tree with the base checked out, with --head <sha>, or at least
+// check command -v git node first.
 //
 // The scan: the head (HEAD unless --head) against the base branch (the pull
 // request's base with --pr, otherwise the default branch, unless --base),
@@ -299,22 +304,88 @@ function within(p, dir) {
   const r = path.relative(dir, p);
   return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
 }
-const realOr = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+// A path as the disk names it: symlinks resolved and, on a disk that folds
+// case, each name in the case the disk keeps (realpathSync.native; plain
+// realpathSync keeps the case it is given). For a path that is not there,
+// its deepest existing directory so, and the rest as given. Paths are
+// compared in this form, so that two spellings of one directory compare
+// equal.
+function canon(p) {
+  const rest = [];
+  for (let cur = path.resolve(p); ;) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...rest);
+    } catch {
+      const up = path.dirname(cur);
+      if (up === cur) return path.resolve(p);
+      rest.unshift(path.basename(cur));
+      cur = up;
+    }
   }
-};
+}
 // Directories no program may come from: the user's repository, whose
 // files the head may have written, and the scan's working directory.
 const untrusted = new Set();
 export function distrust(dir) {
-  untrusted.add(path.resolve(dir));
-  untrusted.add(realOr(dir));
+  untrusted.add(canon(dir));
   for (const k of Object.keys(found)) delete found[k];
 }
-const isUntrusted = (p) => [...untrusted].some((d) => within(p, d));
+const isUntrusted = (p) => {
+  const c = canon(p);
+  return [...untrusted].some((d) => within(c, d));
+};
+
+// Before any program runs: the directory the command runs in, the top of
+// the checkout it is in (the nearest directory above it holding .git,
+// found with fs alone) and, when that .git is a file (a linked worktree
+// or a submodule), the checkout whose .git directory holds the gitdir it
+// names: the main worktree (through its commondir) or the superproject.
+// Checkouts further up are not distrusted: a home directory kept in git
+// would otherwise rule out the user's own bin directory.
+export function distrustCheckout(cwd) {
+  distrust(cwd);
+  for (let d = path.resolve(cwd); ; d = path.dirname(d)) {
+    const dotGit = path.join(d, ".git");
+    const st = fs.statSync(dotGit, { throwIfNoEntry: false });
+    if (st) {
+      distrust(d);
+      if (st.isFile()) {
+        const named = fs
+          .readFileSync(dotGit, "utf8")
+          .match(/^gitdir: (.+)$/m)?.[1]
+          ?.trim();
+        if (named) {
+          const gitdir = path.resolve(d, named);
+          let common = gitdir;
+          try {
+            common = path.resolve(
+              gitdir,
+              fs.readFileSync(path.join(gitdir, "commondir"), "utf8").trim(),
+            );
+          } catch {
+            // a submodule's gitdir has no commondir
+          }
+          for (const g of [gitdir, common]) {
+            const parts = canon(g).split(path.sep);
+            const at = parts.lastIndexOf(".git");
+            if (at > 0) distrust(parts.slice(0, at).join(path.sep) || path.sep);
+          }
+        }
+      }
+      return;
+    }
+    if (path.dirname(d) === d) return;
+  }
+}
+
+// PATH for git and gh themselves (git runs ssh, credential helpers and the
+// like from it): absolute entries outside the untrusted directories.
+const childPath = (value = process.env.PATH ?? "") =>
+  value
+    .split(path.delimiter)
+    .filter((e) => e && path.isAbsolute(e) && !isUntrusted(e))
+    .join(path.delimiter);
+export const childPathFor = childPath;
 
 // A program on PATH, as an absolute real path: only absolute PATH entries,
 // and neither an entry nor the file (after its symlinks) in an untrusted
@@ -324,11 +395,11 @@ const isUntrusted = (p) => [...untrusted].some((d) => within(p, d));
 export function which(name, value = process.env.PATH ?? "") {
   for (const dir of value.split(path.delimiter)) {
     if (!dir || !path.isAbsolute(dir)) continue;
-    if (isUntrusted(path.resolve(dir)) || isUntrusted(realOr(dir))) continue;
+    if (isUntrusted(dir)) continue;
     try {
       const f = path.join(dir, name);
       fs.accessSync(f, fs.constants.X_OK);
-      const real = fs.realpathSync(f);
+      const real = canon(f);
       if (fs.statSync(real).isFile() && !isUntrusted(real)) return real;
     } catch {
       // not here
@@ -346,7 +417,7 @@ const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outsid
 function git(dir, args, { env, raw = false, ok = false, input } = {}) {
   const r = spawnSync(tool("git"), args, {
     cwd: dir,
-    env: env ?? process.env,
+    env: env ?? { ...process.env, PATH: childPath() },
     input,
     maxBuffer: 1 << 30,
     encoding: raw ? "buffer" : "utf8",
@@ -380,7 +451,7 @@ export function scratchRepo(userRepo, work) {
   const objects = git(userRepo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
   const format = git(userRepo, ["rev-parse", "--show-object-format"], { ok: true }) || "sha1";
   const env = {
-    PATH: process.env.PATH,
+    PATH: childPath(),
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, "config"),
     GIT_CONFIG_GLOBAL: os.devNull,
@@ -400,7 +471,11 @@ export function scratchRepo(userRepo, work) {
 // gh with these arguments: { status, stdout, stderr }; status null when gh
 // is missing. Only reads, but for post's one comment.
 function gh(args) {
-  const r = spawnSync(tool("gh"), args, { encoding: "utf8", maxBuffer: 1 << 26 });
+  const r = spawnSync(tool("gh"), args, {
+    env: { ...process.env, PATH: childPath() },
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
   if (r.error) return { status: null, stdout: "", stderr: String(r.error.message) };
   return r;
 }
@@ -1030,26 +1105,15 @@ export function coverage({ run, base, head }) {
 // the checkout the head wrote, and one in the repository holds files the
 // head may have written.
 
-const inside = within;
+// Entries are compared as the disk names them (canon), so a link to a
+// directory, or another case of its name on a disk that folds case, is the
+// directory. A directory outside both that holds links to files inside
+// them stays: the filter goes by directory, not by file.
 export function modelPath(work, value = process.env.PATH ?? "") {
-  const roots = [path.resolve(work), ...untrusted];
-  try {
-    roots.push(fs.realpathSync(work));
-  } catch {
-    // the path as given
-  }
-  return value
+  const w = canon(work);
+  return childPath(value)
     .split(path.delimiter)
-    .filter((e) => {
-      if (!e || !path.isAbsolute(e)) return false;
-      let real = e;
-      try {
-        real = fs.realpathSync(e);
-      } catch {
-        // a directory that is not there
-      }
-      return !roots.some((w) => inside(path.resolve(e), w) || inside(real, w));
-    })
+    .filter((e) => e && !within(canon(e), w))
     .join(path.delimiter);
 }
 
@@ -1817,8 +1881,8 @@ function refuseAbove(work, where) {
     );
 }
 
-// This command must be the base's copy, launched from outside the
-// checkout, for a head can change the copy in the checkout: run from there,
+// This command must be the base's copy, written outside the checkout,
+// for a head can change the copy in the checkout: run from there,
 // the head's code runs with the user's model key, files and gh login. The
 // check runs after this file has been evaluated, so it cannot undo what a
 // changed copy already did, and a changed copy need not check at all; it
@@ -1833,7 +1897,7 @@ const isSelf = (run, rev) => {
   );
 };
 const notBaseCopy = (baseName) =>
-  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy from outside the checkout: git fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
+  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout: git fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
 
 // git --attr-source, which the inputs need, came in Git 2.41.0 ("git
 // --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses
@@ -1843,12 +1907,12 @@ export function gitSupported(versionText) {
   return !!v && (Number(v[1]) > 2 || (Number(v[1]) === 2 && Number(v[2]) >= 41));
 }
 
-// The repository the command runs in, with it (and cwd) untrusted as a
-// place programs come from. git is first found outside cwd; when the
-// repository's top is above cwd and that git is inside it, the command
-// stops.
+// The repository the command runs in, untrusted as a place programs come
+// from. distrustCheckout has already ruled out cwd and the checkout found
+// through the disk, so git here comes from outside them; should git name
+// another top (GIT_DIR or GIT_WORK_TREE in the environment, say) that holds
+// that git, the command stops.
 function trustedRepository(cwd) {
-  distrust(cwd);
   const first = tool("git");
   const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
   distrust(repoDir);
@@ -1885,7 +1949,9 @@ const isBranch = (b) =>
   typeof b === "string" &&
   b !== "" &&
   !b.startsWith("-") &&
-  spawnSync(tool("git"), ["check-ref-format", `refs/heads/${b}`]).status === 0;
+  spawnSync(tool("git"), ["check-ref-format", `refs/heads/${b}`], {
+    env: { ...process.env, PATH: childPath() },
+  }).status === 0;
 const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
 export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}) {
@@ -1906,6 +1972,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     if (out) writeResult(out, result);
   };
   try {
+    distrustCheckout(cwd);
     const repoDir = trustedRepository(cwd);
     if (!gitSupported(git(cwd, ["--version"])))
       fail("the scan needs git 2.41 or later, for git --attr-source (Git 2.41.0's release notes)");
@@ -2008,6 +2075,10 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       ok: true,
     });
     if (!base) fail(`there is no origin/${baseName} to scan against`);
+    // The base's copy, or no further: before the settings, the variables,
+    // the CLI and the checkout.
+    const isBaseCopy = isSelf(run, base);
+    if (!isBaseCopy) fail(notBaseCopy(baseName));
     const head = git(
       repoDir,
       ["rev-parse", "--verify", "--quiet", `${opts.head ?? "HEAD"}^{commit}`],
@@ -2091,9 +2162,8 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       lock_ref: lockText.match(/^ {2}"ref": "([0-9a-f]{40})"/m)?.[1] ?? null,
       lock_dirty: lockText ? /^ {2}"dirty": true/m.test(lockText) : null,
       command_sha256: sha256(self),
-      command_is_base_copy: isSelf(run, base),
+      command_is_base_copy: isBaseCopy,
     };
-    if (!result.kit.command_is_base_copy) fail(notBaseCopy(baseName));
     // The CLI, against the base's pins.
     const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
     const pins =
@@ -2104,7 +2174,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(
         `no ${cliName} CLI found on PATH outside this repository; install the version the kit pins or pass --${cliName}`,
       );
-    if (isUntrusted(path.resolve(cli)) || isUntrusted(realOr(cli)))
+    if (isUntrusted(cli))
       fail(
         `--${cliName} names a file in this repository or the scan's working directory, which the head may have written; name one outside it`,
       );
@@ -2368,7 +2438,7 @@ export function publicContentCheck({ run, base, text, env = process.env }) {
     const r = spawnSync(interp[0], [...interp[1], `--text=${file}`], {
       cwd: dir,
       env: {
-        PATH: env.PATH,
+        PATH: childPath(env.PATH),
         ...(env.PRIVATE_REPO_NAMES ? { PRIVATE_REPO_NAMES: env.PRIVATE_REPO_NAMES } : {}),
       },
       encoding: "utf8",
@@ -2525,8 +2595,11 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     } catch (e) {
       fail(`could not read the result file: ${e.message}`);
     }
+    distrustCheckout(cwd);
     checkResultFile(result);
     const repoDir = trustedRepository(cwd);
+    if (!gitSupported(git(cwd, ["--version"])))
+      fail("posting needs git 2.41 or later, for git --attr-source (Git 2.41.0's release notes)");
     work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-post-"));
     distrust(work);
     // post runs its children synchronously, so an interrupt from the
