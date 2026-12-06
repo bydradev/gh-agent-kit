@@ -895,29 +895,48 @@ Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the workflow sets,
 needs `bubblewrap` (and `socat`) on Linux, as *Install subprocess
 isolation dependencies* in the workflow says. An interrupt (`SIGINT` or
 `SIGTERM`) stops the CLI, removes the working files, records the scan as
-not completed and exits 3.
+not completed and exits 3. It refuses a shallow clone, which lacks the
+history the diff and the merge bases need, and says to fetch the full
+history. Its working files go in `$XDG_RUNTIME_DIR`, a directory of the
+user's own, when that is set, and otherwise in the system's temporary
+directory (`TMPDIR`).
 
 Where a Mac differs from a runner, the command is stricter, and says so:
 
-- **Names in any case.** On every platform the names the workflow removes
-  (`CLAUDE.md`, `CLAUDE.local.md`, `.claude`, `.mcp.json` and the rest),
-  every `AGENTS.md`, and the rule files the base owns match whatever their
-  case. A runner's disk is case-sensitive, so a head's `claude.md` or
-  `Agents.md` is a file Claude Code does not load there; a Mac's disk is
-  usually not, and there it is the file Claude Code loads. The hosted scan
-  leaves such a file in the checkout; the command removes it, prints it and
-  lists it in the result's `case_variants_removed`. The change is still in
-  the diff the model reads.
+- **Names the disk folds.** A runner's disk is case-sensitive, so a head's
+  `claude.md`, `Agents.md` or `AGENTſ.md` (with a long s) is a file Claude
+  Code does not load there. A Mac's disk is usually not: APFS folds case,
+  and more (`ſ` to `s`, `ﬆ` to `st`, and the NFC and NFD forms of a name),
+  so there it is the file Claude Code loads. The command removes each name
+  in two layers. It removes, by exact path, every name the workflow removes
+  (`.claude`, `.mcp.json`, the OpenCode configuration and the rest, the
+  instructions file the base lacks, and the rule files the base owns before
+  writing the base's copies) and every `AGENTS.md`, `CLAUDE.md`,
+  `CLAUDE.local.md` and `.claude` in every directory but an `AGENTS.md` the
+  base owns, so whatever the disk folds to one of them goes. It also
+  compares names folded as NFD then upper then lower case, which matched
+  APFS on every case the tests hold (2026-12-07, macOS 27.2), for a disk
+  that does not fold. Fullwidth letters (`ＣＬＡＵＤＥ.md`) are folded by
+  neither APFS nor the command, and stay. Then it checks the result before
+  any CLI starts: at each of those paths, by exact path and by folded name,
+  the checkout must hold the base's file byte for byte where the base owns
+  it and nothing otherwise, or the scan stops (exit 3) naming the path. The
+  hosted scan leaves such a variant in the checkout, and nested `.claude`
+  directories; the command removes them, prints them and lists the variants
+  in the result's `case_variants_removed`. The change is still in the diff
+  the model reads.
 - **Directories above the checkout.** Claude Code loads `CLAUDE.md` and
   `CLAUDE.local.md` from its working directory and every directory above
   it, and `AGENTS.md` and `.claude/AGENTS.md` from the same directories
   (Claude Code's memory docs, code.claude.com/docs/en/memory, read
   2026-12-07). The command refuses to run (exit 3), naming the path, when
   a directory above its working directory holds a `CLAUDE.md`,
-  `CLAUDE.local.md`, `AGENTS.md` or `.claude` directory, in any case; set
-  `TMPDIR` to a directory with none above it. Whether Claude Code itself
-  matches those names in another case is not documented, so the command
-  assumes it may.
+  `CLAUDE.local.md`, `AGENTS.md` or `.claude` directory, by its exact name
+  or a folded one, and checks again after each CLI run: one that appeared
+  while the CLI ran (another user, in a shared `/tmp`) means the scan did
+  not complete. Set `XDG_RUNTIME_DIR` or `TMPDIR` to a directory of your
+  own with none above it. Whether Claude Code itself matches those names
+  in another case is not documented, so the command assumes it may.
 - **Managed configuration.** Claude Code reads managed settings from
   `managed-settings.json`, a `managed-settings.d` directory and
   `managed-mcp.json` in `/Library/Application Support/ClaudeCode/` on
@@ -950,7 +969,10 @@ It prints the findings and writes a JSON result file (`--out`, or one in
 the system's temporary directory that it names), readable by the user
 alone, and exits 0 for no findings, 2 for findings and 3 for a scan that
 did not complete (any other status also means it did not complete).
-Nothing it prints or posts carries a control character. The result is
+Nothing it prints or posts carries a control character: what the head, the
+model and the CLIs write (their stderr and OpenCode's server log included)
+reaches the terminal with each control character replaced by a space, and
+the comment's JSON escapes them. The result is
 **eligible to stand in** only when nothing set it apart from the hosted
 scan: a pull request given with `--pr`, open, whose head and base are the
 ones scanned; the base fetched, and either the pull request's base commit
@@ -963,12 +985,16 @@ what made it ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the
-pull request's head and base branch must still be the ones scanned; when
+pull request must be open, and its head and base branch still the ones
+scanned; when
 the base branch has moved since, it must not have moved the merge base
 with the head (the hosted *Record the completed scan* step's rule); and
 the SHA-256 of the diff between the result's base and head, worked out
-again from the repository, must be the result's. It works eligibility out
-from the reasons the result records, not from its `eligible` field. It
+again from the repository, must be the result's. Those are all it can
+verify: the rest of the result (the reasons it is or is not eligible, the
+settings, the CLI and the findings) is reported by the person who ran it,
+and the comment says so. It works eligibility out from the reasons the
+result records, not from its `eligible` field. It
 posts one comment marked as a local scan, saying whether it is eligible (if
 the hosted scan twice failed to complete on this head) and carrying the
 head and base commits, the SHA-256 of the scanned diff, the kit's lock ref
@@ -978,8 +1004,12 @@ public-content check on the comment first, as the hosted scan does for its
 findings, and posts nothing when the check refuses it or cannot run: the
 check runs with `PATH` and, only if you set it in your environment, the
 `PRIVATE_REPO_NAMES` the hosted scan takes from a secret, so supply it
-locally when the repository's check reads it. `--dry-run` prints the
-comment without posting. It writes no check run, never edits the hosted
+locally when the repository's check reads it. A result too long for one
+comment has each text field of its findings, at any depth, cut to 1,500
+characters, and the comment says so; the full text stays in the result
+file. An interrupt or a `gh` failure while it posts may come after GitHub
+took the comment, so it says to check the pull request for the comment
+before posting again. `--dry-run` prints the comment without posting. It writes no check run, never edits the hosted
 scan's record comment, and leaves the `security-scan` check red.
 
 **When it stands in.** When the hosted scan has twice failed to complete

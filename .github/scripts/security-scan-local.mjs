@@ -56,6 +56,8 @@ export const oneLine = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g
 const say = (line = "") => process.stdout.write(`${printable(line)}\n`);
 const warn = (line) => process.stderr.write(`warning: ${printable(line)}\n`);
 const sayError = (line) => process.stderr.write(`error: ${printable(line)}\n`);
+// A child's stderr, or a log's text, written to the terminal cleaned.
+const relay = (text) => process.stderr.write(printable(text));
 
 // What an interrupt (SIGINT, SIGTERM) stops and removes: the CLI processes
 // running, and the scan's work directory and incomplete result.
@@ -463,12 +465,16 @@ function which(name) {
 // configuration", on a copy of the head written from a temporary index,
 // with no .git: nothing in it leads back to the user's repository.
 //
-// One difference from the workflow, on every platform: the names those
-// steps remove, and the rule files the base owns, match whatever their
-// case. On a runner's case-sensitive disk a head's claude.md or Agents.md
-// is a file Claude Code does not load; on a Mac's case-insensitive disk it
-// is the CLAUDE.md or AGENTS.md it loads. What only that removes is listed
-// in the result (case_variants_removed); the change is still in the diff.
+// Each name is removed in two layers. The first asks the disk: every path
+// the workflow removes, and AGENTS.md, CLAUDE.md, CLAUDE.local.md and
+// .claude in every directory, removed by that exact path, so whatever the
+// disk folds to it goes too (a Mac's disk folds case, and more: "ſ" to "s",
+// "ﬆ" to "st", NFC and NFD forms). The second compares names, for a disk
+// that does not fold, with fold() below. A check after both
+// (checkProtected) holds the result to what the docs promise. What only
+// the name layer, or a fold the workflow's exact names lack, removes is
+// listed in the result (case_variants_removed); the change is still in the
+// diff. Nested .claude directories go too, which the workflow leaves.
 
 const lsTree = (run, rev, paths = []) =>
   run(["ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths], { raw: true })
@@ -481,7 +487,19 @@ const lsTree = (run, rev, paths = []) =>
       return { mode, type, oid, path: e.slice(tab + 1) };
     });
 
-const lower = (s) => s.toLowerCase();
+// The name fold: canonical decomposition, then lower, upper and lower case
+// (Unicode's full case mappings, which take "ß" and "ẞ" to "ss", "ſ" to
+// "s" and "ﬆ" to "st"), decomposed again. Checked against APFS on
+// 2026-12-07 (macOS 27.2): every code point from U+0080 to U+2FFFF that
+// APFS matches to an ASCII letter, digit, ".", "-", "_" or pair of letters,
+// this matches too, and NFC and NFD forms match; fullwidth letters
+// ("ＣＬＡＵＤＥ.md") match on neither. toLowerCase alone misses "ſ", "ﬆ"
+// and "ß"; NFD then upper then lower case misses "ẞ" (U+1E9E), which APFS
+// folds to "ss"; NFKC would match the fullwidth names, which APFS keeps
+// apart.
+export const fold = (s) =>
+  s.normalize("NFD").toLowerCase().toUpperCase().toLowerCase().normalize("NFD");
+
 const TOP_LEVEL = [
   ".claude",
   ".mcp.json",
@@ -491,14 +509,68 @@ const TOP_LEVEL = [
   ".ripgreprc",
   ".husky",
 ];
-const MEMORY = ["CLAUDE.md", "CLAUDE.local.md"];
 const OPENCODE = [".opencode", "opencode.json", "opencode.jsonc"];
+// The names removed in every directory, but an AGENTS.md the base owns.
+const EVERY_DIR = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".claude"];
 const INSTRUCTIONS = ".github/security-review-instructions.md";
 const SKILLS = [
   ".agents/skills/github-security-scan/SKILL.md",
   ".agents/skills/review-guidelines/SKILL.md",
 ];
-const isAgents = (p) => /(^|\/)agents\.md$/i.test(p);
+const named = (names, name) => names.some((n) => fold(n) === fold(name));
+
+// The base's rule files: the instructions file and the two skills where the
+// base has them, and every AGENTS.md it has (by name, as the workflow's
+// grep), each with its blob.
+function baseRules(run, base) {
+  const entries = new Map(lsTree(run, base).map((e) => [e.path, e]));
+  // git cat-file -e finds no object for a submodule.
+  const blob = (f) => entries.get(f)?.type === "blob";
+  const rules = [
+    INSTRUCTIONS,
+    ...SKILLS,
+    ...[...entries.keys()].filter((p) => /(^|\/)AGENTS\.md$/.test(p)),
+  ].filter(blob);
+  return { entries, rules, blob };
+}
+
+// Every directory of the checkout, as the disk names it, not through a
+// symlink.
+function directories(dir) {
+  const out = [""];
+  for (let i = 0; i < out.length; i++)
+    for (const e of fs.readdirSync(path.join(dir, out[i]), { withFileTypes: true }))
+      if (e.isDirectory() && !e.isSymbolicLink()) out.push(out[i] ? `${out[i]}/${e.name}` : e.name);
+  return out;
+}
+
+// A path under dir removed through the disk, with every parent that is not
+// a directory (a symlink or a file the head put there) removed first, so
+// nothing outside the checkout is reached through one.
+function rmUnder(dir, f) {
+  const parts = f.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const d = path.join(dir, ...parts.slice(0, i));
+    const st = fs.lstatSync(d, { throwIfNoEntry: false });
+    if (!st) return;
+    if (!st.isDirectory()) {
+      fs.rmSync(d, { force: true });
+      return;
+    }
+  }
+  if (!fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })) return;
+  fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+}
+
+// The disk layer: each fixed top-level name, each of paths (the rule files
+// the base owns, and the instructions file when it does not), and
+// AGENTS.md, CLAUDE.md, CLAUDE.local.md and .claude in every directory,
+// removed by exact path, so that whatever the disk folds to one of them
+// goes, whatever its name.
+export function removeByPath(dir, paths) {
+  for (const f of [...TOP_LEVEL, ...OPENCODE, ...paths]) rmUnder(dir, f);
+  for (const d of directories(dir)) for (const n of EVERY_DIR) rmUnder(dir, d ? `${d}/${n}` : n);
+}
 
 export function prepareCheckout({ run, head, base, dir, work }) {
   const env = { GIT_INDEX_FILE: path.join(work, "index"), GIT_WORK_TREE: dir };
@@ -506,85 +578,60 @@ export function prepareCheckout({ run, head, base, dir, work }) {
   run(["read-tree", head], { env });
   run(["checkout-index", "-a", "-f", `--prefix=${dir}${path.sep}`], { env });
   fs.rmSync(path.join(work, "index"), { force: true });
-  // What only the case rule removes, named as the head's tree names it, so
-  // that any disk lists the same.
   const removed = [];
   const record = (p) => {
     if (!removed.includes(p)) removed.push(p);
   };
-  // A path removed, with every parent that is not a directory (a symlink
-  // or a file the head put there) removed first, so nothing outside the
-  // checkout is reached through one.
-  const rm = (f) => {
-    const parts = f.split("/");
-    for (let i = 1; i < parts.length; i++) {
-      const d = path.join(dir, ...parts.slice(0, i));
-      const st = fs.lstatSync(d, { throwIfNoEntry: false });
-      if (!st) return;
-      if (!st.isDirectory()) {
-        fs.rmSync(d, { force: true });
-        return;
+  const rm = (f) => rmUnder(dir, f);
+  const headTree = lsTree(run, head);
+  const { entries, rules, blob } = baseRules(run, base);
+  const owned = new Set(rules.map(fold));
+  if (!blob(INSTRUCTIONS)) owned.add(fold(INSTRUCTIONS));
+  // The name layer, from the head's tree (which names the same on any
+  // disk): the fixed top-level names, the per-directory names and every
+  // path the base's rules own. Listed when the workflow's exact names would
+  // not remove it.
+  const exactly = (p) => {
+    const parts = p.split("/");
+    const last = parts.at(-1);
+    return (
+      (parts.length === 1 && (TOP_LEVEL.includes(last) || OPENCODE.includes(last))) ||
+      ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"].includes(last) ||
+      rules.includes(p) ||
+      p === INSTRUCTIONS
+    );
+  };
+  for (const e of headTree) {
+    const parts = e.path.split("/");
+    let hit = null;
+    if (named([...TOP_LEVEL, ...OPENCODE], parts[0])) hit = parts[0];
+    else {
+      const at = parts.findIndex((n) => named(EVERY_DIR, n));
+      if (at !== -1) hit = parts.slice(0, at + 1).join("/");
+      else if (owned.has(fold(e.path))) hit = e.path;
+    }
+    if (hit === null) continue;
+    if (!exactly(hit)) record(hit);
+    rm(hit);
+  }
+  removeByPath(dir, blob(INSTRUCTIONS) ? rules : [...rules, INSTRUCTIONS]);
+  // The name layer again, on the disk as it now is, for whatever the tree's
+  // names reach only through the disk's own names.
+  for (const d of directories(dir))
+    for (const n of fs.readdirSync(path.join(dir, d))) {
+      const p = d ? `${d}/${n}` : n;
+      if (
+        named(EVERY_DIR, n) ||
+        (!d && named([...TOP_LEVEL, ...OPENCODE], n)) ||
+        owned.has(fold(p))
+      ) {
+        record(p);
+        rm(p);
       }
     }
-    if (!fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })) return;
-    fs.rmSync(path.join(dir, f), { recursive: true, force: true });
-  };
-  const walk = (rel, visit) => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      const p = rel ? `${rel}/${e.name}` : e.name;
-      visit(p, e);
-      if (e.isDirectory() && !e.isSymbolicLink() && fs.existsSync(path.join(dir, p)))
-        walk(p, visit);
-    }
-  };
-  const named = (names, name) => names.some((n) => lower(n) === lower(name));
-  // A name removed: listed when the workflow's exact name would not.
-  const drop = (names, p, name) => {
-    if (!names.includes(name)) record(p);
-    rm(p);
-  };
-  const headTree = lsTree(run, head);
-  // The top-level names, from the head's tree and then from the disk (the
-  // tree lists the same on any disk; the disk catches anything else).
-  const topLevel = (names) => {
-    for (const e of headTree) {
-      const first = e.path.split("/")[0];
-      if (named(names, first)) drop(names, first, first);
-    }
-    for (const e of fs.readdirSync(dir)) if (named(names, e)) drop(names, e, e);
-  };
-  topLevel(TOP_LEVEL);
-  // Every CLAUDE.md and CLAUDE.local.md, at any depth.
-  for (const e of headTree) {
-    const name = path.posix.basename(e.path);
-    if (named(MEMORY, name)) drop(MEMORY, e.path, name);
-  }
-  walk("", (p, e) => {
-    if (named(MEMORY, e.name)) drop(MEMORY, p, e.name);
-  });
-  // The base's rules over the head's: first every head file that is one of
-  // them (whatever its case) or an AGENTS.md of the head's own, then the
-  // base's copies, so on a case-insensitive disk no removal takes a copy.
-  const baseEntries = new Map(lsTree(run, base).map((e) => [e.path, e]));
-  // git cat-file -e finds no object for a submodule.
-  const baseBlob = (f) => baseEntries.get(f)?.type === "blob";
-  const rules = [INSTRUCTIONS, ...SKILLS, ...[...baseEntries.keys()].filter(isAgents)].filter(
-    baseBlob,
-  );
-  const owned = new Set(rules.map(lower));
-  if (!baseBlob(INSTRUCTIONS)) owned.add(lower(INSTRUCTIONS));
-  // What the workflow's exact names remove.
-  const exact = (p) =>
-    rules.includes(p) ||
-    /(^|\/)AGENTS\.md$/.test(p) ||
-    (p === INSTRUCTIONS && !baseBlob(INSTRUCTIONS));
-  for (const e of headTree)
-    if (owned.has(lower(e.path)) || isAgents(e.path)) {
-      if (!exact(e.path)) record(e.path);
-      rm(e.path);
-    }
+  // The base's copies.
   for (const f of rules) {
-    const entry = baseEntries.get(f);
+    const entry = entries.get(f);
     rm(f);
     // A symlink would go with the next step.
     if (entry.mode === "120000") continue;
@@ -595,29 +642,72 @@ export function prepareCheckout({ run, head, base, dir, work }) {
   }
   // Every symlink.
   const links = [];
-  walk("", (p, e) => {
-    if (e.isSymbolicLink()) links.push(p);
-  });
+  for (const d of directories(dir))
+    for (const e of fs.readdirSync(path.join(dir, d), { withFileTypes: true }))
+      if (e.isSymbolicLink()) links.push(d ? `${d}/${e.name}` : e.name);
   for (const p of links) {
     fs.rmSync(path.join(dir, p), { force: true });
     say(`removed a symlink: ${oneLine(p)}`);
   }
-  // OpenCode's configuration, on either runner.
-  topLevel(OPENCODE);
   for (const p of removed)
-    say(`removed, as a case variant of a name the scan removes: ${oneLine(p)}`);
+    say(`removed, as a case or Unicode variant of a name the scan removes: ${oneLine(p)}`);
+  checkProtected({ run, base, dir });
   return { caseVariantsRemoved: removed };
 }
 
-// Before the model runs: no directory above the checkout may hold what
-// Claude Code loads from the directories above its working directory, for
-// that would reach the model and not the hosted scan's. Claude Code's
-// memory docs (code.claude.com/docs/en/memory, read 2026-12-07) name
-// CLAUDE.md and CLAUDE.local.md "from your current working directory and
-// every directory above it", and AGENTS.md and .claude/AGENTS.md "in your
-// working directory and the directories above it"; a .claude directory
-// holds the rest (.claude/CLAUDE.md, rules). Names match whatever their
-// case. Returns the paths found.
+// The checkout's invariant, checked after it is prepared and before any CLI
+// starts: at each protected path, what the disk returns is the base's file,
+// byte for byte, where the base owns that path, and nothing otherwise. The
+// protected paths: the fixed top-level names, the instructions file, the
+// skills the base has, and AGENTS.md, CLAUDE.md, CLAUDE.local.md and
+// .claude in every directory, by exact path and by fold(). A violation
+// stops the scan.
+export function checkProtected({ run, base, dir }) {
+  const { entries, rules, blob } = baseRules(run, base);
+  const content = (f) => run(["cat-file", "blob", entries.get(f).oid], { raw: true });
+  const allowed = new Map();
+  for (const f of rules) {
+    if (entries.get(f).mode === "120000") continue;
+    const st = fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false });
+    if (!st?.isFile() || !fs.readFileSync(path.join(dir, f)).equals(content(f)))
+      fail(`the prepared checkout's ${oneLine(f)} is not the base's copy, so the scan stops`);
+    allowed.set(`${st.dev}:${st.ino}`, f);
+  }
+  // Nothing there, a base copy, or a directory (such as a .claude holding
+  // the base's .claude/AGENTS.md) that holds base copies alone.
+  const ok = (p) => {
+    const st = fs.lstatSync(path.join(dir, p), { throwIfNoEntry: false });
+    if (!st || allowed.has(`${st.dev}:${st.ino}`)) return true;
+    if (!st.isDirectory()) return false;
+    const inside = fs.readdirSync(path.join(dir, p));
+    return inside.length > 0 && inside.every((n) => ok(`${p}/${n}`));
+  };
+  const bad = (p) => fail(`the prepared checkout still holds ${oneLine(p)}, so the scan stops`);
+  for (const f of [...TOP_LEVEL, ...OPENCODE]) if (!ok(f)) bad(f);
+  if (!blob(INSTRUCTIONS) && !ok(INSTRUCTIONS)) bad(INSTRUCTIONS);
+  const owned = new Set(rules.map(fold));
+  if (!blob(INSTRUCTIONS)) owned.add(fold(INSTRUCTIONS));
+  for (const d of directories(dir)) {
+    for (const n of EVERY_DIR) if (!ok(d ? `${d}/${n}` : n)) bad(d ? `${d}/${n}` : n);
+    for (const n of fs.readdirSync(path.join(dir, d))) {
+      const p = d ? `${d}/${n}` : n;
+      const protectedName =
+        named(EVERY_DIR, n) || (!d && named([...TOP_LEVEL, ...OPENCODE], n)) || owned.has(fold(p));
+      if (protectedName && !ok(p)) bad(p);
+    }
+  }
+}
+
+// Before the model runs, and again after each CLI run: no directory above
+// the checkout may hold what Claude Code loads from the directories above
+// its working directory, for that would reach the model and not the hosted
+// scan's. Claude Code's memory docs (code.claude.com/docs/en/memory, read
+// 2026-12-07) name CLAUDE.md and CLAUDE.local.md "from your current working
+// directory and every directory above it", and AGENTS.md and
+// .claude/AGENTS.md "in your working directory and the directories above
+// it"; a .claude directory holds the rest (.claude/CLAUDE.md, rules). Each
+// name is asked of the disk by its exact path and compared by fold().
+// Returns the paths found.
 const ABOVE = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
 export function instructionsAbove(dir) {
   const found = new Set();
@@ -627,26 +717,28 @@ export function instructionsAbove(dir) {
   } catch {
     // the logical chain only
   }
+  const isDir = (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
   for (const start of chains) {
     for (let d = start; ; d = path.dirname(d)) {
-      let names = null;
+      for (const n of ABOVE)
+        if (fs.lstatSync(path.join(d, n), { throwIfNoEntry: false })) found.add(path.join(d, n));
+      if (isDir(path.join(d, ".claude"))) found.add(path.join(d, ".claude"));
+      let names = [];
       try {
         names = fs.readdirSync(d);
       } catch {
-        // Not listable: the names as written, which a case-insensitive
-        // disk matches in any case anyway.
-        names = [...ABOVE, ".claude"].filter((n) => fs.existsSync(path.join(d, n)));
+        // not listable: the exact paths above
       }
       for (const n of names) {
         const p = path.join(d, n);
-        if (ABOVE.some((a) => lower(a) === lower(n))) found.add(p);
-        else if (lower(n) === ".claude") {
-          try {
-            if (fs.statSync(p).isDirectory()) found.add(p);
-          } catch {
-            // a dangling link holds nothing
-          }
-        }
+        if (named(ABOVE, n)) found.add(p);
+        else if (named([".claude"], n) && isDir(p)) found.add(p);
       }
       if (path.dirname(d) === d) break;
     }
@@ -982,9 +1074,10 @@ async function runClaude({ cli, checkout, input, work, settings, keys, text, sch
     const child = spawn(cli, args, {
       cwd: checkout,
       env: modelEnv(work, extra),
-      stdio: ["ignore", fd, "inherit"],
+      stdio: ["ignore", fd, "pipe"],
     });
     children.add(child);
+    child.stderr.on("data", (d) => relay(d.toString("utf8")));
     child.on("error", () => resolve(127));
     child.on("close", (code, signal) => {
       children.delete(child);
@@ -1156,7 +1249,7 @@ export async function runOpencode({
     maxBuffer: 1 << 26,
   });
   if (models.status !== 0) {
-    process.stderr.write(
+    relay(
       String(models.stderr ?? "")
         .split("\n")
         .slice(-20)
@@ -1213,7 +1306,7 @@ export async function runOpencode({
       await realSleep(1);
     }
     if (!url) {
-      process.stderr.write(`${tail()}\n`);
+      relay(`${tail()}\n`);
       fail("OpenCode's server did not start");
     }
     const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
@@ -1353,7 +1446,7 @@ export async function runOpencode({
     const result = opencodeResult({ status, answer, structured, session: sessionData });
     printSummary(result, "cost_usd (Go prices)", true);
     if (result.is_error !== false) {
-      process.stderr.write(`OpenCode's server log, its last 50 lines:\n${tail()}\n`);
+      relay(`OpenCode's server log, its last 50 lines:\n${tail()}\n`);
       fail(
         `OpenCode's run ended in error or without an answer that fits the schema (curl status ${status})`,
       );
@@ -1578,6 +1671,37 @@ const SCAN_FLAGS = [
 ];
 const SCAN_SWITCHES = ["allow-unpinned", "no-fetch"];
 
+// Where the scan's working directory goes: $XDG_RUNTIME_DIR, the user's
+// own, when it is set, else the system's temporary directory ($TMPDIR).
+// On Linux that is often the shared /tmp, where another user could put a
+// CLAUDE.md above it; refuseAbove catches that, before and after each CLI
+// run.
+const workRoot = (env) => {
+  const runtime = env.XDG_RUNTIME_DIR;
+  try {
+    if (runtime && path.isAbsolute(runtime) && fs.statSync(runtime).isDirectory()) return runtime;
+  } catch {
+    // not there
+  }
+  return os.tmpdir();
+};
+
+function refuseAbove(work, where) {
+  const above = instructionsAbove(work);
+  if (above.length)
+    fail(
+      `${above.join(", ")} ${above.length === 1 ? "is" : "are"} in a directory above the checkout, ${where} ${above.length === 1 ? "it" : "them"}; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own with none above it`,
+    );
+}
+
+// A shallow clone lacks the history the diff and the merge bases need.
+function refuseShallow(repoDir) {
+  if (git(repoDir, ["rev-parse", "--is-shallow-repository"], { ok: true }) === "true")
+    fail(
+      "this repository is a shallow clone, which lacks the history the scan needs; fetch the full history (git fetch --unshallow origin) and run it again",
+    );
+}
+
 // The result file, written whole (a temporary file renamed over it, so a
 // link at its path is replaced, not followed) and readable by the user
 // alone: it holds the findings.
@@ -1625,9 +1749,10 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     )
       fail("the scan needs git 2.40 or later (for --attr-source)");
     const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    refuseShallow(repoDir);
     // The command's own repository and working files; on an interrupt they
     // go, and the result says the scan did not complete.
-    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-"));
+    work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-"));
     running.work = work;
     running.abort = (why) => {
       result.completed = false;
@@ -1825,11 +1950,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     // Nothing above the checkout that Claude Code would load, and no
     // managed configuration it would apply.
     const checkout = path.join(work, "checkout");
-    const above = instructionsAbove(work);
-    if (above.length)
-      fail(
-        `${above.join(", ")} ${above.length === 1 ? "is" : "are"} in a directory above the checkout, where the CLI would load ${above.length === 1 ? "it" : "them"}; set TMPDIR to a directory with none above it`,
-      );
+    refuseAbove(work, "where the CLI would load");
     if (settings.runner === "claude-code") {
       const managed = managedConfig(process.platform, env.SECURITY_SCAN_MANAGED_DIRS ?? "");
       if (managed.length) {
@@ -1893,7 +2014,12 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     const started = Math.floor(Date.now() / 1000);
     const prSlot = pr ? String(pr.number) : "(none: a local scan of a branch)";
     say("the scan:");
-    const scanned = await runCli({
+    const runChecked = async (options) => {
+      const answer = await runCli(options);
+      refuseAbove(work, "added while the CLI ran, where it may have loaded");
+      return answer;
+    };
+    const scanned = await runChecked({
       cli,
       checkout,
       input,
@@ -1913,7 +2039,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     let verified = null;
     if (candidates.findings.length > 0) {
       say("the verification:");
-      verified = await runCli({
+      verified = await runChecked({
         cli,
         checkout,
         input,
@@ -2123,6 +2249,8 @@ export function commentBody(result) {
     `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
     `- Model: \`${clean(result.settings?.model, 100)}\` on ${clean(result.settings?.provider, 50)}, effort ${clean(result.settings?.effort || "the CLI default", 50)}, at most ${clean(result.settings?.max_turns, 10)} turns, runner ${clean(result.settings?.runner, 50)}`,
     `- Scanned from ${clean(result.started, 40)} to ${clean(result.finished, 40)}`,
+    "",
+    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository. The rest (what made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
   ];
   if (result.case_variants_removed?.length)
     lines.push(
@@ -2156,17 +2284,27 @@ export function commentBody(result) {
   ];
   let body = [...lines, ...tail(structured(result))].join("\n");
   if (body.length > 60000) {
-    // Each model-written field cut as the inline comments cut it.
-    const cut = (f) =>
-      Object.fromEntries(
-        Object.entries(f).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 1500) : v]),
-      );
+    // Each model-written string, at any depth, cut as the inline comments
+    // cut it.
+    const cut = (v) =>
+      typeof v === "string"
+        ? v.slice(0, 1500)
+        : Array.isArray(v)
+          ? v.map(cut)
+          : v && typeof v === "object"
+            ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cut(x)]))
+            : v;
     const smaller = {
       ...result,
-      findings: result.findings.map(cut),
-      excluded_findings: (result.excluded_findings ?? []).map(cut),
+      findings: cut(result.findings),
+      excluded_findings: cut(result.excluded_findings ?? []),
     };
-    body = [...lines, ...tail(structured(smaller))].join("\n");
+    body = [
+      ...lines,
+      "",
+      "The findings' text fields longer than 1,500 characters are cut below to fit one comment; the full text is in the result file.",
+      ...tail(structured(smaller)),
+    ].join("\n");
   }
   if (body.length > 65000)
     fail("the result is too long for one comment; read it from the result file instead");
@@ -2210,7 +2348,11 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     }
     checkResultFile(result);
     const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
-    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
+    work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-post-"));
+    // post runs its children synchronously, so an interrupt from the
+    // terminal (which reaches gh too) ends the child, and the failure below
+    // says what to check, then finally removes the working files. The
+    // signal handler runs only after post has returned.
     const run = scratchRepo(repoDir, work);
     const r = gh([
       "pr",
@@ -2226,6 +2368,10 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
         `could not read pull request ${result.pr} with gh: ${(r.stderr || "").trim().slice(0, 200)}`,
       );
     const live = JSON.parse(r.stdout);
+    if (live.state !== "OPEN")
+      fail(
+        `pull request ${result.pr} is ${String(live.state ?? "of unknown state").toLowerCase()}, not open, so the result is not posted`,
+      );
     if (live.headRefOid !== result.head)
       fail(
         `the pull request's head moved to ${live.headRefOid} after this scan of ${result.head}; a result stands in only for the head it scanned, so scan again`,
@@ -2306,8 +2452,12 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       "--jq",
       ".html_url",
     ]);
+    // gh stopped by a signal (an interrupt reaches it too) or failing may
+    // still have posted the comment.
     if (posted.status !== 0)
-      fail(`gh could not post the comment: ${(posted.stderr || "").trim().slice(0, 200)}`);
+      fail(
+        `gh did not finish posting the comment (${posted.signal ? `stopped by ${posted.signal}` : (posted.stderr || "").trim().slice(0, 200)}); it may have been posted, so check the pull request for the comment before posting again`,
+      );
     say(`posted: ${posted.stdout.trim()}`);
     return EXIT.CLEAN;
   } catch (e) {

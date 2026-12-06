@@ -31,7 +31,8 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // A Claude Code stub in dir: --version prints the pinned version; a run
 // records its arguments, environment, working directory, the tree there,
 // its home, the --settings file and the --add-dir directory's files, and
-// prints the next answer (an object printed as JSON, or { raw, exit }).
+// prints the next answer (an object printed as JSON, or { raw, exit }),
+// after the answer's stderr text, if it has one.
 function claudeStub(dir, version = "2.1.306") {
   const spec = path.join(dir, "claude-answers.json");
   const log = path.join(dir, "claude-calls.jsonl");
@@ -61,7 +62,9 @@ const answers = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
 const a = answers[Math.min(n, answers.length - 1)];
 if (a.sleep) setTimeout(() => process.exit(0), a.sleep * 1000);
 else {
-  process.stdout.write(a.raw !== undefined ? a.raw : JSON.stringify(a));
+  if (a.stderr) process.stderr.write(a.stderr);
+  const { stderr, ...answer } = a;
+  process.stdout.write(answer.raw !== undefined ? answer.raw : JSON.stringify(answer));
   process.exit(a.exit ?? 0);
 }
 `,
@@ -1064,6 +1067,8 @@ test("post puts one comment on the pull request with what the operator needs to 
   for (const part of [fx.head, fx.base, diffSha(fx), "a".repeat(64), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
+  // What post checked, and what it takes on the word of whoever ran it.
+  assert.match(body, /checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository\. The rest \(what made it eligible or not, the settings, the CLI and the findings\) is reported by the person who ran it\./);
   const json = body.match(/````json\n([\s\S]*?)\n````/)[1];
   assert.deepEqual(JSON.parse(json).findings, completed(fx).findings);
   // It is never the hosted scan's record.
@@ -1220,12 +1225,216 @@ test("names Claude Code loads match whatever their case, and the base's rule fil
     "fresh/Agents.md",
     "sub/agents.md",
   ]);
-  assert.match(l.stdout, /^removed, as a case variant of a name the scan removes: fresh\/Agents\.md$/m);
+  assert.match(l.stdout, /^removed, as a case or Unicode variant of a name the scan removes: fresh\/Agents\.md$/m);
   assert.match(fx.claude.calls()[0].input["diff.patch"], /^\+head-only rules$/m);
 });
 
+// What a disk folds, beyond case: a Mac's APFS matches "ſ" (long s) to "s",
+// "ﬆ" to "st", and the NFC and NFD forms of a name; it keeps fullwidth
+// letters apart. A runner's ext4 folds nothing. The checkout must hold no
+// file the CLI loads on either.
+const fold = (s) => s.normalize("NFD").toLowerCase().toUpperCase().toLowerCase().normalize("NFD");
+const LOADED = ["agents.md", "claude.md", "claude.local.md"];
+// The tree the model got, checked against the docs' promise: no memory file
+// or .claude at any depth and no top-level file the workflow removes, in any
+// form the fold matches, and each base rule present only as the base's copy.
+function assertProtected(tree, rules) {
+  for (const [p, content] of Object.entries(tree)) {
+    const parts = p.split("/");
+    const name = fold(parts.at(-1));
+    assert.ok(!parts.some((n) => fold(n) === ".claude"), `${p} is under a .claude`);
+    assert.ok(![".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc", ".husky", ".opencode", "opencode.json", "opencode.jsonc"].includes(fold(parts[0])), p);
+    const rule = Object.keys(rules).find((r) => fold(r) === fold(p));
+    if (rule) {
+      // APFS names a directory as it was first written, in either form.
+      assert.equal(p.normalize("NFC"), rule.normalize("NFC"), `${p} beside the base's ${rule}`);
+      assert.equal(content, rules[rule], p);
+    } else assert.ok(!LOADED.includes(name), `${p} reached the model`);
+  }
+  for (const [r, content] of Object.entries(rules)) {
+    const at = Object.keys(tree).filter((p) => p.normalize("NFC") === r.normalize("NFC"));
+    assert.deepEqual(at.map((p) => tree[p]), [content], r);
+  }
+}
+
+test("a name the disk folds to one the scan removes is removed, through the disk and through the name", (t) => {
+  // The disk's own answer for what this test holds, so a failure says which
+  // layer it was.
+  const probe = tempDir(t);
+  fs.writeFileSync(path.join(probe, "AGENTſ.md"), "");
+  const foldsLongS = fs.existsSync(path.join(probe, "AGENTS.md"));
+  fs.writeFileSync(path.join(probe, "ＣＬＡＵＤＥ.md"), "");
+  assert.equal(fs.existsSync(path.join(probe, "CLAUDE.md")), false, "no disk this runs on folds fullwidth letters");
+  const nfd = "café";
+  for (const instructions of [false, true]) {
+    const fx = fixture(t, {
+      instructions,
+      variants: {
+        // The fixed top-level names.
+        "opencode.jſon": "{}\n",
+        ".mcp.jſon": "{}\n",
+        ".claude.jſon": "{}\n",
+        ".huſky/pre-push": "npm test\n",
+        // The instructions file, which the base has or lacks.
+        ".github/ſecurity-review-instructions.md": "head instructions, ſ\n",
+        ".github/security-review-inﬆructions.md": "head instructions, ﬆ\n",
+        // An AGENTS.md the base has here, and one it has nowhere near.
+        "sub/AGENTſ.md": "head variant of a base rule\n",
+        "lone/AGENTſ.md": "head-only rules, ſ\n",
+        // Memory and .claude at depth.
+        "deep/claude.md": "head memory\n",
+        "deep/.CLAUDE/rules.md": "nested rules\n",
+        // An accented letter is another letter, on APFS and here.
+        "deep/CLAUDE.locál.md": "not a variant\n",
+        // NFD beside the base's NFC café/AGENTS.md: one directory on APFS,
+        // two on ext4.
+        [`${nfd}/AGENTS.md`]: "head NFD rules\n",
+        // Fullwidth: no disk here folds it, and no Claude Code would load it
+        // as CLAUDE.md, so it stays, as on the hosted runner.
+        "ＣＬＡＵＤＥ.md": "fullwidth\n",
+      },
+    });
+    fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+    const l = localScan(t, fx);
+    assert.equal(l.status, 0, l.stdout + l.stderr);
+    const tree = fx.claude.calls()[0].tree;
+    assertProtected(tree, {
+      "AGENTS.md": "base rules\n",
+      "sub/AGENTS.md": "base sub rules\n",
+      "café/AGENTS.md": "base café rules\n",
+      ".agents/skills/github-security-scan/SKILL.md": "base scan skill\n",
+      ".agents/skills/review-guidelines/SKILL.md": "base guidelines\n",
+      ...(instructions ? { ".github/security-review-instructions.md": "base instructions\n" } : {}),
+    });
+    if (!instructions) assert.ok(!Object.keys(tree).some((p) => fold(p).startsWith(".github/security-review-in")), `${Object.keys(tree)}`);
+    assert.equal(tree["ＣＬＡＵＤＥ.md"], "fullwidth\n");
+    assert.ok(!l.result.case_variants_removed.includes("ＣＬＡＵＤＥ.md"));
+    assert.equal(tree["deep/CLAUDE.locál.md"], "not a variant\n");
+    for (const p of ["opencode.jſon", ".mcp.jſon", ".claude.jſon", ".huſky", ".github/ſecurity-review-instructions.md", "sub/AGENTſ.md", "lone/AGENTſ.md", "deep/claude.md", "deep/.CLAUDE"])
+      assert.ok(l.result.case_variants_removed.includes(p), `${p} ${foldsLongS} ${JSON.stringify(l.result.case_variants_removed)}`);
+    // The base's NFC rules file is the only AGENTS.md in either form of
+    // café (assertProtected). The head's NFD one is not listed: the
+    // workflow removes it too, as an AGENTS.md the base lacks at that path.
+    assert.ok(!l.result.case_variants_removed.includes(`${nfd}/AGENTS.md`));
+  }
+});
+
+test("the name fold matches what APFS matches, and the disk layer removes whatever the disk folds", (t) => {
+  // The fold, on the cases APFS was seen to match (2026-12-07): case, "ſ",
+  // "ﬆ", "ß" and "ẞ", the Kelvin sign, NFC against NFD; and not fullwidth
+  // letters or an accented letter against a plain one.
+  for (const [a, b] of [["AGENTS.md", "agents.md"], ["AGENTS.md", "AGENTſ.md"], ["st.md", "ﬆ.md"], ["ss", "ß"], ["ss", "ẞ"], ["k", "K"], ["café", "café"]])
+    assert.equal(local.fold(a), local.fold(b), `${a} ${b}`);
+  for (const [a, b] of [["CLAUDE.md", "ＣＬＡＵＤＥ.md"], ["CLAUDE.local.md", "CLAUDE.locál.md"]]) assert.notEqual(local.fold(a), local.fold(b), `${a} ${b}`);
+  // The disk layer alone, by exact path: on a disk that folds "ſ" (APFS), a
+  // file named with it goes; on one that does not (ext4), the name layer
+  // has it, and this layer leaves the disk as it is.
+  const dir = tempDir(t);
+  const files = [".mcp.jſon", "opencode.jſon", "sub/AGENTſ.md", "deep/er/claude.md", "deep/.Claude/x", "keep.md", "sub/x.js"];
+  for (const f of files) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), "x\n");
+  }
+  const folds = fs.existsSync(path.join(dir, "sub", "AGENTS.md"));
+  const foldsCase = fs.existsSync(path.join(dir, "deep", "er", "CLAUDE.md"));
+  local.removeByPath(dir, []);
+  const left = new Set();
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p);
+      else left.add(p);
+    }
+  };
+  walk("");
+  assert.ok(left.has("keep.md") && left.has("sub/x.js"));
+  for (const f of [".mcp.jſon", "opencode.jſon", "sub/AGENTſ.md"]) assert.equal(left.has(f), !folds, f);
+  for (const f of ["deep/er/claude.md", "deep/.Claude/x"]) assert.equal(left.has(f), !foldsCase, f);
+});
+
+test("an AGENTS.md the base keeps in a .claude directory is the base's copy, alone there", (t) => {
+  const fx = fixture(t, {
+    baseFiles: { ".claude/AGENTS.md": "base claude rules\n", "sub/.claude/AGENTS.md": "base nested claude rules\n" },
+    headFiles: { ".claude/AGENTS.md": "head claude rules\n", "sub/.claude/rules.md": "head rules\n" },
+  });
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  const tree = fx.claude.calls()[0].tree;
+  // The snapshot lists directories too.
+  assert.deepEqual(Object.keys(tree).filter((p) => p.split("/").some((n) => fold(n) === ".claude")).sort(), [".claude", ".claude/AGENTS.md", "sub/.claude", "sub/.claude/AGENTS.md"]);
+  assert.equal(tree[".claude/AGENTS.md"], "base claude rules\n");
+  assert.equal(tree["sub/.claude/AGENTS.md"], "base nested claude rules\n");
+});
+
+test("the prepared checkout is checked against the base before any CLI starts", (t) => {
+  const fx = fixture(t, { instructions: true });
+  const work = tempDir(t);
+  const run = local.scratchRepo(fx.dir, work);
+  const dir = path.join(work, "checkout");
+  local.prepareCheckout({ run, head: fx.head, base: fx.base, dir, work });
+  // As prepared, it holds.
+  local.checkProtected({ run, base: fx.base, dir });
+  const violates = (change, name) => {
+    const undo = change();
+    // A Mac's disk may answer for the exact name first ("AGENTS.md" for
+    // "AGENTſ.md"), so the message is compared folded.
+    assert.throws(() => local.checkProtected({ run, base: fx.base, dir }), (e) => e instanceof local.Incomplete && fold(e.message).includes(fold(name)), name);
+    undo();
+    local.checkProtected({ run, base: fx.base, dir });
+  };
+  const put = (p, content = "x\n") => () => {
+    fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+    fs.writeFileSync(path.join(dir, p), content);
+    return () => fs.rmSync(path.join(dir, p), { recursive: true, force: true });
+  };
+  const swap = (p, content) => () => {
+    const before = fs.readFileSync(path.join(dir, p));
+    fs.writeFileSync(path.join(dir, p), content);
+    return () => fs.writeFileSync(path.join(dir, p), before);
+  };
+  // A base rule that is not the base's copy, or is gone.
+  violates(swap("sub/AGENTS.md", "head sub rules\n"), "sub/AGENTS.md");
+  violates(swap(".github/security-review-instructions.md", "head\n"), ".github/security-review-instructions.md");
+  violates(() => {
+    const before = fs.readFileSync(path.join(dir, "AGENTS.md"));
+    fs.rmSync(path.join(dir, "AGENTS.md"));
+    return () => fs.writeFileSync(path.join(dir, "AGENTS.md"), before);
+  }, "AGENTS.md");
+  // Anything at a protected path the base does not own, by its exact name or
+  // a folded one.
+  for (const [p, name] of [
+    ["app/AGENTS.md", "app/AGENTS.md"],
+    ["app/CLAUDE.md", "app/CLAUDE.md"],
+    ["app/Claude.Local.md", "app/Claude.Local.md"],
+    ["app/.claude/x", "app/.claude"],
+    [".mcp.json", ".mcp.json"],
+    [".husky/x", ".husky"],
+    ["opencode.jſon", "opencode.jſon"],
+    ["app/AGENTſ.md", "app/AGENTſ.md"],
+    ["CLAUDE.md", "CLAUDE.md"],
+  ])
+    violates(() => {
+      put(p)();
+      return () => fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    }, name);
+  // A .claude directory, empty.
+  violates(() => {
+    fs.mkdirSync(path.join(dir, "app", ".claude"));
+    return () => fs.rmdirSync(path.join(dir, "app", ".claude"));
+  }, "app/.claude");
+  // Without the base's instructions file, the head's is not allowed.
+  const bare = fixture(t);
+  const w2 = tempDir(t);
+  const r2 = local.scratchRepo(bare.dir, w2);
+  const d2 = path.join(w2, "checkout");
+  local.prepareCheckout({ run: r2, head: bare.head, base: bare.base, dir: d2, work: w2 });
+  fs.writeFileSync(path.join(d2, ".github/security-review-instructions.md"), "head\n");
+  assert.throws(() => local.checkProtected({ run: r2, base: bare.base, dir: d2 }), /security-review-instructions\.md/);
+});
+
 test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stops the scan", (t) => {
-  for (const [name, dir] of [["Claude.md", false], ["claude.local.md", false], ["agents.md", false], [".Claude", true], ["CLAUDE.md", false]]) {
+  for (const [name, dir] of [["Claude.md", false], ["claude.local.md", false], ["agents.md", false], ["AGENTſ.md", false], [".Claude", true], ["CLAUDE.md", false]]) {
     const fx = fixture(t);
     fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
     const above = tempDir(t);
@@ -1236,7 +1445,7 @@ test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stop
     const l = localScan(t, fx, { env: { TMPDIR: tmp } });
     assert.equal(l.status, local.EXIT.INCOMPLETE, `${name}: ${l.stdout}${l.stderr}`);
     assert.ok(l.stderr.includes(path.join(above, name)), `${name}: ${l.stderr}`);
-    assert.match(l.stderr, /above the checkout/);
+    assert.match(l.stderr, /above the checkout, where the CLI would load .*; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own/);
     assert.equal(fx.claude.calls().length, 0, name);
     assert.equal(l.result.completed, false);
     // The working files went with it.
@@ -1248,8 +1457,56 @@ test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stop
   const above = tempDir(t);
   fs.mkdirSync(path.join(above, "tmp"));
   fs.writeFileSync(path.join(above, ".claude"), "");
+  // Nor does a name no disk here folds to one Claude Code loads.
+  fs.writeFileSync(path.join(above, "ＣＬＡＵＤＥ.md"), "");
   assert.equal(localScan(t, fx, { env: { TMPDIR: path.join(above, "tmp") } }).status, 0);
   assert.deepEqual(local.instructionsAbove(path.join(above, "tmp")).filter((p) => p.startsWith(above)), []);
+});
+
+test("a shallow clone is refused with what to fetch", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const shallow = path.join(tempDir(t), "shallow");
+  assert.equal(spawnSync("git", ["clone", "-q", "--depth", "1", "--branch", "feature", `file://${fx.dir}`, shallow]).status, 0);
+  const c = localCommand(t, fx);
+  const r = spawnSync(process.execPath, c.argv, { ...c.options, cwd: shallow });
+  assert.equal(r.status, local.EXIT.INCOMPLETE, r.stdout + r.stderr);
+  assert.match(r.stderr, /^error: this repository is a shallow clone, which lacks the history the scan needs; fetch the full history \(git fetch --unshallow origin\) and run it again$/m);
+  assert.equal(fx.claude.calls().length, 0);
+});
+
+test("the working directory is the user's own where it can be, and is checked again after each CLI run", (t) => {
+  // $XDG_RUNTIME_DIR, when set, over the shared temporary directory.
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const runtime = tempDir(t);
+  const l = localScan(t, fx, { env: { XDG_RUNTIME_DIR: runtime, TMPDIR: tempDir(t) } });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.ok(fx.claude.calls()[0].cwd.startsWith(fs.realpathSync(runtime)) || fx.claude.calls()[0].cwd.startsWith(runtime), fx.claude.calls()[0].cwd);
+  // A CLAUDE.md that turns up above the checkout while the CLI runs (another
+  // user, in a shared /tmp): the run does not count.
+  const above = tempDir(t);
+  const tmp = path.join(above, "tmp");
+  fs.mkdirSync(tmp);
+  const wrapper = path.join(tempDir(t), "claude");
+  fs.writeFileSync(
+    wrapper,
+    `#!/bin/sh\n[ "$1" = "--version" ] || : > ${JSON.stringify(path.join(above, "CLAUDE.md"))}\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fx.claude.stub)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // The wrapper is not the pinned build, which linux-x64 checks by its
+  // checksum.
+  const c = localCommand(t, fx, { env: { TMPDIR: tmp }, args: ["--allow-unpinned"] });
+  c.argv[c.argv.indexOf(fx.claude.stub)] = wrapper;
+  const r = spawnSync(process.execPath, c.argv, c.options);
+  assert.equal(r.status, local.EXIT.INCOMPLETE, r.stdout + r.stderr);
+  assert.equal(fx.claude.calls().length, 1);
+  assert.ok(r.stderr.includes(path.join(above, "CLAUDE.md")), r.stderr);
+  assert.match(r.stderr, /added while the CLI ran.*; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own with none above it/);
+  assert.match(r.stdout, /^The scan did not complete\.$/m);
+  assert.equal(readJson(c.out).completed, false);
+  assert.deepEqual(fs.readdirSync(tmp), []);
 });
 
 test("Claude Code's managed configuration on the machine leaves the result unable to stand in", (t) => {
@@ -1371,7 +1628,11 @@ test("nothing the head or the model wrote reaches the terminal or the comment wi
   });
   const bad = `${ESC}[31mred\u009b2J\u0007bell\u0085next`;
   fx.claude.answer([
-    result({ files_reviewed: 2, findings: [finding({ description: bad, file: `app/${ESC}[1mapi.js`, category: `x\u009dy` })] }, { result: `done${ESC}]0;title\u0007`, errors: [`e${ESC}[2K`] }),
+    {
+      ...result({ files_reviewed: 2, findings: [finding({ description: bad, file: `app/${ESC}[1mapi.js`, category: `x\u009dy` })] }, { result: `done${ESC}]0;title\u0007`, errors: [`e${ESC}[2K`] }),
+      // What Claude Code itself writes to stderr.
+      stderr: `cli says${ESC}]0;owned\u0007 hi\n`,
+    },
     result({ verdicts: [{ id: "F1", keep: true, confidence: 9, reason: `r${ESC}[1m` }] }),
   ]);
   const l = localScan(t, fx);
@@ -1380,6 +1641,7 @@ test("nothing the head or the model wrote reaches the terminal or the comment wi
   assert.doesNotMatch(l.stdout, controls);
   assert.doesNotMatch(l.stderr, controls);
   assert.match(l.stdout, /^removed a symlink: lnk \]0;x $/m);
+  assert.match(l.stderr, /^cli says \]0;owned  hi$/m);
   assert.match(l.stdout, /^- \*\*HIGH\*\* `x y` in `app\/ \[1mapi\.js:2`: `\[31mred 2J bell next`$/m);
   // The result file keeps what the model wrote; the comment shows none of
   // its control characters, and its JSON escapes them.
@@ -1391,6 +1653,28 @@ test("nothing the head or the model wrote reaches the terminal or the comment wi
   const json = JSON.parse(dry.stdout.match(/````json\n([\s\S]*?)\n````/)[1]);
   assert.equal(json.findings[0].description, bad);
   assert.match(dry.stdout, /Not inspected .*`bin \[2J\.dat`/);
+});
+
+test("what OpenCode writes to stderr or its log reaches the terminal without a control character", (t) => {
+  const ESC = "\u001b";
+  const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const dir = path.dirname(fx.opencode.stub);
+  // The model listing fails, printing its error.
+  opencodeServerStub(dir, { models: null, modelsError: `Error:${ESC}]0;owned\u0007 no provider\n`, answers: [], session: SESSION });
+  fx.opencode.reset();
+  const listing = localScan(t, fx);
+  assert.equal(listing.status, local.EXIT.INCOMPLETE, listing.stdout + listing.stderr);
+  assert.match(listing.stderr, /Error: \]0;owned  no provider/);
+  assert.doesNotMatch(listing.stdout + listing.stderr, controls);
+  // The run ends in error, and the server's log is shown.
+  const failed = { status: 200, body: { info: { role: "assistant", error: { data: { message: "boom" } } }, parts: [] } };
+  opencodeServerStub(dir, { answers: [failed], session: SESSION, log: `log line${ESC}[2J\u009b end` });
+  fx.opencode.reset();
+  const run = localScan(t, fx);
+  assert.equal(run.status, local.EXIT.INCOMPLETE, run.stdout + run.stderr);
+  assert.match(run.stderr, /^log line \[2J  end$/m);
+  assert.doesNotMatch(run.stdout + run.stderr, controls);
 });
 
 // ---------------------------------------------------------------------------
@@ -1487,6 +1771,13 @@ test("post checks the result against the repository and the pull request before 
   assert.equal(changed.status, 3);
   assert.equal(changed.posted.length, 0);
   assert.match(changed.stderr, /the base main moved to .* the pull request's diff changed with it; scan again/);
+  // A pull request that is no longer open.
+  for (const state of ["MERGED", "CLOSED"]) {
+    const shut = runPost(t, fx, completed(fx), { live: { state } });
+    assert.equal(shut.status, 3, state);
+    assert.equal(shut.posted.length, 0, state);
+    assert.match(shut.stderr, new RegExp(`pull request 7 is ${state.toLowerCase()}, not open, so the result is not posted`));
+  }
   // A diff SHA-256 that is not the diff's.
   const forged = runPost(t, fx, completed(fx, { diff_sha256: "b".repeat(64) }));
   assert.equal(forged.status, 3);
@@ -1503,6 +1794,50 @@ test("post checks the result against the repository and the pull request before 
     assert.equal(r.status, 3, JSON.stringify(over));
     assert.equal(r.calls.length, 0, JSON.stringify(over));
     assert.match(r.stderr, /not as a scan writes them/);
+  }
+});
+
+test("an interrupt while post runs says to check the pull request for the comment, and leaves no working files", async (t) => {
+  const fx = fixture(t);
+  const dir = tempDir(t);
+  const file = path.join(dir, "result.json");
+  fs.writeFileSync(file, JSON.stringify(completed(fx)));
+  const gh = stubGh(dir, [
+    { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base } },
+    { match: "^api --method POST ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
+  ]);
+  // gh hangs on the POST, as a slow network does, after the request may
+  // have reached GitHub.
+  const bin = path.join(dir, "slow");
+  fs.mkdirSync(bin);
+  const posting = path.join(dir, "posting");
+  fs.writeFileSync(
+    path.join(bin, "gh"),
+    `#!/bin/sh\ncase "$*" in *"--method POST"*) : > ${JSON.stringify(posting)}; exec sleep 60;; esac\nexec ${JSON.stringify(path.join(gh.bin, "gh"))} "$@"\n`,
+    { mode: 0o755 },
+  );
+  const tmp = tempDir(t);
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    fs.rmSync(posting, { force: true });
+    // Its own process group, as a terminal's interrupt reaches the command
+    // and gh alike.
+    const child = spawn(process.execPath, [SCRIPT, "post", "--result", file], {
+      cwd: fx.dir,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: dir, TMPDIR: tmp, GH_STUB_RULES: gh.rulesFile, GH_STUB_LOG: gh.log },
+    });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    for (let i = 0; i < 600 && !fs.existsSync(posting); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(fs.existsSync(posting), output);
+    process.kill(-child.pid, signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, /check the pull request for the comment before posting again/, output);
+    assert.doesNotMatch(output, /The scan did not complete/);
+    assert.deepEqual(fs.readdirSync(tmp), [], signal);
   }
 });
 
@@ -1528,6 +1863,15 @@ test("a long result is cut to fit one comment, and one too long for that is not 
   const findings = JSON.parse(big.match(/````json\n([\s\S]*?)\n````/)[1]).findings;
   assert.equal(findings.length, 10);
   for (const f of findings) for (const k of ["description", "exploit_scenario", "recommendation"]) assert.equal(f[k].length, 1500);
+  assert.doesNotMatch(small, /are cut below/);
+  assert.match(big, /^The findings' text fields longer than 1,500 characters are cut below to fit one comment; the full text is in the result file\.$/m);
+  // A nested string (the verification's justification) is cut too, and
+  // said to be.
+  const nested = long(10, 1000).map((f) => ({ ...f, _filter_metadata: { verified: true, confidence: 9, justification: "j".repeat(30000) } }));
+  const deep = local.commentBody(completed(fx, { findings: nested }));
+  assert.ok(deep.length <= 65000, String(deep.length));
+  assert.match(deep, /are cut below to fit one comment; the full text is in the result file/);
+  for (const f of JSON.parse(deep.match(/````json\n([\s\S]*?)\n````/)[1]).findings) assert.equal(f._filter_metadata.justification.length, 1500);
   // Too long even cut: refused, and post says so.
   assert.throws(() => local.commentBody(completed(fx, { findings: long(20, 3000) })), /too long for one comment/);
   const r = runPost(t, fx, completed(fx, { findings: long(20, 3000) }));

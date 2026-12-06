@@ -187,13 +187,15 @@ function listHome(home) {
 // steps and the local scan command alike. spec: `models` (null fails the
 // listing), `answers` (what the message route returns in turn, the last
 // again once they run out: { status, body } or { status, raw }), `session`
-// (what export prints; null fails it) and `version`. Every call is recorded
+// (what export prints; null fails it), `version`, `modelsError` (what a
+// failing listing prints on stderr) and `log` (a line the server logs
+// first). Every call is recorded
 // in dir/opencode-calls.jsonl with its arguments, environment, working
 // directory, home and, for serve, the working tree; every request to the
 // server too.
-export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3" }) {
+export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3", modelsError = "Error: no provider\n", log: logLine = "" }) {
   const spec = path.join(dir, "opencode-spec.json");
-  fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version }));
+  fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version, modelsError, logLine }));
   const log = path.join(dir, "opencode-calls.jsonl");
   const stub = path.join(dir, "opencode");
   fs.writeFileSync(
@@ -219,7 +221,7 @@ if (command === "--version") {
   process.stdout.write(spec.version + "\\n");
 } else if (command === "models") {
   if (spec.models === null) {
-    process.stderr.write("Error: no provider\\n");
+    process.stderr.write(spec.modelsError);
     process.exit(1);
   }
   process.stdout.write(spec.models);
@@ -250,6 +252,7 @@ if (command === "--version") {
       send(404, { name: "NotFound" });
     });
   });
+  if (spec.logLine) console.log(spec.logLine);
   server.listen(0, rest[rest.indexOf("--hostname") + 1], () => {
     console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
   });
