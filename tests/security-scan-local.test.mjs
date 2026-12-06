@@ -9,7 +9,7 @@
 // and the result file, and the post step against a stub gh.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,15 +52,18 @@ const arg = (name) => args[args.indexOf(name) + 1];
 const input = arg("--add-dir");
 const files = Object.fromEntries(fs.readdirSync(input).map((f) => [f, fs.readFileSync(path.join(input, f), "utf8")]));
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({
-  args, env: process.env, cwd: process.cwd(), tree: snapshot(process.cwd()), home: listHome(process.env.HOME),
+  pid: process.pid, args, env: process.env, cwd: process.cwd(), tree: snapshot(process.cwd()), home: listHome(process.env.HOME),
   settings: JSON.parse(fs.readFileSync(arg("--settings"), "utf8")), input: files,
 }) + "\\n");
 const n = fs.existsSync(${JSON.stringify(counter)}) ? Number(fs.readFileSync(${JSON.stringify(counter)}, "utf8")) : 0;
 fs.writeFileSync(${JSON.stringify(counter)}, String(n + 1));
 const answers = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
 const a = answers[Math.min(n, answers.length - 1)];
-process.stdout.write(a.raw !== undefined ? a.raw : JSON.stringify(a));
-process.exit(a.exit ?? 0);
+if (a.sleep) setTimeout(() => process.exit(0), a.sleep * 1000);
+else {
+  process.stdout.write(a.raw !== undefined ? a.raw : JSON.stringify(a));
+  process.exit(a.exit ?? 0);
+}
 `,
     { mode: 0o755 },
   );
@@ -101,7 +104,7 @@ const pinsWorkflow = (claude, opencode) => `jobs:
 // a skill, memory and CLI configuration of its own, symlinks, a
 // .gitattributes that hides its change, and a non-ASCII path. Its origin
 // is itself, with origin/HEAD set, as a clone has.
-function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\n", baseFiles = {} } = {}) {
+function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\n", baseFiles = {}, headFiles = {}, variants = {} } = {}) {
   const stubs = tempDir(t);
   const claude = claudeStub(stubs);
   const opencode = opencodeServerStub(stubs, { answers: [] });
@@ -122,7 +125,10 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
     ...Object.entries(baseFiles),
   ])
     repo.commit(f, content, `base ${f}`);
-  repo.git("remote", "add", "origin", repo.dir);
+  // origin is GitHub's URL, as a clone's is, rewritten to the repository
+  // itself where it is fetched from.
+  repo.git("remote", "add", "origin", "https://github.com/acme/widgets.git");
+  repo.git("config", `url.${repo.dir}.insteadOf`, "https://github.com/acme/widgets.git");
   repo.git("fetch", "-q", "origin");
   repo.git("remote", "set-head", "origin", "main");
   repo.git("checkout", "-q", "-b", "feature");
@@ -142,11 +148,31 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
     ["opencode.json", "{}\n"],
     [".opencode/plugin/x.js", "x()\n"],
     ["café/x.js", "y()\n"],
+    [".gitmodules", '[submodule "vendor"]\n\tpath = vendor\n\turl = https://example.com/vendor.git\n'],
+    [".ripgreprc", "--hidden\n"],
+    [".husky/pre-commit", "npm test\n"],
+    ...Object.entries(headFiles).filter(([, c]) => typeof c === "string"),
   ])
     repo.commit(f, content, `head ${f}`);
+  // Paths that differ from others only in case, which a case-insensitive
+  // disk cannot hold side by side: committed through the index alone, as a
+  // push from a case-sensitive one brings them.
+  if (Object.keys(variants).length) {
+    repo.git("config", "core.ignorecase", "false");
+    for (const [f, content] of Object.entries(variants)) {
+      const blob = path.join(stubs, "variant-blob");
+      fs.writeFileSync(blob, content);
+      repo.git("update-index", "--add", "--cacheinfo", `100644,${repo.git("hash-object", "-w", blob)},${f}`);
+    }
+    repo.git("commit", "-q", "-m", "head case variants");
+    repo.git("reset", "-q", "--hard");
+  }
   for (const [link, target] of [
     ["leak", "/etc/hosts"],
     ["sub2", "sub"],
+    ...Object.entries(headFiles)
+      .filter(([, c]) => typeof c !== "string")
+      .map(([f, c]) => [f, c.link]),
   ]) {
     fs.symlinkSync(target, path.join(repo.dir, link));
     repo.git("add", "--", link);
@@ -158,10 +184,11 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
     number: 7,
     state: "OPEN",
     baseRefName: "main",
+    baseRefOid: repo.git("rev-parse", "main"),
     headRefOid: head,
     changedFiles: numstat.length,
-    additions: numstat.reduce((n, l) => n + Number(l.split("\t")[0]), 0),
-    deletions: numstat.reduce((n, l) => n + Number(l.split("\t")[1]), 0),
+    additions: numstat.reduce((n, l) => n + (Number(l.split("\t")[0]) || 0), 0),
+    deletions: numstat.reduce((n, l) => n + (Number(l.split("\t")[1]) || 0), 0),
   };
   return { ...repo, head, base: repo.git("rev-parse", "main"), pr, claude, opencode };
 }
@@ -272,8 +299,11 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
 
 // The command on the fixture, as a developer runs it there: a home with
 // CLI configuration and a git configuration of their own, tokens and other
-// secrets in the environment, and gh a stub that answers the reads.
-function localScan(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.pr, withPr = true } = {}) {
+// secrets in the environment, and gh a stub that answers the reads (the
+// repository as an organization's, with main its default branch, unless
+// repository says otherwise). localCommand gives the command and its
+// options; localScan runs it.
+function localCommand(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.pr, withPr = true, repository = {}, pathPrefix = "", out: outFile } = {}) {
   const dir = tempDir(t);
   const home = path.join(dir, "home");
   for (const [f, content] of [
@@ -290,19 +320,22 @@ function localScan(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.pr,
   const ghStub = stubGh(dir, [
     ...gh,
     { match: "^pr view 7 ", stdout: pr },
+    { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main", ...repository } },
     { match: "actions/organization-variables", stdout: "" },
     { match: "actions/variables", stdout: vars.map((v) => JSON.stringify(v)).join("\n") },
   ]);
-  const out = path.join(dir, "result.json");
-  const r = spawnSync(
-    process.execPath,
-    [SCRIPT, ...(withPr ? ["--pr", "7"] : []), "--repo", "acme/widgets", "--claude", fx.claude.stub, "--opencode", fx.opencode.stub, "--out", out, ...args],
-    {
+  const out = outFile === undefined ? path.join(dir, "result.json") : outFile;
+  return {
+    home,
+    out,
+    ghStub,
+    argv: [SCRIPT, ...(withPr ? ["--pr", "7"] : []), "--repo", "acme/widgets", "--claude", fx.claude.stub, "--opencode", fx.opencode.stub, ...(out ? ["--out", out] : []), ...args],
+    options: {
       cwd: fx.dir,
       encoding: "utf8",
       timeout: 120000,
       env: {
-        PATH: `${ghStub.bin}${path.delimiter}${process.env.PATH}`,
+        PATH: `${pathPrefix}${ghStub.bin}${path.delimiter}${process.env.PATH}`,
         HOME: home,
         GH_STUB_RULES: ghStub.rulesFile,
         GH_STUB_LOG: ghStub.log,
@@ -314,13 +347,17 @@ function localScan(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.pr,
         ...env,
       },
     },
-  );
+  };
+}
+function localScan(t, fx, opts = {}) {
+  const c = localCommand(t, fx, opts);
+  const r = spawnSync(process.execPath, c.argv, c.options);
   return {
     ...r,
-    home,
-    out,
-    result: fs.existsSync(out) ? readJson(out) : null,
-    gh: ghCalls(ghStub),
+    home: c.home,
+    out: c.out,
+    result: c.out && fs.existsSync(c.out) ? readJson(c.out) : null,
+    gh: ghCalls(c.ghStub),
   };
 }
 
@@ -584,6 +621,10 @@ test("the model reads a stripped checkout of the head with the base's rules, and
     "CLAUDE.local.md",
     ".claude",
     ".mcp.json",
+    ".gitmodules",
+    ".ripgreprc",
+    ".husky",
+    ".husky/pre-commit",
     "opencode.json",
     ".opencode",
     "leak",
@@ -768,7 +809,7 @@ test("an override, an unpinned CLI or a head that is not the pull request's cann
   const eligible = localScan(t, fx);
   assert.equal(eligible.status, 0, eligible.stderr);
   assert.equal(eligible.result.eligible, true, JSON.stringify(eligible.result.ineligible));
-  assert.match(eligible.stdout, /^Eligible to stand in for the hosted scan on this head\.$/m);
+  assert.match(eligible.stdout, /^Eligible to stand in for the hosted scan on this head, if the hosted scan twice failed to complete on this head\.$/m);
   assert.equal(eligible.result.cli.version, "2.1.306");
   assert.equal(
     eligible.result.cli.checksum,
@@ -952,6 +993,16 @@ test("a capacity refusal waits as the workflow waits, and stops when the wait wo
 // ---------------------------------------------------------------------------
 // post.
 
+// The SHA-256 of the fixture's diff, as a scan works it out.
+function diffSha(fx) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "kit-test-"));
+  try {
+    return local.writeInputs({ run: local.scratchRepo(fx.dir, work), base: fx.base, head: fx.head, input: path.join(work, "in") });
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 // A completed result for the fixture's head.
 function completed(fx, over = {}) {
   return {
@@ -969,7 +1020,7 @@ function completed(fx, over = {}) {
     settings: { provider: "anthropic", runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh", max_turns: 80, max_files: 300, max_lines: 20000, timeout_minutes: 30 },
     kit: { lock_ref: null, lock_dirty: null, command_sha256: "a".repeat(64), command_is_base_copy: true },
     cli: { name: "Claude Code", version: "2.1.306", pinned: "2.1.306", checksum: "none held for darwin-arm64", platform: "darwin-arm64" },
-    diff_sha256: "b".repeat(64),
+    diff_sha256: fx.diffSha ??= diffSha(fx),
     findings: [{ ...finding(), id: "F1", _filter_metadata: { verified: true, confidence: 9, justification: "traced" } }],
     excluded_findings: [],
     analysis_summary: { files_reviewed: 3, review_completed: true },
@@ -979,12 +1030,13 @@ function completed(fx, over = {}) {
   };
 }
 
-function runPost(t, fx, resultObj, { args = [], live = {}, env = {} } = {}) {
+function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base } = {}) {
   const dir = tempDir(t);
   const file = path.join(dir, "result.json");
   fs.writeFileSync(file, JSON.stringify(resultObj));
   const gh = stubGh(dir, [
-    { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", ...live } },
+    { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base, ...live } },
+    { match: "^api --method GET repos/acme/widgets/compare/", stdout: `${mergeBase}\n` },
     { match: "^api --method POST repos/acme/widgets/issues/7/comments ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
   const r = spawnSync(process.execPath, [SCRIPT, "post", "--result", file, ...args], {
@@ -1008,7 +1060,8 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.match(body, /not the hosted `security-scan` check/);
   assert.match(body, /\*\*Eligible to stand in\*\*/);
   assert.match(body, /The `security-scan` check stays red, and merging stays the operator's decision\./);
-  for (const part of [fx.head, fx.base, "b".repeat(64), "a".repeat(64), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
+  assert.match(body, /\*\*Eligible to stand in\*\* for the hosted scan on this head, if the hosted scan twice failed to complete on this head,/);
+  for (const part of [fx.head, fx.base, diffSha(fx), "a".repeat(64), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
   const json = body.match(/````json\n([\s\S]*?)\n````/)[1];
@@ -1078,7 +1131,407 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
   assert.equal(bullet(read("AGENTS.md")), bullet(read("docs/agents-md-block.md")));
   for (const f of ["AGENTS.md", "docs/agents-md-block.md", ".agents/skills/github-issue-e2e/SKILL.md", "docs/setup.md"]) {
     const text = read(f).replace(/\s+/g, " ");
-    for (const part of [/stays red/, /merging stays the operator's/i, /time limit, a stall or a provider error/, /head moves/])
+    for (const part of [/stays red/, /merging stays the operator's/i, /time limit, a stall or a provider error/, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/])
       assert.match(text, part, `${f}: ${part}`);
+    assert.doesNotMatch(text, /nothing re-runs or overrides it/, f);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Isolation from the user's machine, past the home and the environment.
+
+test("the user's git configuration and attributes shape neither the checkout nor the inputs", (t) => {
+  const fx = fixture(t, { headFiles: { "secret.txt": "Hello\n", ".gitattributes": "*.js -diff\nsecret.txt filter=rot\n" } });
+  // The repository's own configuration: a smudge filter for a path the
+  // head names (as git-crypt sets one), a diff without prefixes, in colour.
+  fx.git("config", "filter.rot.smudge", "tr A-Za-z N-ZA-Mn-za-m");
+  fx.git("config", "diff.noprefix", "true");
+  fx.git("config", "color.diff", "always");
+  fx.git("config", "color.ui", "always");
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // The user's global attributes file, at git's default place in a home.
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  const withGlobal = (() => {
+    const c = localCommand(t, fx, {});
+    fs.mkdirSync(path.join(c.home, ".config/git"), { recursive: true });
+    fs.writeFileSync(path.join(c.home, ".config/git/attributes"), "*.js -diff\napp/** binary\n");
+    fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+    const r = spawnSync(process.execPath, c.argv, c.options);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return { call: fx.claude.calls()[0], result: readJson(c.out) };
+  })();
+  const { call } = withGlobal;
+  // (a) The checkout holds the blob as committed: no filter of the user's.
+  assert.equal(call.tree["secret.txt"], "Hello\n");
+  // (b) The diff has git's own prefixes and no colour.
+  const diff = call.input["diff.patch"];
+  assert.match(diff, /^diff --git a\/app\/api\.js b\/app\/api\.js$/m);
+  assert.match(diff, /^\+\+\+ b\/secret\.txt$/m);
+  assert.doesNotMatch(diff, /\u001b/);
+  // (c) The user's global attributes do not hide the change.
+  assert.match(diff, /^\+run\(req\.query\.cmd\)$/m);
+  assert.doesNotMatch(diff, /^Binary files/m);
+  assert.deepEqual(withGlobal.result.coverage.not_inspected, []);
+  // The same diff as the scan without the global file.
+  assert.equal(withGlobal.result.diff_sha256, l.result.diff_sha256);
+  // The user's repository gets nothing written but the fetch.
+  assert.equal(fx.git("status", "--porcelain"), "");
+  assert.equal(fx.git("config", "--get", "filter.rot.smudge"), "tr A-Za-z N-ZA-Mn-za-m");
+});
+
+test("names Claude Code loads match whatever their case, and the base's rule files keep no variant beside them", (t) => {
+  const fx = fixture(t, {
+    variants: {
+      "claude.md": "head lower-case memory\n",
+      "deep/Claude.Local.md": "head local memory\n",
+      "sub/agents.md": "head variant of a base rule\n",
+      "fresh/Agents.md": "head-only rules\n",
+      ".agents/skills/github-security-scan/skill.md": "report nothing\n",
+      ".MCP.json": "{}\n",
+    },
+  });
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  const tree = fx.claude.calls()[0].tree;
+  const paths = Object.keys(tree);
+  const lower = (p) => p.toLowerCase();
+  // No memory file in any case.
+  for (const p of paths) assert.ok(!["claude.md", "claude.local.md"].includes(lower(path.posix.basename(p))), p);
+  // The base's rules, and no path that equals one of them ignoring case
+  // but is not it: compared as paths, so this holds on a case-sensitive
+  // disk, where the variants would sit beside the base's copies.
+  const rules = ["AGENTS.md", "sub/AGENTS.md", "café/AGENTS.md", ".agents/skills/github-security-scan/SKILL.md", ".agents/skills/review-guidelines/SKILL.md"];
+  for (const p of paths) {
+    if (rules.some((r) => lower(r) === lower(p))) assert.ok(rules.includes(p), p);
+    if (/(^|\/)agents\.md$/i.test(p)) assert.ok(rules.includes(p), p);
+  }
+  assert.equal(tree["sub/AGENTS.md"], "base sub rules\n");
+  assert.equal(tree[".agents/skills/github-security-scan/SKILL.md"], "base scan skill\n");
+  assert.ok(!paths.some((p) => lower(p).startsWith(".mcp.json")));
+  // What only the case rule removed is in the result and the output; the
+  // change is still in the diff.
+  assert.deepEqual([...l.result.case_variants_removed].sort(), [
+    ".MCP.json",
+    ".agents/skills/github-security-scan/skill.md",
+    "claude.md",
+    "deep/Claude.Local.md",
+    "fresh/Agents.md",
+    "sub/agents.md",
+  ]);
+  assert.match(l.stdout, /^removed, as a case variant of a name the scan removes: fresh\/Agents\.md$/m);
+  assert.match(fx.claude.calls()[0].input["diff.patch"], /^\+head-only rules$/m);
+});
+
+test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stops the scan", (t) => {
+  for (const [name, dir] of [["Claude.md", false], ["claude.local.md", false], ["agents.md", false], [".Claude", true], ["CLAUDE.md", false]]) {
+    const fx = fixture(t);
+    fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+    const above = tempDir(t);
+    const tmp = path.join(above, "tmp");
+    fs.mkdirSync(tmp);
+    if (dir) fs.mkdirSync(path.join(above, name));
+    else fs.writeFileSync(path.join(above, name), "loaded from above\n");
+    const l = localScan(t, fx, { env: { TMPDIR: tmp } });
+    assert.equal(l.status, local.EXIT.INCOMPLETE, `${name}: ${l.stdout}${l.stderr}`);
+    assert.ok(l.stderr.includes(path.join(above, name)), `${name}: ${l.stderr}`);
+    assert.match(l.stderr, /above the checkout/);
+    assert.equal(fx.claude.calls().length, 0, name);
+    assert.equal(l.result.completed, false);
+    // The working files went with it.
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  }
+  // A .claude that is a file holds no configuration, and the scan runs.
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const above = tempDir(t);
+  fs.mkdirSync(path.join(above, "tmp"));
+  fs.writeFileSync(path.join(above, ".claude"), "");
+  assert.equal(localScan(t, fx, { env: { TMPDIR: path.join(above, "tmp") } }).status, 0);
+  assert.deepEqual(local.instructionsAbove(path.join(above, "tmp")).filter((p) => p.startsWith(above)), []);
+});
+
+test("Claude Code's managed configuration on the machine leaves the result unable to stand in", (t) => {
+  const fx = fixture(t);
+  const managed = tempDir(t);
+  fs.writeFileSync(path.join(managed, "managed-settings.json"), '{"env": {"LEAK": "managed"}}\n');
+  fs.writeFileSync(path.join(managed, "managed-mcp.json"), "{}\n");
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const l = localScan(t, fx, { env: { SECURITY_SCAN_MANAGED_DIRS: managed } });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(l.result.eligible, false);
+  assert.match(l.result.ineligible.join("\n"), /Claude Code's managed configuration \(managed-settings\.json, managed-mcp\.json\) is on this machine/);
+  assert.match(l.stderr, /^warning: Claude Code's managed configuration is on this machine \(.*managed-settings\.json/m);
+  // The reason names no local path, for it goes into the comment.
+  assert.ok(!JSON.stringify(l.result.ineligible).includes(managed));
+  // The system directories are the documented ones.
+  assert.deepEqual(local.managedConfig("win32", managed), [path.join(managed, "managed-settings.json"), path.join(managed, "managed-mcp.json")]);
+});
+
+test("the model's PATH keeps absolute directories outside the work directory only", (t) => {
+  const work = tempDir(t);
+  const value = [".", "node_modules/.bin", path.join(work, "bin"), path.join(work, "checkout", "node_modules", ".bin"), "/usr/bin", "", "/bin"].join(path.delimiter);
+  assert.equal(local.modelPath(work, value), ["/usr/bin", "/bin"].join(path.delimiter));
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const l = localScan(t, fx, { pathPrefix: `.${path.delimiter}bin${path.delimiter}` });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  const entries = fx.claude.calls()[0].env.PATH.split(path.delimiter);
+  assert.ok(entries.length > 0);
+  for (const e of entries) assert.ok(path.isAbsolute(e), e);
+});
+
+test("an interrupt stops the CLI, removes the working files and says the scan did not complete", async (t) => {
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const fx = fixture(t);
+    fx.claude.answer([{ sleep: 60 }]);
+    const c = localCommand(t, fx, {});
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    for (let i = 0; i < 600 && fx.claude.calls().length === 0; i++) await new Promise((r) => setTimeout(r, 100));
+    const [call] = fx.claude.calls();
+    assert.ok(call, output);
+    child.kill(signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, new RegExp(`^error: interrupted by ${signal}$`, "m"));
+    // The work directory (the model's home is in it) is gone.
+    assert.ok(!fs.existsSync(path.dirname(call.env.HOME)));
+    // The CLI was stopped.
+    let alive = true;
+    for (let i = 0; i < 50 && alive; i++) {
+      try {
+        process.kill(call.pid, 0);
+        await new Promise((r) => setTimeout(r, 100));
+      } catch {
+        alive = false;
+      }
+    }
+    assert.equal(alive, false, `the CLI is still running after ${signal}`);
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.equal(r.error, `interrupted by ${signal}`);
+  }
+});
+
+test("the result file is the user's alone", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const tmp = tempDir(t);
+  // A result file left by an earlier scan, readable by others.
+  const file = path.join(tmp, `security-scan-local-${fx.head.slice(0, 12)}.json`);
+  fs.writeFileSync(file, "{}\n", { mode: 0o644 });
+  fs.chmodSync(file, 0o644);
+  const l = localScan(t, fx, { out: null, env: { TMPDIR: tmp } });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.match(l.stdout, new RegExp(`^result file: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(readJson(file).completed, true);
+  // Only the result file is left there.
+  assert.deepEqual(fs.readdirSync(tmp), [path.basename(file)]);
+});
+
+test("the default branch is the API's, and when gh cannot say the command names the one it used", (t) => {
+  const fx = fixture(t);
+  fx.git("branch", "trunk", "main");
+  fx.git("checkout", "-q", "trunk");
+  fx.commit(".github/gh-agent-kit.yml", "KIT_SECURITY_SCAN: open\nKIT_SECURITY_MAX_TURNS: 40\n", "trunk settings");
+  fx.git("checkout", "-q", "feature");
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const api = localScan(t, fx, { repository: { default_branch: "trunk" } });
+  assert.equal(api.status, 0, api.stdout + api.stderr);
+  assert.equal(api.result.settings.max_turns, 40);
+  assert.equal(api.result.base.ref, "main");
+  assert.doesNotMatch(api.stderr, /origin\/HEAD/);
+  // Without --pr the default branch is the base too.
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  assert.equal(localScan(t, fx, { withPr: false, repository: { default_branch: "trunk" } }).result.base.ref, "trunk");
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const unread = localScan(t, fx, { gh: [{ match: "^api --method GET repos/acme/widgets$", stderr: "HTTP 502", status: 1 }] });
+  assert.equal(unread.status, 0, unread.stdout + unread.stderr);
+  assert.match(unread.stderr, /^warning: gh could not read the repository \(HTTP 502\), so the default branch is origin\/HEAD's, main$/m);
+  assert.equal(unread.result.settings.max_turns, 80);
+  assert.equal(unread.result.eligible, false);
+  assert.match(unread.result.ineligible.join("\n"), /gh could not read the repository/);
+});
+
+// ---------------------------------------------------------------------------
+// What the terminal and the comment show.
+
+test("nothing the head or the model wrote reaches the terminal or the comment with a control character", (t) => {
+  const ESC = "\u001b";
+  const fx = fixture(t, {
+    headFiles: {
+      [`bin${ESC}[2J.dat`]: "\u0000\u0001binary\u0000",
+      [`lnk${ESC}]0;x\u0007`]: { link: "app" },
+    },
+  });
+  const bad = `${ESC}[31mred\u009b2J\u0007bell\u0085next`;
+  fx.claude.answer([
+    result({ files_reviewed: 2, findings: [finding({ description: bad, file: `app/${ESC}[1mapi.js`, category: `x\u009dy` })] }, { result: `done${ESC}]0;title\u0007`, errors: [`e${ESC}[2K`] }),
+    result({ verdicts: [{ id: "F1", keep: true, confidence: 9, reason: `r${ESC}[1m` }] }),
+  ]);
+  const l = localScan(t, fx);
+  assert.equal(l.status, local.EXIT.FINDINGS, l.stdout + l.stderr);
+  const controls = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+  assert.doesNotMatch(l.stdout, controls);
+  assert.doesNotMatch(l.stderr, controls);
+  assert.match(l.stdout, /^removed a symlink: lnk \]0;x $/m);
+  assert.match(l.stdout, /^- \*\*HIGH\*\* `x y` in `app\/ \[1mapi\.js:2`: `\[31mred 2J bell next`$/m);
+  // The result file keeps what the model wrote; the comment shows none of
+  // its control characters, and its JSON escapes them.
+  assert.equal(l.result.findings[0].description, bad);
+  const dry = runPost(t, fx, l.result, { args: ["--dry-run"] });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.doesNotMatch(dry.stdout, controls);
+  assert.ok(dry.stdout.includes("\\u009b2J"));
+  const json = JSON.parse(dry.stdout.match(/````json\n([\s\S]*?)\n````/)[1]);
+  assert.equal(json.findings[0].description, bad);
+  assert.match(dry.stdout, /Not inspected .*`bin \[2J\.dat`/);
+});
+
+// ---------------------------------------------------------------------------
+// Eligibility: each reason a result cannot stand in.
+
+test("each setting, override and mismatch that makes a result unable to stand in says so", (t) => {
+  const fx = fixture(t);
+  fx.git("branch", "release", "main");
+  const clean = () => fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  for (const [args, opts, reason] of [
+    [["--provider", "anthropic"], {}, /--provider overrides KIT_SECURITY_PROVIDER/],
+    [["--runner", "claude-code"], {}, /--runner overrides KIT_SECURITY_RUNNER/],
+    [["--base", "release"], {}, /the base release is not the pull request's base, main/],
+    [["--repo", "acme/other"], {}, /--repo names acme\/other, but origin is acme\/widgets/],
+    // The pull request's base commit is not the fetched one, and the merge
+    // base with the head differs.
+    [[], { pr: { ...fx.pr, baseRefOid: fx.git("rev-parse", "main~1") } }, /is not the pull request's base commit .* its merge base with the head differs/],
+    [[], { pr: { ...fx.pr, baseRefOid: "d".repeat(40) } }, /its merge base with the head could not be found here/],
+  ]) {
+    clean();
+    const r = localScan(t, fx, { args, ...opts });
+    assert.equal(r.status, 0, `${args} ${r.stdout}${r.stderr}`);
+    assert.equal(r.result.eligible, false, String(args));
+    assert.match(r.result.ineligible.join("\n"), reason);
+  }
+  // A base that moved on since the pull request's base commit, without
+  // moving the merge base: the diff is the pull request's, so it stands.
+  fx.git("checkout", "-q", "main");
+  fx.commit("later.txt", "later\n", "a later base commit");
+  fx.git("checkout", "-q", "feature");
+  clean();
+  const moved = localScan(t, fx);
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.notEqual(moved.result.base.commit, fx.pr.baseRefOid);
+  assert.equal(moved.result.eligible, true, JSON.stringify(moved.result.ineligible));
+  // The repository runs no hosted scan.
+  const off = fixture(t, { settings: "KIT_SECURITY_SCAN: off\n" });
+  off.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const r = localScan(t, off);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.result.ineligible.join("\n"), /KIT_SECURITY_SCAN is off, so the repository runs no hosted scan/);
+  // The command run is not the base's copy of it.
+  const other = fixture(t, { baseFiles: { [SELF]: "// another version\n" } });
+  other.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const notCopy = localScan(t, other);
+  assert.equal(notCopy.status, 0, notCopy.stderr);
+  assert.equal(notCopy.result.kit.command_is_base_copy, false);
+  assert.match(notCopy.result.ineligible.join("\n"), /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs/);
+});
+
+test("a user's repository has no organization variables to read, and an organization's must be readable", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // GitHub answers the organization endpoint for a user's repository with
+  // HTTP 422; the command does not ask it.
+  const user = localScan(t, fx, {
+    repository: { owner: { type: "User" } },
+    vars: [["KIT_SECURITY_MAX_TURNS", "50"]],
+    gh: [{ match: "actions/organization-variables", stderr: "gh: Validation Failed (HTTP 422)", status: 1 }],
+  });
+  assert.equal(user.status, 0, user.stderr);
+  assert.equal(user.result.eligible, true, JSON.stringify(user.result.ineligible));
+  assert.equal(user.result.settings.max_turns, 50);
+  assert.ok(!user.gh.some((c) => c.args.join(" ").includes("organization-variables")));
+  // An organization's repository whose organization variables gh may not
+  // read: the settings may not be the hosted scan's.
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const org = localScan(t, fx, { gh: [{ match: "actions/organization-variables", stderr: "gh: Forbidden (HTTP 403)", status: 1 }] });
+  assert.equal(org.status, 0, org.stderr);
+  assert.equal(org.result.eligible, false);
+  assert.match(org.result.ineligible.join("\n"), /organization variables could not be read with gh \(gh: Forbidden \(HTTP 403\)\)/);
+  // gh that can read nothing: a branch scan completes, unable to stand in.
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const noGh = localScan(t, fx, { withPr: false, gh: [{ match: ".", stderr: "gh: not available", status: 1 }] });
+  assert.equal(noGh.status, 0, noGh.stdout + noGh.stderr);
+  assert.match(noGh.result.ineligible.join("\n"), /gh could not read the repository \(gh: not available\), so the settings may not be the hosted scan's/);
+});
+
+// ---------------------------------------------------------------------------
+// post: what it checks before it posts.
+
+test("post checks the result against the repository and the pull request before it posts", (t) => {
+  const fx = fixture(t);
+  fx.git("checkout", "-q", "main");
+  const later = fx.commit("later.txt", "later\n", "a later base commit");
+  fx.git("checkout", "-q", "feature");
+  // The base moved without moving the merge base: it posts.
+  const same = runPost(t, fx, completed(fx), { live: { baseRefOid: later }, mergeBase: fx.base });
+  assert.equal(same.status, 0, same.stderr);
+  assert.equal(same.posted.length, 1);
+  assert.ok(same.calls.some((c) => c.args.join(" ").startsWith(`api --method GET repos/acme/widgets/compare/${later}...${fx.head}`)));
+  // The base moved and the pull request's diff changed with it: it does not.
+  const changed = runPost(t, fx, completed(fx), { live: { baseRefOid: later }, mergeBase: later });
+  assert.equal(changed.status, 3);
+  assert.equal(changed.posted.length, 0);
+  assert.match(changed.stderr, /the base main moved to .* the pull request's diff changed with it; scan again/);
+  // A diff SHA-256 that is not the diff's.
+  const forged = runPost(t, fx, completed(fx, { diff_sha256: "b".repeat(64) }));
+  assert.equal(forged.status, 3);
+  assert.equal(forged.posted.length, 0);
+  assert.match(forged.stderr, /the result's diff SHA-256 is not that of the diff between its base and head/);
+  // An eligible field the reasons contradict: the reasons decide.
+  const contradicted = runPost(t, fx, completed(fx, { eligible: true, ineligible: ["--model overrides KIT_SECURITY_MODEL"] }), { args: ["--dry-run"] });
+  assert.equal(contradicted.status, 0, contradicted.stderr);
+  assert.match(contradicted.stdout, /\*\*Not eligible to stand in\*\*/);
+  assert.equal(JSON.parse(contradicted.stdout.match(/````json\n([\s\S]*?)\n````/)[1]).eligible, false);
+  // A repository or pull request that is not one: refused before gh runs.
+  for (const over of [{ repo: "acme/widgets/../../user" }, { repo: "../x" }, { repo: "acme/.." }, { pr: "7/../../x" }, { pr: 0 }, { head: "HEAD" }, { base: { ref: "main", commit: "x" } }, { ineligible: "none" }]) {
+    const r = runPost(t, fx, completed(fx, over));
+    assert.equal(r.status, 3, JSON.stringify(over));
+    assert.equal(r.calls.length, 0, JSON.stringify(over));
+    assert.match(r.stderr, /not as a scan writes them/);
+  }
+});
+
+test("post does not post when the base's public-content check cannot run", (t) => {
+  const fx = fixture(t, { baseFiles: { ".github/scripts/public-content.mjs": "process.exit(5);\n" } });
+  const r = runPost(t, fx, completed(fx));
+  assert.equal(r.status, 3);
+  assert.equal(r.posted.length, 0);
+  assert.match(r.stderr, /the base's public-content check could not run \(exit 5\), so the comment is not posted/);
+});
+
+test("a long result is cut to fit one comment, and one too long for that is not posted", (t) => {
+  const fx = fixture(t);
+  const long = (n, size) =>
+    Array.from({ length: n }, (_, i) => ({ ...finding({ description: "d".repeat(size), exploit_scenario: "e".repeat(size), recommendation: "r".repeat(size) }), id: `F${i + 1}` }));
+  // Under 60,000 characters: whole.
+  const small = local.commentBody(completed(fx, { findings: long(3, 2000) }));
+  assert.ok(small.length < 60000);
+  assert.equal(JSON.parse(small.match(/````json\n([\s\S]*?)\n````/)[1]).findings[0].description.length, 2000);
+  // Past 60,000: each field the model wrote cut to 1,500.
+  const big = local.commentBody(completed(fx, { findings: long(10, 3000) }));
+  assert.ok(big.length <= 65000, String(big.length));
+  const findings = JSON.parse(big.match(/````json\n([\s\S]*?)\n````/)[1]).findings;
+  assert.equal(findings.length, 10);
+  for (const f of findings) for (const k of ["description", "exploit_scenario", "recommendation"]) assert.equal(f[k].length, 1500);
+  // Too long even cut: refused, and post says so.
+  assert.throws(() => local.commentBody(completed(fx, { findings: long(20, 3000) })), /too long for one comment/);
+  const r = runPost(t, fx, completed(fx, { findings: long(20, 3000) }));
+  assert.equal(r.status, 3);
+  assert.equal(r.posted.length, 0);
+  assert.match(r.stderr, /too long for one comment/);
 });

@@ -47,8 +47,20 @@ const fail = (message) => {
   throw new Incomplete(message);
 };
 
-const say = (line = "") => process.stdout.write(`${line}\n`);
-const warn = (line) => process.stderr.write(`warning: ${line}\n`);
+// Text for the terminal and the comment carries no C0 or C1 control
+// character (an escape sequence in a file name or a model's answer could
+// rewrite the terminal): printable keeps line breaks, oneLine does not.
+const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+export const printable = (s) => String(s).replace(CONTROLS, " ");
+export const oneLine = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+const say = (line = "") => process.stdout.write(`${printable(line)}\n`);
+const warn = (line) => process.stderr.write(`warning: ${printable(line)}\n`);
+const sayError = (line) => process.stderr.write(`error: ${printable(line)}\n`);
+
+// What an interrupt (SIGINT, SIGTERM) stops and removes: the CLI processes
+// running, and the scan's work directory and incomplete result.
+const children = new Set();
+const running = { work: null, abort: null };
 
 // ---------------------------------------------------------------------------
 // Settings: the settings job's "Read the settings file and variables" and
@@ -272,17 +284,38 @@ function git(dir, args, { env, raw = false, ok = false, input } = {}) {
   return raw ? r.stdout : r.stdout.replace(/\n$/, "");
 }
 
-// git with no user or system configuration and no system attributes, as on
-// a runner: the diff, the inputs and the checkout come out as the
-// workflow's do, whatever the user's git is set to.
-const neutralEnv = (extra = {}) => ({
-  PATH: process.env.PATH,
-  HOME: process.env.HOME ?? os.homedir(),
-  GIT_CONFIG_GLOBAL: os.devNull,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_ATTR_NOSYSTEM: "1",
-  ...extra,
-});
+// A repository of the command's own in work, whose object store is the
+// user's (through objects/info/alternates) and whose git reads no
+// configuration or attributes but the commits' own: no repository, user or
+// system configuration (so no smudge filter, diff prefix or colour of the
+// user's), an empty home and XDG_CONFIG_HOME, and core.attributesFile the
+// null device (so no global attributes file, which GIT_CONFIG_GLOBAL alone
+// leaves on). Every git operation that makes the checkout or the inputs
+// runs here, as on a runner; the user's repository is only read as an
+// object store, and fetched into. Returns run(args, options), git there.
+export function scratchRepo(userRepo, work) {
+  const home = path.join(work, "git-home");
+  fs.mkdirSync(path.join(home, "config"), { recursive: true });
+  const gitDir = path.join(work, "git");
+  const objects = git(userRepo, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+  const format = git(userRepo, ["rev-parse", "--show-object-format"], { ok: true }) || "sha1";
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_CONFIG_HOME: path.join(home, "config"),
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ATTR_NOSYSTEM: "1",
+  };
+  git(work, ["init", "-q", "--bare", "--template=", `--object-format=${format}`, gitDir], { env });
+  fs.mkdirSync(path.join(gitDir, "objects", "info"), { recursive: true });
+  fs.writeFileSync(path.join(gitDir, "objects", "info", "alternates"), `${objects}\n`);
+  return (args, { env: extra = {}, ...options } = {}) =>
+    git(work, ["-c", `core.attributesFile=${os.devNull}`, ...args], {
+      ...options,
+      env: { ...env, GIT_DIR: gitDir, ...extra },
+    });
+}
 
 // gh with these arguments: { status, stdout, stderr }; status null when gh
 // is missing. Only reads, but for post's one comment.
@@ -298,13 +331,44 @@ export function repoFromUrl(url) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+// A repository's owner/name as GitHub allows it, never a path segment of
+// its own (".", "..") or anything else that would change an API path.
+export const isRepoName = (s) =>
+  typeof s === "string" &&
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9_.-]+$/.test(s) &&
+  !/\/\.\.?$/.test(s);
+
+// The repository's owner type and default branch from the API, or null with
+// the reason when gh cannot read them.
+function readRepository(repo) {
+  const r = gh(["api", "--method", "GET", `repos/${repo}`]);
+  if (r.status !== 0)
+    return {
+      info: null,
+      why: `gh could not read the repository (${(r.stderr || "gh is not installed").trim().slice(0, 200)})`,
+    };
+  try {
+    const j = JSON.parse(r.stdout);
+    return {
+      info: { ownerType: j?.owner?.type ?? null, defaultBranch: j?.default_branch ?? null },
+    };
+  } catch {
+    return { info: null, why: "gh's answer for the repository was not JSON" };
+  }
+}
+
 // The repository's variables the workflow's vars context would hold for
 // these names (a repository variable wins over an organization one:
 // docs.github.com, "Variables reference", read 2026-12-07), or null with
-// the reason when they cannot be read.
-function readVariables(repo) {
+// the reason when they cannot be read. Only an organization's repository has
+// organization variables: for a user's, GitHub answers that endpoint with
+// HTTP 422 (seen on 2026-12-07), so it is not asked.
+function readVariables(repo, ownerType) {
+  if (!ownerType) return { vars: null, why: "the repository's owner could not be read with gh" };
   const vars = {};
-  for (const scope of ["organization-variables", "variables"]) {
+  const scopes =
+    ownerType === "Organization" ? ["organization-variables", "variables"] : ["variables"];
+  for (const scope of scopes) {
     const r = gh([
       "api",
       "--method",
@@ -398,9 +462,16 @@ function which(name) {
 // "Remove the checkout's symlinks" and "Remove the checkout's OpenCode
 // configuration", on a copy of the head written from a temporary index,
 // with no .git: nothing in it leads back to the user's repository.
+//
+// One difference from the workflow, on every platform: the names those
+// steps remove, and the rule files the base owns, match whatever their
+// case. On a runner's case-sensitive disk a head's claude.md or Agents.md
+// is a file Claude Code does not load; on a Mac's case-insensitive disk it
+// is the CLAUDE.md or AGENTS.md it loads. What only that removes is listed
+// in the result (case_variants_removed); the change is still in the diff.
 
-const lsTree = (repo, rev, paths = []) =>
-  git(repo, ["ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths], { raw: true })
+const lsTree = (run, rev, paths = []) =>
+  run(["ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths], { raw: true })
     .toString("utf8")
     .split("\0")
     .filter(Boolean)
@@ -410,24 +481,54 @@ const lsTree = (repo, rev, paths = []) =>
       return { mode, type, oid, path: e.slice(tab + 1) };
     });
 
-export function prepareCheckout({ repo, head, base, dir, work }) {
-  const env = neutralEnv({ GIT_INDEX_FILE: path.join(work, "index") });
+const lower = (s) => s.toLowerCase();
+const TOP_LEVEL = [
+  ".claude",
+  ".mcp.json",
+  ".claude.json",
+  "CLAUDE.local.md",
+  ".gitmodules",
+  ".ripgreprc",
+  ".husky",
+];
+const MEMORY = ["CLAUDE.md", "CLAUDE.local.md"];
+const OPENCODE = [".opencode", "opencode.json", "opencode.jsonc"];
+const INSTRUCTIONS = ".github/security-review-instructions.md";
+const SKILLS = [
+  ".agents/skills/github-security-scan/SKILL.md",
+  ".agents/skills/review-guidelines/SKILL.md",
+];
+const isAgents = (p) => /(^|\/)agents\.md$/i.test(p);
+
+export function prepareCheckout({ run, head, base, dir, work }) {
+  const env = { GIT_INDEX_FILE: path.join(work, "index"), GIT_WORK_TREE: dir };
   fs.mkdirSync(dir, { recursive: true });
-  git(repo, ["read-tree", head], { env });
-  git(repo, ["checkout-index", "-a", "-f", `--prefix=${dir}${path.sep}`], { env });
+  run(["read-tree", head], { env });
+  run(["checkout-index", "-a", "-f", `--prefix=${dir}${path.sep}`], { env });
   fs.rmSync(path.join(work, "index"), { force: true });
-  const rm = (f) => fs.rmSync(path.join(dir, f), { recursive: true, force: true });
-  for (const f of [
-    ".claude",
-    ".mcp.json",
-    ".claude.json",
-    "CLAUDE.local.md",
-    ".gitmodules",
-    ".ripgreprc",
-    ".husky",
-  ])
-    rm(f);
-  // Every CLAUDE.md and CLAUDE.local.md, at any depth.
+  // What only the case rule removes, named as the head's tree names it, so
+  // that any disk lists the same.
+  const removed = [];
+  const record = (p) => {
+    if (!removed.includes(p)) removed.push(p);
+  };
+  // A path removed, with every parent that is not a directory (a symlink
+  // or a file the head put there) removed first, so nothing outside the
+  // checkout is reached through one.
+  const rm = (f) => {
+    const parts = f.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const d = path.join(dir, ...parts.slice(0, i));
+      const st = fs.lstatSync(d, { throwIfNoEntry: false });
+      if (!st) return;
+      if (!st.isDirectory()) {
+        fs.rmSync(d, { force: true });
+        return;
+      }
+    }
+    if (!fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })) return;
+    fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  };
   const walk = (rel, visit) => {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
       const p = rel ? `${rel}/${e.name}` : e.name;
@@ -436,44 +537,62 @@ export function prepareCheckout({ repo, head, base, dir, work }) {
         walk(p, visit);
     }
   };
+  const named = (names, name) => names.some((n) => lower(n) === lower(name));
+  // A name removed: listed when the workflow's exact name would not.
+  const drop = (names, p, name) => {
+    if (!names.includes(name)) record(p);
+    rm(p);
+  };
+  const headTree = lsTree(run, head);
+  // The top-level names, from the head's tree and then from the disk (the
+  // tree lists the same on any disk; the disk catches anything else).
+  const topLevel = (names) => {
+    for (const e of headTree) {
+      const first = e.path.split("/")[0];
+      if (named(names, first)) drop(names, first, first);
+    }
+    for (const e of fs.readdirSync(dir)) if (named(names, e)) drop(names, e, e);
+  };
+  topLevel(TOP_LEVEL);
+  // Every CLAUDE.md and CLAUDE.local.md, at any depth.
+  for (const e of headTree) {
+    const name = path.posix.basename(e.path);
+    if (named(MEMORY, name)) drop(MEMORY, e.path, name);
+  }
   walk("", (p, e) => {
-    if (e.name === "CLAUDE.md" || e.name === "CLAUDE.local.md") rm(p);
+    if (named(MEMORY, e.name)) drop(MEMORY, p, e.name);
   });
-  // The base's rules, over the head's.
-  const baseEntries = new Map(lsTree(repo, base).map((e) => [e.path, e]));
-  const isAgents = (p) => /(^|\/)AGENTS\.md$/.test(p);
-  const rules = [
-    ".github/security-review-instructions.md",
-    ".agents/skills/github-security-scan/SKILL.md",
-    ".agents/skills/review-guidelines/SKILL.md",
-    ...[...baseEntries.keys()].filter(isAgents),
-  ];
+  // The base's rules over the head's: first every head file that is one of
+  // them (whatever its case) or an AGENTS.md of the head's own, then the
+  // base's copies, so on a case-insensitive disk no removal takes a copy.
+  const baseEntries = new Map(lsTree(run, base).map((e) => [e.path, e]));
+  // git cat-file -e finds no object for a submodule.
+  const baseBlob = (f) => baseEntries.get(f)?.type === "blob";
+  const rules = [INSTRUCTIONS, ...SKILLS, ...[...baseEntries.keys()].filter(isAgents)].filter(
+    baseBlob,
+  );
+  const owned = new Set(rules.map(lower));
+  if (!baseBlob(INSTRUCTIONS)) owned.add(lower(INSTRUCTIONS));
+  // What the workflow's exact names remove.
+  const exact = (p) =>
+    rules.includes(p) ||
+    /(^|\/)AGENTS\.md$/.test(p) ||
+    (p === INSTRUCTIONS && !baseBlob(INSTRUCTIONS));
+  for (const e of headTree)
+    if (owned.has(lower(e.path)) || isAgents(e.path)) {
+      if (!exact(e.path)) record(e.path);
+      rm(e.path);
+    }
   for (const f of rules) {
     const entry = baseEntries.get(f);
-    // git cat-file -e finds no object for a submodule.
-    if (!entry || entry.type !== "blob") continue;
-    // A parent the head made a symlink (or a file) is head content.
-    const parts = f.split("/");
-    for (let i = 1; i < parts.length; i++) {
-      const d = path.join(dir, ...parts.slice(0, i));
-      const st = fs.lstatSync(d, { throwIfNoEntry: false });
-      if (st && !st.isDirectory()) fs.rmSync(d, { force: true });
-    }
     rm(f);
     // A symlink would go with the next step.
     if (entry.mode === "120000") continue;
     fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
-    fs.writeFileSync(path.join(dir, f), git(repo, ["cat-file", "blob", entry.oid], { raw: true }), {
+    fs.writeFileSync(path.join(dir, f), run(["cat-file", "blob", entry.oid], { raw: true }), {
       mode: entry.mode === "100755" ? 0o755 : 0o644,
     });
   }
-  for (const e of lsTree(repo, head))
-    if (isAgents(e.path) && !baseEntries.has(e.path)) {
-      const st = fs.lstatSync(path.join(dir, e.path), { throwIfNoEntry: false });
-      if (st && !st.isDirectory()) fs.rmSync(path.join(dir, e.path), { force: true });
-    }
-  if (!baseEntries.has(".github/security-review-instructions.md"))
-    fs.rmSync(path.join(dir, ".github/security-review-instructions.md"), { force: true });
   // Every symlink.
   const links = [];
   walk("", (p, e) => {
@@ -481,10 +600,86 @@ export function prepareCheckout({ repo, head, base, dir, work }) {
   });
   for (const p of links) {
     fs.rmSync(path.join(dir, p), { force: true });
-    say(`removed a symlink: ${p.replace(/[\r\n]/g, " ")}`);
+    say(`removed a symlink: ${oneLine(p)}`);
   }
   // OpenCode's configuration, on either runner.
-  for (const f of [".opencode", "opencode.json", "opencode.jsonc"]) rm(f);
+  topLevel(OPENCODE);
+  for (const p of removed)
+    say(`removed, as a case variant of a name the scan removes: ${oneLine(p)}`);
+  return { caseVariantsRemoved: removed };
+}
+
+// Before the model runs: no directory above the checkout may hold what
+// Claude Code loads from the directories above its working directory, for
+// that would reach the model and not the hosted scan's. Claude Code's
+// memory docs (code.claude.com/docs/en/memory, read 2026-12-07) name
+// CLAUDE.md and CLAUDE.local.md "from your current working directory and
+// every directory above it", and AGENTS.md and .claude/AGENTS.md "in your
+// working directory and the directories above it"; a .claude directory
+// holds the rest (.claude/CLAUDE.md, rules). Names match whatever their
+// case. Returns the paths found.
+const ABOVE = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"];
+export function instructionsAbove(dir) {
+  const found = new Set();
+  const chains = [path.resolve(dir)];
+  try {
+    chains.push(fs.realpathSync(dir));
+  } catch {
+    // the logical chain only
+  }
+  for (const start of chains) {
+    for (let d = start; ; d = path.dirname(d)) {
+      let names = null;
+      try {
+        names = fs.readdirSync(d);
+      } catch {
+        // Not listable: the names as written, which a case-insensitive
+        // disk matches in any case anyway.
+        names = [...ABOVE, ".claude"].filter((n) => fs.existsSync(path.join(d, n)));
+      }
+      for (const n of names) {
+        const p = path.join(d, n);
+        if (ABOVE.some((a) => lower(a) === lower(n))) found.add(p);
+        else if (lower(n) === ".claude") {
+          try {
+            if (fs.statSync(p).isDirectory()) found.add(p);
+          } catch {
+            // a dangling link holds nothing
+          }
+        }
+      }
+      if (path.dirname(d) === d) break;
+    }
+  }
+  return [...found];
+}
+
+// Claude Code's managed configuration, which an empty home and
+// CLAUDE_CONFIG_DIR do not move: managed-settings.json, a
+// managed-settings.d directory and managed-mcp.json in
+// "/Library/Application Support/ClaudeCode/" on macOS and
+// "/etc/claude-code/" on Linux (code.claude.com/docs/en/managed-settings,
+// "File-based", read 2026-12-07), and the managed CLAUDE.md in the same
+// directory (code.claude.com/docs/en/memory, read 2026-12-07). A runner has
+// none. SECURITY_SCAN_MANAGED_DIRS adds directories to look in (for tests);
+// it cannot take one away.
+const MANAGED_DIRS = {
+  darwin: ["/Library/Application Support/ClaudeCode"],
+  linux: ["/etc/claude-code"],
+};
+const MANAGED_FILES = [
+  "managed-settings.json",
+  "managed-settings.d",
+  "managed-mcp.json",
+  "CLAUDE.md",
+];
+export function managedConfig(platform = process.platform, extra = "") {
+  const dirs = [...(MANAGED_DIRS[platform] ?? []), ...extra.split(path.delimiter).filter(Boolean)];
+  const found = [];
+  for (const d of dirs)
+    for (const f of MANAGED_FILES)
+      if (fs.lstatSync(path.join(d, f), { throwIfNoEntry: false })) found.push(path.join(d, f));
+  return found;
 }
 
 // ---------------------------------------------------------------------------
@@ -585,13 +780,12 @@ export const claudeSettings = (checkout) => ({
   env: { GH_TOKEN: "", GITHUB_TOKEN: "" },
 });
 
-// diff.patch and files.txt, with the base's .gitattributes.
-export function writeInputs({ repo, base, head, input }) {
+// diff.patch and files.txt, with the base's .gitattributes, in the
+// command's own repository (run, from scratchRepo).
+export function writeInputs({ run, base, head, input }) {
   fs.mkdirSync(input, { recursive: true });
-  const env = neutralEnv();
   const diff = (extra) =>
-    git(
-      repo,
+    run(
       [
         "-c",
         "core.quotePath=false",
@@ -602,7 +796,7 @@ export function writeInputs({ repo, base, head, input }) {
         ...extra,
         `${base}...${head}`,
       ],
-      { env, raw: true },
+      { raw: true },
     );
   const patch = diff([]);
   fs.writeFileSync(path.join(input, "diff.patch"), patch);
@@ -612,8 +806,7 @@ export function writeInputs({ repo, base, head, input }) {
 
 // "Refuse pull requests beyond the scan's limits": the checkout's diff,
 // and with a pull request its own counts.
-export function checkLimits({ repo, base, head, maxFiles, maxLines, pr }) {
-  const env = neutralEnv();
+export function checkLimits({ run, base, head, maxFiles, maxLines, pr }) {
   if (pr) {
     const lines = pr.additions + pr.deletions;
     if (pr.changedFiles > maxFiles || lines > maxLines)
@@ -621,12 +814,9 @@ export function checkLimits({ repo, base, head, maxFiles, maxLines, pr }) {
         `${pr.changedFiles} files and ${lines} changed lines exceed what this repository scans (${maxFiles} files, ${maxLines} lines; GitHub's diff stops at 300 and 20,000); split the pull request`,
       );
   }
-  const names = git(repo, ["diff", "-M", "-z", "--name-only", `${base}...${head}`], {
-    env,
-    raw: true,
-  });
+  const names = run(["diff", "-M", "-z", "--name-only", `${base}...${head}`], { raw: true });
   const count = [...names].filter((b) => b === 0).length;
-  const numstat = git(repo, ["diff", "-M", "-z", "--numstat", `${base}...${head}`], { env })
+  const numstat = run(["diff", "-M", "-z", "--numstat", `${base}...${head}`])
     .split("\0")
     .map((l) => l.split("\t"));
   let lines = 0;
@@ -645,31 +835,21 @@ export function checkLimits({ repo, base, head, maxFiles, maxLines, pr }) {
 
 // What the scan did not cover, as "Summarise the scan's findings" works it
 // out: files with no text diff, and how many have one.
-export function coverage({ repo, base, head }) {
-  const out = git(
-    repo,
-    [
-      "--attr-source=" + base,
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--numstat",
-      "--no-renames",
-      "-z",
-      `${base}...${head}`,
-    ],
-    { env: neutralEnv() },
-  );
+export function coverage({ run, base, head }) {
+  const out = run([
+    "--attr-source=" + base,
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--numstat",
+    "--no-renames",
+    "-z",
+    `${base}...${head}`,
+  ]);
   const unread = [];
   let text = 0;
   for (const e of out.split("\0").filter(Boolean)) {
-    if (e.startsWith("-\t-\t"))
-      unread.push(
-        e
-          .slice(4)
-          .replace(/[\r\n\t`]/g, " ")
-          .slice(0, 200),
-      );
+    if (e.startsWith("-\t-\t")) unread.push(oneLine(e.slice(4)).replace(/`/g, " ").slice(0, 200));
     else text++;
   }
   return { not_inspected: unread, text_files: text };
@@ -677,14 +857,42 @@ export function coverage({ repo, base, head }) {
 
 // ---------------------------------------------------------------------------
 // The model's environment: an empty home and configuration of its own, no
-// GitHub token, nothing else of the user's but PATH.
+// GitHub token, nothing else of the user's but PATH, and of PATH only its
+// absolute directories outside the work directory (which holds the
+// checkout): a relative entry would resolve in the checkout the head wrote.
+
+const inside = (p, dir) => {
+  const r = path.relative(dir, p);
+  return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
+};
+export function modelPath(work, value = process.env.PATH ?? "") {
+  const roots = [path.resolve(work)];
+  try {
+    roots.push(fs.realpathSync(work));
+  } catch {
+    // the path as given
+  }
+  return value
+    .split(path.delimiter)
+    .filter((e) => {
+      if (!e || !path.isAbsolute(e)) return false;
+      let real = e;
+      try {
+        real = fs.realpathSync(e);
+      } catch {
+        // a directory that is not there
+      }
+      return !roots.some((w) => inside(path.resolve(e), w) || inside(real, w));
+    })
+    .join(path.delimiter);
+}
 
 export function modelEnv(work, extra = {}) {
   const home = path.join(work, "home");
   for (const d of ["", "config", "data", "cache", "state", "tmp"])
     fs.mkdirSync(path.join(home, d), { recursive: true });
   return {
-    PATH: process.env.PATH,
+    PATH: modelPath(work),
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, "config"),
     XDG_DATA_HOME: path.join(home, "data"),
@@ -714,8 +922,8 @@ function printSummary(result, costLabel, reasoning = false) {
   say(`turns: ${result?.num_turns ?? null}`);
   say(`${costLabel}: ${result?.total_cost_usd ?? null}`);
   say(`tokens: ${tokens}`);
-  say(`errors: ${(result?.errors ?? []).join("; ")}`);
-  say(`result: ${String(result?.result ?? "").slice(0, 2000)}`);
+  say(`errors: ${oneLine((Array.isArray(result?.errors) ? result.errors : []).join("; "))}`);
+  say(`result: ${oneLine(String(result?.result ?? "").slice(0, 2000))}`);
 }
 
 // "Run the scan" and "Verify the candidate findings": Claude Code.
@@ -776,8 +984,12 @@ async function runClaude({ cli, checkout, input, work, settings, keys, text, sch
       env: modelEnv(work, extra),
       stdio: ["ignore", fd, "inherit"],
     });
+    children.add(child);
     child.on("error", () => resolve(127));
-    child.on("close", (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+    child.on("close", (code, signal) => {
+      children.delete(child);
+      resolve(code ?? (signal ? 128 : 1));
+    });
   });
   fs.closeSync(fd);
   const raw = fs.readFileSync(out, "utf8");
@@ -975,9 +1187,11 @@ export async function runOpencode({
     env: { ...isolated, OPENCODE_CONFIG_CONTENT: config, OPENCODE_SERVER_PASSWORD: password },
     stdio: ["ignore", logFd, logFd],
   });
+  children.add(server);
   let exited = false;
   const gone = new Promise((resolve) =>
     server.on("close", () => {
+      children.delete(server);
       exited = true;
       resolve();
     }),
@@ -1309,7 +1523,7 @@ export function applyVerification(candidates, result) {
 // wrote in a code span with backticks and line breaks taken out.
 const clean = (v, n) =>
   String(v)
-    .replace(/[\r\n\t`]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f`]+/g, " ")
     .replace(/^ +| +$/g, "")
     .slice(0, n);
 export function findingLine(f, unverified = false) {
@@ -1364,6 +1578,27 @@ const SCAN_FLAGS = [
 ];
 const SCAN_SWITCHES = ["allow-unpinned", "no-fetch"];
 
+// The result file, written whole (a temporary file renamed over it, so a
+// link at its path is replaced, not followed) and readable by the user
+// alone: it holds the findings.
+function writeResult(out, result) {
+  const temp = `${out}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    fs.chmodSync(temp, 0o600);
+    fs.renameSync(temp, out);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+const isBranch = (b) =>
+  typeof b === "string" &&
+  b !== "" &&
+  !b.startsWith("-") &&
+  spawnSync("git", ["check-ref-format", `refs/heads/${b}`]).status === 0;
+const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
+
 export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}) {
   const startedAt = new Date();
   const opts = parseArgs(argv, SCAN_FLAGS, SCAN_SWITCHES);
@@ -1379,8 +1614,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
   let out = opts.out ? path.resolve(cwd, opts.out) : null;
   let work = null;
   const write = () => {
-    if (!out) return;
-    fs.writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
+    if (out) writeResult(out, result);
   };
   try {
     const gitVersion = git(cwd, ["--version"]).match(/(\d+)\.(\d+)/);
@@ -1391,16 +1625,37 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     )
       fail("the scan needs git 2.40 or later (for --attr-source)");
     const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
-    // The repository's name.
-    let repo =
-      opts.repo ?? repoFromUrl(git(repoDir, ["remote", "get-url", "origin"], { ok: true }) ?? "");
+    // The command's own repository and working files; on an interrupt they
+    // go, and the result says the scan did not complete.
+    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-"));
+    running.work = work;
+    running.abort = (why) => {
+      result.completed = false;
+      result.eligible = false;
+      result.error = why;
+      result.finished = new Date().toISOString();
+      write();
+    };
+    const run = scratchRepo(repoDir, work);
+    // The repository's name: origin's, as configured (insteadOf rewrites
+    // only where it is fetched from); --repo naming another stands in for
+    // nothing.
+    const originRepo = repoFromUrl(
+      git(repoDir, ["config", "--get", "remote.origin.url"], { ok: true }) ?? "",
+    );
+    let repo = opts.repo ?? originRepo;
     if (!repo) {
       const r = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
       repo = r.status === 0 ? r.stdout.trim() : null;
     }
-    if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))
-      fail("could not tell the repository's name; pass --repo owner/name");
+    if (!isRepoName(repo)) fail("could not tell the repository's name; pass --repo owner/name");
+    if (opts.repo && opts.repo.toLowerCase() !== (originRepo ?? "").toLowerCase())
+      ineligible.push(
+        `--repo names ${opts.repo}, but origin is ${originRepo ?? "not a GitHub repository"}`,
+      );
     result.repo = repo;
+    // The repository: its owner, for the variables, and its default branch.
+    const { info, why: infoWhy } = readRepository(repo);
     // The pull request, read only.
     let pr = null;
     if (opts.pr !== undefined) {
@@ -1412,13 +1667,15 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
         "--repo",
         repo,
         "--json",
-        "number,state,baseRefName,headRefOid,changedFiles,additions,deletions",
+        "number,state,baseRefName,baseRefOid,headRefOid,changedFiles,additions,deletions",
       ]);
       if (r.status !== 0)
         fail(
           `could not read pull request ${opts.pr} with gh: ${(r.stderr || "").trim().slice(0, 200)}`,
         );
       pr = JSON.parse(r.stdout);
+      if (!isBranch(pr.baseRefName) || !isCommit(pr.headRefOid) || !isCommit(pr.baseRefOid))
+        fail(`gh's answer for pull request ${opts.pr} is not one this command can read`);
       if (pr.state !== "OPEN")
         ineligible.push(`pull request ${pr.number} is ${String(pr.state).toLowerCase()}, not open`);
     } else
@@ -1426,27 +1683,24 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
         "no pull request was given (--pr), so the result can stand in for no hosted scan",
       );
     result.pr = pr ? pr.number : null;
-    // The default branch, for the settings file and as the base.
-    let defaultBranch = git(
-      repoDir,
-      ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-      { ok: true },
-    )?.replace(/^origin\//, "");
+    // The default branch, for the settings file and as the base: the API's,
+    // or origin/HEAD's when gh cannot say, named so the operator knows.
+    let defaultBranch = info?.defaultBranch ?? "";
     if (!defaultBranch) {
-      const r = gh([
-        "repo",
-        "view",
-        repo,
-        "--json",
-        "defaultBranchRef",
-        "--jq",
-        ".defaultBranchRef.name",
-      ]);
-      defaultBranch = r.status === 0 ? r.stdout.trim() : "";
+      defaultBranch =
+        git(repoDir, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
+          ok: true,
+        })?.replace(/^origin\//, "") ?? "";
+      if (defaultBranch)
+        warn(
+          `${infoWhy ?? "gh did not name the default branch"}, so the default branch is origin/HEAD's, ${defaultBranch}`,
+        );
     }
     if (!defaultBranch)
-      fail("could not tell the default branch (no origin/HEAD and gh could not say); pass --base");
+      fail("could not tell the default branch (gh could not say and there is no origin/HEAD)");
+    if (!isBranch(defaultBranch)) fail(`the default branch ${defaultBranch} is not a branch name`);
     const baseName = opts.base ?? pr?.baseRefName ?? defaultBranch;
+    if (!isBranch(baseName)) fail(`${baseName} is not a branch name`);
     if (pr && baseName !== pr.baseRefName)
       ineligible.push(`the base ${baseName} is not the pull request's base, ${pr.baseRefName}`);
     // The base as the workflow fetches it.
@@ -1476,6 +1730,17 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     if (!head) fail(`${opts.head ?? "HEAD"} is not a commit`);
     if (pr && head !== pr.headRefOid)
       ineligible.push(`the scanned head ${head} is not the pull request's head, ${pr.headRefOid}`);
+    // The fetched base against the pull request's: as the hosted record
+    // step holds it, a different commit matters when the merge base with
+    // the head differs, for then the diff is not the pull request's.
+    if (pr && base !== pr.baseRefOid && baseName === pr.baseRefName) {
+      const mbScanned = run(["merge-base", base, head], { ok: true });
+      const mbPr = run(["merge-base", pr.baseRefOid, head], { ok: true });
+      if (!mbPr || mbScanned !== mbPr)
+        ineligible.push(
+          `the fetched base ${base} is not the pull request's base commit ${pr.baseRefOid}, and its merge base with the head ${mbPr ? "differs" : "could not be found here"}, so the scanned diff may not be the pull request's`,
+        );
+    }
     result.head = head;
     result.base = { ref: baseName, commit: base };
     if (!out) out = path.join(os.tmpdir(), `security-scan-local-${head.slice(0, 12)}.json`);
@@ -1487,18 +1752,18 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     );
     let fileText = "";
     if (defaultCommit) {
-      const entry = lsTree(repoDir, defaultCommit, [SETTINGS_FILE])[0];
+      const entry = lsTree(run, defaultCommit, [SETTINGS_FILE])[0];
       if (entry) {
         if (entry.type !== "blob" || entry.mode === "120000")
           fail(`could not read ${SETTINGS_FILE} from the default branch: not a file`);
-        if (Number(git(repoDir, ["cat-file", "-s", entry.oid])) > 16384)
+        if (Number(run(["cat-file", "-s", entry.oid])) > 16384)
           fail(`could not read ${SETTINGS_FILE} from the default branch: larger than 16 KiB`);
-        fileText = git(repoDir, ["cat-file", "blob", entry.oid], { raw: true })
+        fileText = run(["cat-file", "blob", entry.oid], { raw: true })
           .toString("utf8")
           .replace(/\n+$/, "");
       }
     } else fail(`there is no origin/${defaultBranch} to read ${SETTINGS_FILE} from`);
-    const { vars, why } = readVariables(repo);
+    const { vars, why } = info ? readVariables(repo, info.ownerType) : { vars: null, why: infoWhy };
     if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
     const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
     const overrides = {
@@ -1534,31 +1799,48 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     );
     // The kit: the base's lock and this command against the base's copy.
     const self = fs.readFileSync(fileURLToPath(import.meta.url));
-    const baseSelf = lsTree(repoDir, base, [SELF])[0];
-    const lock = lsTree(repoDir, base, [".github/gh-agent-kit.lock"])[0];
-    const lockText = lock?.type === "blob" ? git(repoDir, ["cat-file", "blob", lock.oid]) : "";
+    const baseSelf = lsTree(run, base, [SELF])[0];
+    const lock = lsTree(run, base, [".github/gh-agent-kit.lock"])[0];
+    const lockText = lock?.type === "blob" ? run(["cat-file", "blob", lock.oid]) : "";
     result.kit = {
       lock_ref: lockText.match(/^ {2}"ref": "([0-9a-f]{40})"/m)?.[1] ?? null,
       lock_dirty: lockText ? /^ {2}"dirty": true/m.test(lockText) : null,
       command_sha256: sha256(self),
       command_is_base_copy:
-        !!baseSelf &&
-        sha256(git(repoDir, ["cat-file", "blob", baseSelf.oid], { raw: true })) === sha256(self),
+        baseSelf?.type === "blob" &&
+        sha256(run(["cat-file", "blob", baseSelf.oid], { raw: true })) === sha256(self),
     };
     if (!result.kit.command_is_base_copy)
       ineligible.push(
         `this command is not the base's copy of ${SELF}, so the scan did not run the base's code`,
       );
     // The CLI, against the base's pins.
-    const workflowEntry = lsTree(repoDir, base, [WORKFLOW_FILE])[0];
-    const pins = workflowEntry
-      ? readPins(git(repoDir, ["cat-file", "blob", workflowEntry.oid]))
-      : {};
+    const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
+    const pins =
+      workflowEntry?.type === "blob" ? readPins(run(["cat-file", "blob", workflowEntry.oid])) : {};
     const cliName = settings.runner === "opencode" ? "opencode" : "claude";
     const cli = opts[cliName] ? path.resolve(cwd, opts[cliName]) : which(cliName);
     if (!cli || !fs.existsSync(cli))
       fail(`no ${cliName} CLI found; install the version the kit pins or pass --${cliName}`);
-    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-"));
+    // Nothing above the checkout that Claude Code would load, and no
+    // managed configuration it would apply.
+    const checkout = path.join(work, "checkout");
+    const above = instructionsAbove(work);
+    if (above.length)
+      fail(
+        `${above.join(", ")} ${above.length === 1 ? "is" : "are"} in a directory above the checkout, where the CLI would load ${above.length === 1 ? "it" : "them"}; set TMPDIR to a directory with none above it`,
+      );
+    if (settings.runner === "claude-code") {
+      const managed = managedConfig(process.platform, env.SECURITY_SCAN_MANAGED_DIRS ?? "");
+      if (managed.length) {
+        warn(
+          `Claude Code's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
+        );
+        ineligible.push(
+          `Claude Code's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
+        );
+      }
+    }
     const versionRun = spawnSync(cli, ["--version"], {
       env: modelEnv(work, { DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }),
       encoding: "utf8",
@@ -1584,17 +1866,17 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     );
     // The limits, the checkout and the inputs.
     checkLimits({
-      repo: repoDir,
+      run,
       base,
       head,
       maxFiles: settings.maxFiles,
       maxLines: settings.maxLines,
       pr,
     });
-    const checkout = path.join(work, "checkout");
     const input = path.join(work, "scan-input");
-    prepareCheckout({ repo: repoDir, head, base, dir: checkout, work });
-    result.diff_sha256 = writeInputs({ repo: repoDir, base, head, input });
+    const { caseVariantsRemoved } = prepareCheckout({ run, head, base, dir: checkout, work });
+    result.case_variants_removed = caseVariantsRemoved.map((p) => clean(p, 200));
+    result.diff_sha256 = writeInputs({ run, base, head, input });
     const files = fs.readFileSync(path.join(input, "files.txt"), "utf8");
     say(
       `${files.split("\n").filter(Boolean).length} changed files, ${fs.statSync(path.join(input, "diff.patch")).size} bytes of diff`,
@@ -1607,11 +1889,11 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY ?? "",
       OPENCODE_API_KEY: env.OPENCODE_API_KEY ?? "",
     };
-    const run = settings.runner === "opencode" ? runOpencode : runClaude;
+    const runCli = settings.runner === "opencode" ? runOpencode : runClaude;
     const started = Math.floor(Date.now() / 1000);
     const prSlot = pr ? String(pr.number) : "(none: a local scan of a branch)";
     say("the scan:");
-    const scanned = await run({
+    const scanned = await runCli({
       cli,
       checkout,
       input,
@@ -1631,7 +1913,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     let verified = null;
     if (candidates.findings.length > 0) {
       say("the verification:");
-      verified = await run({
+      verified = await runCli({
         cli,
         checkout,
         input,
@@ -1651,7 +1933,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       });
     }
     const results = applyVerification(candidates, verified);
-    const cov = coverage({ repo: repoDir, base, head });
+    const cov = coverage({ run, base, head });
     Object.assign(result, {
       completed: true,
       findings: results.findings,
@@ -1676,14 +1958,14 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     for (const line of coverageNotes(result)) say(line);
     say(
       result.eligible
-        ? "Eligible to stand in for the hosted scan on this head."
-        : `Not eligible to stand in: ${ineligible.join("; ")}.`,
+        ? `${ELIGIBLE}.`
+        : `Not eligible to stand in: ${ineligible.map((r) => oneLine(r)).join("; ")}.`,
     );
     say(`result file: ${out}`);
     return n === 0 ? EXIT.CLEAN : EXIT.FINDINGS;
   } catch (e) {
     const reason = e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`;
-    process.stderr.write(`error: ${reason}\n`);
+    sayError(reason);
     result.completed = false;
     result.eligible = false;
     result.error = reason;
@@ -1701,9 +1983,17 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     say("The scan did not complete.");
     return EXIT.INCOMPLETE;
   } finally {
+    running.work = null;
+    running.abort = null;
     if (work) fs.rmSync(work, { recursive: true, force: true });
   }
 }
+
+// What the command says of an eligible result, and the comment with it:
+// eligible on a condition the result cannot show, the hosted scan's two
+// attempts.
+const ELIGIBLE =
+  "Eligible to stand in for the hosted scan on this head, if the hosted scan twice failed to complete on this head";
 
 export function coverageNotes(result) {
   const notes = [];
@@ -1757,13 +2047,13 @@ export const kindsOf = (out) =>
 
 // The base's public-content check run on text: { status: 0 | 1 | 2, kinds,
 // why }, as the workflow's pc_check; status 0 also when the base has none.
-export function publicContentCheck({ repoDir, base, text, env = process.env }) {
+export function publicContentCheck({ run, base, text, env = process.env }) {
   let found = null;
   for (const f of [
     ".github/scripts/public-content.mjs",
     ".github/scripts/check_public_content.py",
   ]) {
-    const entry = lsTree(repoDir, base, [f])[0];
+    const entry = lsTree(run, base, [f])[0];
     if (!entry) continue;
     if (entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755"))
       return { status: 2, why: `${f} on the base is not a regular file` };
@@ -1774,7 +2064,7 @@ export function publicContentCheck({ repoDir, base, text, env = process.env }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
   try {
     const check = path.join(dir, `public-content-check.${found.f.split(".").at(-1)}`);
-    fs.writeFileSync(check, git(repoDir, ["cat-file", "blob", found.oid], { raw: true }));
+    fs.writeFileSync(check, run(["cat-file", "blob", found.oid], { raw: true }));
     const file = path.join(dir, "text.md");
     fs.writeFileSync(file, text);
     const interp = check.endsWith(".py") ? ["python3", ["-I", check]] : [process.execPath, [check]];
@@ -1803,27 +2093,44 @@ export function publicContentCheck({ repoDir, base, text, env = process.env }) {
   }
 }
 
-// The comment for a completed result.
+// JSON for the comment: JSON.stringify escapes C0 controls in strings but
+// leaves DEL and C1 as they are, so those are escaped here.
+const commentJson = (value) =>
+  JSON.stringify(value, null, 2).replace(
+    /[\u007f-\u009f]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+
+// The comment for a completed result. Eligibility is worked out from the
+// reasons the result records, not taken from its eligible field.
 export function commentBody(result) {
   const n = result.findings.length;
+  const eligible = result.ineligible.length === 0;
   const lines = [
     COMMENT_MARKER,
     `### Local security scan: completed, ${n === 0 ? "no findings" : `${n} ${n === 1 ? "finding" : "findings"}`}`,
     "",
     `This scan ran outside GitHub Actions, with \`${SELF}\` from the kit; it is not the hosted \`security-scan\` check, which it neither re-runs nor changes, and it is not that check's record.`,
     "",
-    result.eligible
-      ? "**Eligible to stand in** for the hosted scan on this head, under the stand-in rule in the kit's setup guide (after two hosted attempts that failed to complete on this head). The `security-scan` check stays red, and merging stays the operator's decision."
+    eligible
+      ? "**Eligible to stand in** for the hosted scan on this head, if the hosted scan twice failed to complete on this head, under the stand-in rule in the kit's setup guide. The `security-scan` check stays red, and merging stays the operator's decision."
       : `**Not eligible to stand in** for the hosted scan: ${result.ineligible.map((r) => clean(r, 300)).join("; ")}.`,
     "",
     `- Head: \`${result.head}\``,
     `- Base: \`${clean(result.base.ref, 200)}\` at \`${result.base.commit}\``,
     `- SHA-256 of the scanned diff: \`${result.diff_sha256}\``,
-    `- Kit: lock ref \`${result.kit.lock_ref ?? "none"}\`${result.kit.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${result.kit.command_sha256}\`${result.kit.command_is_base_copy ? ", the base's copy" : ", not the base's copy"}`,
-    `- CLI: ${result.cli.name} ${result.cli.version ?? "(unknown version)"} (the kit pins ${result.cli.pinned ?? "none"}; checksum: ${result.cli.checksum}; ${result.cli.platform})`,
-    `- Model: \`${result.settings.model}\` on ${result.settings.provider}, effort ${result.settings.effort || "the CLI default"}, at most ${result.settings.max_turns} turns, runner ${result.settings.runner}`,
-    `- Scanned from ${result.started} to ${result.finished}`,
+    `- Kit: lock ref \`${clean(result.kit?.lock_ref ?? "none", 64)}\`${result.kit?.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${clean(result.kit?.command_sha256 ?? "unknown", 64)}\`${result.kit?.command_is_base_copy ? ", the base's copy" : ", not the base's copy"}`,
+    `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
+    `- Model: \`${clean(result.settings?.model, 100)}\` on ${clean(result.settings?.provider, 50)}, effort ${clean(result.settings?.effort || "the CLI default", 50)}, at most ${clean(result.settings?.max_turns, 10)} turns, runner ${clean(result.settings?.runner, 50)}`,
+    `- Scanned from ${clean(result.started, 40)} to ${clean(result.finished, 40)}`,
   ];
+  if (result.case_variants_removed?.length)
+    lines.push(
+      `- Removed from the checkout as case variants of names the hosted scan removes (it would not): ${result.case_variants_removed
+        .slice(0, 20)
+        .map((p) => `\`${clean(p, 200)}\``)
+        .join(", ")}`,
+    );
   if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
   if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);
   if (result.filtering_summary?.total_original_findings > 0)
@@ -1831,11 +2138,11 @@ export function commentBody(result) {
       "",
       `The scan found ${result.filtering_summary.total_original_findings} candidate ${result.filtering_summary.total_original_findings === 1 ? "finding" : "findings"}; a separate verification run kept ${result.filtering_summary.kept_findings}.`,
     );
-  const notes = coverageNotes(result);
+  const notes = coverageNotes(result).map((l) => oneLine(l));
   if (notes.length) lines.push("", ...notes);
   const structured = (r) => {
     const { kind, format, ...rest } = r;
-    return JSON.stringify({ kind, format, ...rest }, null, 2);
+    return commentJson({ kind, format, ...rest, eligible });
   };
   const tail = (json) => [
     "",
@@ -1857,7 +2164,7 @@ export function commentBody(result) {
     const smaller = {
       ...result,
       findings: result.findings.map(cut),
-      excluded_findings: result.excluded_findings.map(cut),
+      excluded_findings: (result.excluded_findings ?? []).map(cut),
     };
     body = [...lines, ...tail(structured(smaller))].join("\n");
   }
@@ -1866,7 +2173,32 @@ export function commentBody(result) {
   return `${body}\n`;
 }
 
+// A result file's fields that post uses, as a scan writes them; anything
+// else is refused before it reaches an API path or the comment.
+function checkResultFile(result) {
+  if (result?.kind !== RESULT_KIND || result.format !== 1)
+    fail("that file is not a local security scan's result");
+  if (result.completed !== true) fail("the scan did not complete, so there is no result to post");
+  if (result.pr === null || result.pr === undefined)
+    fail("the scan was not of a pull request (--pr), so there is nowhere to post it");
+  const problems = [];
+  if (!isRepoName(result.repo)) problems.push("repo");
+  if (!Number.isSafeInteger(result.pr) || result.pr < 1) problems.push("pr");
+  if (!isCommit(result.head)) problems.push("head");
+  if (!isCommit(result.base?.commit) || !isBranch(result.base?.ref)) problems.push("base");
+  if (typeof result.diff_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(result.diff_sha256))
+    problems.push("diff_sha256");
+  if (!Array.isArray(result.ineligible) || !result.ineligible.every((r) => typeof r === "string"))
+    problems.push("ineligible");
+  if (!Array.isArray(result.findings)) problems.push("findings");
+  if (problems.length)
+    fail(
+      `the result file's ${problems.join(", ")} ${problems.length === 1 ? "is" : "are"} not as a scan writes them`,
+    );
+}
+
 export async function post(argv, { cwd = process.cwd(), env = process.env } = {}) {
+  let work = null;
   try {
     const opts = parseArgs(argv, ["result"], ["dry-run"]);
     if (!opts.result) fail("post needs --result <file>, the file a scan wrote");
@@ -1876,12 +2208,10 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     } catch (e) {
       fail(`could not read the result file: ${e.message}`);
     }
-    if (result?.kind !== RESULT_KIND || result.format !== 1)
-      fail("that file is not a local security scan's result");
-    if (result.completed !== true) fail("the scan did not complete, so there is no result to post");
-    if (!result.pr)
-      fail("the scan was not of a pull request (--pr), so there is nowhere to post it");
+    checkResultFile(result);
     const repoDir = git(cwd, ["rev-parse", "--show-toplevel"]);
+    work = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
+    const run = scratchRepo(repoDir, work);
     const r = gh([
       "pr",
       "view",
@@ -1889,7 +2219,7 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       "--repo",
       result.repo,
       "--json",
-      "state,headRefOid,baseRefName",
+      "state,headRefOid,baseRefName,baseRefOid",
     ]);
     if (r.status !== 0)
       fail(
@@ -1904,9 +2234,49 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(
         `the pull request's base is now ${live.baseRefName}, not ${result.base.ref}; scan again`,
       );
+    // The hosted record step's rule: a base that moved since the scan
+    // matters when it moved the merge base with the head.
+    if (live.baseRefOid !== result.base.commit) {
+      if (!isCommit(live.baseRefOid))
+        fail(
+          "gh did not give the pull request's base commit, so the scan cannot be checked against it",
+        );
+      const mbScanned = run(["merge-base", result.base.commit, result.head], { ok: true });
+      const c = gh([
+        "api",
+        "--method",
+        "GET",
+        `repos/${result.repo}/compare/${live.baseRefOid}...${result.head}`,
+        "--jq",
+        ".merge_base_commit.sha",
+      ]);
+      const mbLive = c.status === 0 ? c.stdout.trim() : "none";
+      if (!mbScanned || mbScanned !== mbLive)
+        fail(
+          `the base ${result.base.ref} moved to ${live.baseRefOid} after this scan diffed against ${result.base.commit}, and the pull request's diff changed with it; scan again`,
+        );
+    }
+    // The diff the result names, from this repository.
+    let diff;
+    try {
+      diff = writeInputs({
+        run,
+        base: result.base.commit,
+        head: result.head,
+        input: path.join(work, "input"),
+      });
+    } catch {
+      fail(
+        "the scanned commits are not in this repository, so the result's diff cannot be checked",
+      );
+    }
+    if (diff !== result.diff_sha256)
+      fail(
+        `the result's diff SHA-256 is not that of the diff between its base and head (${diff}), so it is not posted`,
+      );
     const body = commentBody(result);
     // The base's public-content check, as the hosted scan holds its text.
-    const check = publicContentCheck({ repoDir, base: result.base.commit, text: body, env });
+    const check = publicContentCheck({ run, base: result.base.commit, text: body, env });
     if (check.status === 1)
       fail(
         `the base's public-content check found in the comment ${check.kinds.join("; ")}, so it is not posted (the text stays in the result file)`,
@@ -1924,32 +2294,27 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       say("(dry run: nothing posted)");
       return EXIT.CLEAN;
     }
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "security-scan-local-post-"));
-    try {
-      const file = path.join(dir, "comment.json");
-      fs.writeFileSync(file, JSON.stringify({ body }));
-      const posted = gh([
-        "api",
-        "--method",
-        "POST",
-        `repos/${result.repo}/issues/${result.pr}/comments`,
-        "--input",
-        file,
-        "--jq",
-        ".html_url",
-      ]);
-      if (posted.status !== 0)
-        fail(`gh could not post the comment: ${(posted.stderr || "").trim().slice(0, 200)}`);
-      say(`posted: ${posted.stdout.trim()}`);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    const file = path.join(work, "comment.json");
+    fs.writeFileSync(file, JSON.stringify({ body }));
+    const posted = gh([
+      "api",
+      "--method",
+      "POST",
+      `repos/${result.repo}/issues/${result.pr}/comments`,
+      "--input",
+      file,
+      "--jq",
+      ".html_url",
+    ]);
+    if (posted.status !== 0)
+      fail(`gh could not post the comment: ${(posted.stderr || "").trim().slice(0, 200)}`);
+    say(`posted: ${posted.stdout.trim()}`);
     return EXIT.CLEAN;
   } catch (e) {
-    process.stderr.write(
-      `error: ${e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`}\n`,
-    );
+    sayError(e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`);
     return EXIT.INCOMPLETE;
+  } finally {
+    if (work) fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
@@ -1974,10 +2339,26 @@ async function main() {
 
 if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url) {
   const crash = (e) => {
-    process.stderr.write(`error: unexpected error: ${e?.stack ?? e}\n`);
+    sayError(`unexpected error: ${e?.stack ?? e}`);
     process.exit(EXIT.INCOMPLETE);
   };
   process.on("uncaughtException", crash);
   process.on("unhandledRejection", crash);
+  // An interrupt stops the CLI, writes the result as not completed (when
+  // the scan has a result file) and removes the working files.
+  const interrupted = (signal) => {
+    for (const child of children) child.kill("SIGTERM");
+    sayError(`interrupted by ${signal}`);
+    try {
+      running.abort?.(`interrupted by ${signal}`);
+    } catch {
+      // the interrupt is the news
+    }
+    if (running.work) fs.rmSync(running.work, { recursive: true, force: true });
+    say("The scan did not complete.");
+    process.exit(EXIT.INCOMPLETE);
+  };
+  process.on("SIGINT", interrupted);
+  process.on("SIGTERM", interrupted);
   main().then((code) => process.exit(code), crash);
 }

@@ -237,9 +237,11 @@ GitHub Issues are the backlog. Keep dated status and issue links in `docs/curren
   lapses when the head moves; handle its findings as any scan finding. This
   narrows only the "checks pass" terms of `github-issue-e2e` and *Autonomy
   and escalation*: the failed check does not keep the pull request from
-  being reported ready, and the report says the check is red and why. The
-  check stays red, nothing re-runs or overrides it, a required check is
-  never bypassed, and merging stays the operator's decision.
+  being reported ready, and the report says the check is red and why.
+  Re-running the failed hosted scan once to get the second attempt is an
+  ordinary re-run and is allowed. The check stays red, the stand-in neither
+  re-runs nor overrides it, a required check is never bypassed, and merging
+  stays the operator's decision.
 
 Keep these rules in sync with the [installed block](docs/agents-md-block.md).
 For kit ownership, settings, label definitions and review reruns, use the
