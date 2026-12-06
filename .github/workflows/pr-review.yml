@@ -1200,6 +1200,110 @@ jobs:
           echo "MCP_CONFIG=$mcp" >> "$GITHUB_ENV"
           echo "REVIEW_ALLOWED=Read,Grep,Glob,mcp__agent-kit__inline_comment,mcp__agent-kit__pr,mcp__agent-kit__conversation,mcp__agent-kit__inline,mcp__agent-kit__reviews,mcp__agent-kit__checks,mcp__agent-kit__issue,mcp__agent-kit__issue_comments,mcp__agent-kit__comment_body,mcp__agent-kit__files,mcp__agent-kit__diff,mcp__agent-kit__show,mcp__agent-kit__log,mcp__agent-kit__range_diff,mcp__agent-kit__file_issue,mcp__agent-kit__post_report" >> "$GITHUB_ENV"
           echo "REVIEW_DENIED=Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Workflow,Skill,SendMessage,TaskStop,ScheduleWakeup,CronCreate,CronDelete,RemoteTrigger,EnterWorktree,ExitWorktree,Monitor,PushNotification,Artifact,SendUserFile,ShareOnboardingGuide,Read(//proc/**),Read(//dev/**),Read(//${GITHUB_WORKSPACE#/}/.git/**)" >> "$GITHUB_ENV"
+      # The classifier the run steps source to name why a model run failed
+      # (docs/setup.md, "When a model run fails"), written here from the
+      # workflow and never read from the checkout, whose files the pull
+      # request or the issue's author can change: the run steps act on its
+      # answer. It prints one of its fixed names and never the error's own
+      # text, which can carry the model's or the repository's text into an
+      # annotation. The error's structured fields decide where the CLI gives
+      # them: Claude Code's subtype, and OpenCode's error name and status
+      # code (APIError with statusCode and isRetryable, ProviderAuthError,
+      # UnknownError: packages/core/src/v1/session.ts and
+      # packages/opencode/src/session/message-v2.ts at v1.19.3, read
+      # 2026-12-07). Without a status code, an APIError whose
+      # metadata.code names one of OpenCode's own transport errors
+      # (ECONNRESET, ZlibError, ProviderHeaderTimeoutError,
+      # ProviderResponseStreamError: fromError in message-v2.ts and the
+      # error classes in packages/opencode/src/provider/error.ts) is a
+      # passing error. isRetryable alone is not: parseStreamError in that
+      # error.ts sets it true for every in-stream error it does not know,
+      # and without a status code an error marked false is never a passing
+      # one. Go prefixes every upstream error with "Upstream request
+      # failed", so that says nothing. A 408 is the provider's own request
+      # time-out, a passing error. Claude Code's result carries no status
+      # field, so its error text decides there, as for an OpenCode error
+      # without a status code; an explicit "API Error: 4xx" other than 408
+      # and 429 is never a passing error, whatever numbers its message
+      # holds. The patterns follow Claude
+      # Code's error reference (code.claude.com/docs/en/errors, read
+      # 2026-12-07) and the errors seen from Go, and text they do not know
+      # is "other". The same file in pr-review.yml, security-scan.yml and
+      # issue-triage.yml.
+      - name: Write the model-error classifier
+        if: env.RUN != 'false'
+        run: |
+          cat > "$RUNNER_TEMP/model-error-guard.sh" <<'GUARD'
+          # Written by "Write the model-error classifier" and sourced by the
+          # steps that run the model.
+
+          # model_error_class: the class of the error on stdin, one JSON
+          # value: OpenCode's error object ({name, data: {statusCode,
+          # message, ...}}) or Claude Code's result. One of capacity
+          # refusal, provider overload or server error, rate limit, key or
+          # credit, turn limit and other; time budget is the run step's own,
+          # when a wait no longer fits.
+          model_error_class() {
+            local class
+            class=$(jq -rs '
+              (last // {}) | (if type == "object" then . else {} end) as $e
+              | ([$e.data.message?, $e.data.responseBody?, $e.data.metadata.code?, $e.message?,
+                  ($e.errors? | if type == "array" then .[] else empty end),
+                  (if $e.is_error == true then $e.result else empty end)]
+                 | map(strings) | join(" ") | ascii_downcase) as $text
+              | ($e.data.statusCode? // $e.statusCode? | if type == "number" then . else null end) as $code
+              | if $e.subtype == "error_max_turns" then "turn limit"
+                elif $e.name == "ProviderAuthError" then "key or credit"
+                elif $text | test("ttft_admission_refused|at capacity") then "capacity refusal"
+                elif $code == 429 then "rate limit"
+                elif $code == 408 then "provider overload or server error"
+                elif $code == 401 or $code == 402 or $code == 403 then "key or credit"
+                elif $code != null and $code >= 500 then "provider overload or server error"
+                elif $code != null then "other"
+                elif $e.name == "APIError" and ($e.data.metadata.code? | IN("ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError")) then "provider overload or server error"
+                elif $text | test("api error:? 40[123]\\b") then "key or credit"
+                elif $text | test("api error:? 408\\b") then "provider overload or server error"
+                elif $text | test("api error:? 4(?!29)[0-9][0-9]\\b") then "other"
+                elif $e.data.isRetryable? != false and ($text | test("\\b429\\b|rate.?limit|too many requests|limiting requests")) then "rate limit"
+                elif $text | test("\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required") then "key or credit"
+                elif $e.data.isRetryable? != false and ($text | test("\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error")) then "provider overload or server error"
+                elif $text | test("max(imum)?.?turns|turn limit") then "turn limit"
+                else "other" end' 2>/dev/null) || class=other
+            case $class in
+              "capacity refusal" | "provider overload or server error" | "rate limit" | "key or credit" | "turn limit") ;;
+              *) class=other ;;
+            esac
+            printf '%s\n' "$class"
+          }
+
+          # model_error_carries CLASS: status 0 for the classes a wait can
+          # fix, after which a run carries on (Go's capacity refusal has a
+          # carry-on of its own on OpenCode); 1 for the rest, which fail at
+          # once.
+          model_error_carries() {
+            [ "$1" = "provider overload or server error" ] || [ "$1" = "rate limit" ]
+          }
+
+          # claude_retry_class FILE STATUS: the class, when Claude Code's
+          # answer in FILE, which exited with STATUS, is a run that ended in
+          # error within its first turn, with nothing posted according to
+          # the MCP server's state file (none when no server ran, as in the
+          # scan), on a class a wait can fix or Go's capacity refusal; nothing
+          # otherwise. Such a run runs once more.
+          claude_retry_class() {
+            local result state="$RUNNER_TEMP/agent-kit-state.json" class
+            [ -s "$1" ] || return 0
+            result=$(jq -c '(if type == "array" then map(select(.type == "result")) | last else . end) // {}' "$1" 2>/dev/null) || return 0
+            jq -e --argjson status "$2" '$status != 0 or .is_error != false or .subtype != "success"' <<<"$result" >/dev/null 2>&1 || return 0
+            jq -e '.num_turns | type == "number" and . <= 1' <<<"$result" >/dev/null 2>&1 || return 0
+            if [ -e "$state" ]; then
+              jq -e '.report != true and .comment != true and (.inline // 0) == 0 and (.issues // 0) == 0 and .closed != true' "$state" >/dev/null 2>&1 || return 0
+            fi
+            class=$(model_error_class <<<"$result")
+            [ "$class" = "capacity refusal" ] || model_error_carries "$class" || return 0
+            printf '%s\n' "$class"
+          }
+          GUARD
       # Claude Code runs directly, not through anthropics/claude-code-action,
       # so this workflow pins the exact CLI release and sets every flag the
       # run gets (--restricted, --strict-mcp-config and the tool lists
@@ -1333,22 +1437,43 @@ jobs:
           status=0
           effort=()
           [ -z "$KIT_REVIEW_EFFORT" ] || effort=(--effort "$KIT_REVIEW_EFFORT")
-          /opt/agent-kit/claude -p "$PROMPT" \
-            --output-format json \
-            --model "$KIT_REVIEW_MODEL" \
-            "${effort[@]}" \
-            --max-turns "$KIT_REVIEW_MAX_TURNS" \
-            --restricted \
-            --strict-mcp-config \
-            --permission-prompts none \
-            --no-session-persistence \
-            --settings "$RUNNER_TEMP/claude-settings.json" \
-            --mcp-config "$MCP_CONFIG" \
-            --disallowedTools "$REVIEW_DENIED" \
-            --allowedTools "$REVIEW_ALLOWED" \
-            > "$RESULT" || status=$?
+          # The workflow's classifier (see "Write the model-error
+          # classifier"), before the model runs.
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          # The CLI, its answer in RESULT and its exit status in status.
+          run_claude() {
+            status=0
+            /opt/agent-kit/claude -p "$PROMPT" \
+              --output-format json \
+              --model "$KIT_REVIEW_MODEL" \
+              "${effort[@]}" \
+              --max-turns "$KIT_REVIEW_MAX_TURNS" \
+              --restricted \
+              --strict-mcp-config \
+              --permission-prompts none \
+              --no-session-persistence \
+              --settings "$RUNNER_TEMP/claude-settings.json" \
+              --mcp-config "$MCP_CONFIG" \
+              --disallowedTools "$REVIEW_DENIED" \
+              --allowedTools "$REVIEW_ALLOWED" \
+              > "$RESULT" || status=$?
+          }
+          run_claude
+          # A run that ended in error within its first turn, with nothing
+          # posted, on an error a wait can fix (Go's capacity refusal, an
+          # overload or server error, a dropped connection, a rate limit, as
+          # the workflow's classifier names it: see "Write the model-error
+          # classifier") runs once more, a minute later. The CLI has already
+          # retried the request itself; any other failed run is not run
+          # again, and a second failure is final.
+          retry=$(claude_retry_class "$RESULT" "$status")
+          if [ -n "$retry" ]; then
+            echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
+            sleep 60
+            run_claude
+          fi
           if [ ! -s "$RESULT" ]; then
-            echo "::error::Claude Code exited with status $status and no result"
+            echo "::error::Claude Code exited with status $status and no result; cause: other"
             exit 1
           fi
           # The result object (a stream would be an array; keep the last result).
@@ -1376,7 +1501,7 @@ jobs:
             exit 1
           fi
           if [ "$status" -ne 0 ] || [ "$(jq -r '.is_error' <<<"$result")" != "false" ] || [ "$(jq -r '.subtype' <<<"$result")" != "success" ]; then
-            echo "::error::Claude Code's run ended in error (exit status $status)"
+            echo "::error::Claude Code's run ended in error (exit status $status); cause: $(model_error_class <<<"$result")"
             exit 1
           fi
       # OpenCode's grep and glob tools take a path inside the checkout and
@@ -1418,7 +1543,8 @@ jobs:
       #   used every step fails here, as Claude Code's does at --max-turns.
       #   An error event (a refused key or model, an API failure) or a last
       #   step that did not stop on its own fails it as well, but for Go's
-      #   capacity refusal, after which the run carries on (below).
+      #   capacity refusal and an error a wait can fix, after which the run
+      #   carries on (below).
       # - small_model is the review model too, so the session title
       #   OpenCode generates does not go to another model.
       # - The prompt adds that the review runs in OpenCode's CLI, so the
@@ -1523,11 +1649,24 @@ jobs:
           # before it stay (1.19.3's message history). RESULT gets every
           # attempt's events; the exit status and errors are the last
           # attempt's.
+          #
+          # An error that waiting can fix, as the workflow's classifier
+          # names it (see "Write the model-error classifier"): Go's overload
+          # or a server error (5xx), a dropped connection or a rate limit
+          # (429), carries the run on the same way, on a row of its own, up
+          # to three times in the step; after the third the step fails on
+          # it. A refused key, no credit, an unknown model and any other
+          # error fail at once. A wait that no longer fits stops the run on
+          # the time budget.
+          . "$RUNNER_TEMP/model-error-guard.sh"
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
           reserve=300
           : > "$RESULT"
           refusals=0
+          failures=0
+          carried=0
+          stopped=""
           session=""
           run_config=$config
           resume=()
@@ -1545,14 +1684,39 @@ jobs:
               | select(test("ttft_admission_refused|at capacity"))
               | (capture("after (?<s>[0-9]+) ?s\\b").s | tonumber | if . > 3600 then 3600 else . end) // 0' \
               "$RUNNER_TEMP/opencode-attempt-events.jsonl")
+            # The class of the error the attempt ended on; other for none.
+            cause=$(jq -cs 'map(select(.type == "error")) | last // {} | .error // {}' \
+              "$RUNNER_TEMP/opencode-attempt-events.jsonl" | model_error_class)
             session=$(jq -rs 'map(.sessionID // empty | strings) | first // empty' "$RESULT")
             left=$(( KIT_REVIEW_MAX_TURNS - $(jq -s 'map(select(.type == "step_start")) | length' "$RESULT") ))
-            if [ -z "$pause" ] || [ -z "$session" ] || [ "$left" -le 0 ]; then
+            # A run the server closed on a private repository name is not
+            # carried on, after any error: the check after the loop fails it.
+            closed=$(jq -r '.closed // false' "$RUNNER_TEMP/agent-kit-state.json" 2>/dev/null || echo false)
+            if [ "$closed" = true ] || [ -z "$session" ] || [ "$left" -le 0 ] || { [ -z "$pause" ] && ! model_error_carries "$cause"; }; then
               break
             fi
             # A step served in this attempt starts the row again.
             if [ "$(jq -s 'map(select(.type == "step_finish")) | length' "$RUNNER_TEMP/opencode-attempt-events.jsonl")" -gt 0 ]; then
               refusals=0
+              failures=0
+            fi
+            if [ -z "$pause" ]; then
+              [ "$carried" -lt 3 ] || break
+              carried=$((carried + 1))
+              failures=$((failures + 1))
+              delay=$(( failures < 3 ? failures * 60 : 180 ))
+              remaining=$(( KIT_REVIEW_TIMEOUT_MINUTES * 60 - reserve - ($(date +%s) - started) ))
+              if [ "$delay" -gt "$remaining" ]; then
+                echo "::warning::OpenCode Go's request failed ($cause), and a wait of $delay s would not fit in what KIT_REVIEW_TIMEOUT_MINUTES leaves, so the run stops on the error"
+                stopped="time budget"
+                break
+              fi
+              echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
+              sleep "$delay"
+              run_config=$(jq -c --argjson steps "$left" '.agent.build.steps = $steps' <<<"$config")
+              resume=(--session "$session")
+              text="OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again."
+              continue
             fi
             refusals=$((refusals + 1))
             delay=$(( refusals < 3 ? refusals * 60 : 180 ))
@@ -1560,6 +1724,7 @@ jobs:
             remaining=$(( KIT_REVIEW_TIMEOUT_MINUTES * 60 - reserve - ($(date +%s) - started) ))
             if [ "$delay" -gt "$remaining" ]; then
               echo "::warning::OpenCode Go turned a request away as at capacity, and a wait of $delay s would not fit in what KIT_REVIEW_TIMEOUT_MINUTES leaves, so the run stops on the refusal"
+              stopped="time budget"
               break
             fi
             echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
@@ -1584,7 +1749,7 @@ jobs:
               tail -n 50 "$RUNNER_TEMP/opencode-stderr" | awk 1
               echo "::$stop::"
             fi
-            echo "::error::OpenCode exited with status $status and no events"
+            echo "::error::OpenCode exited with status $status and no events; cause: other"
             exit 1
           fi
           summary=$(jq -s --slurpfile last "$RUNNER_TEMP/opencode-attempt-events.jsonl" '{
@@ -1620,11 +1785,11 @@ jobs:
             echo "OpenCode's log (its stderr), the last 50 lines:"
             tail -n 50 "$RUNNER_TEMP/opencode-stderr" | awk 1
             echo "::$stop::"
-            echo "::error::OpenCode's run ended in error (exit status $status)"
+            echo "::error::OpenCode's run ended in error (exit status $status); cause: ${stopped:-$cause}"
             exit 1
           fi
           if [ "$(jq -r '.steps' <<<"$summary")" -ge "$KIT_REVIEW_MAX_TURNS" ]; then
-            echo "::error::OpenCode's run reached the turn limit (KIT_REVIEW_MAX_TURNS=$KIT_REVIEW_MAX_TURNS)"
+            echo "::error::OpenCode's run reached the turn limit (KIT_REVIEW_MAX_TURNS=$KIT_REVIEW_MAX_TURNS); cause: turn limit"
             exit 1
           fi
       # Back where actions/checkout's post step cleans its configuration,

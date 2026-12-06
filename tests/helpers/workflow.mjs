@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { gitRepo, root } from "./server.mjs";
 
@@ -106,4 +107,18 @@ export function publicContentGuard(t, temp, baseFiles = {}, baseLinks = {}, exec
   );
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return r;
+}
+
+// The workflow's "Write the model-error classifier", run so that RUNNER_TEMP
+// (temp) holds the classifier the run steps source. Its result is the step's.
+export function modelErrorGuard(temp, file = "pr-review.yml") {
+  fs.mkdirSync(temp, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "model-error-guard-"));
+  try {
+    const r = runStep(dir, stepScript(file, "Write the model-error classifier"), { RUNNER_TEMP: temp });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }

@@ -1,0 +1,150 @@
+// Errors a provider reports, for the run steps' carry-on and their failure
+// annotations (docs/setup.md, "When a model run fails"), in the shape
+// OpenCode 1.19.3 gives them (its APIError, ProviderAuthError and
+// UnknownError: packages/core/src/v1/session.ts and
+// packages/opencode/src/session/message-v2.ts, read 2026-12-07), and the
+// class the workflow's classifier names for each. Each message carries a
+// marker that must never reach an annotation.
+import assert from "node:assert/strict";
+
+export const MARK = "provider-said-this";
+
+// Errors a wait can fix: each is carried on.
+export const PASSING = [
+  ["an overload (503)", { name: "APIError", data: { message: `Service Unavailable ${MARK}`, statusCode: 503, isRetryable: true } }, "provider overload or server error"],
+  ["a server error (500)", { name: "APIError", data: { message: `Internal ${MARK}`, statusCode: 500, isRetryable: true } }, "provider overload or server error"],
+  ["a rate limit (429)", { name: "APIError", data: { message: `Slow down ${MARK}`, statusCode: 429, isRetryable: true } }, "rate limit"],
+  [
+    "a dropped connection",
+    { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: true, metadata: { code: "ECONNRESET" } } },
+    "provider overload or server error",
+  ],
+  // Go's message in the sampled logs, with no status code: its text decides.
+  ["Go's overload text", { name: "UnknownError", data: { message: `The inference service is overloaded. Please try again later. ${MARK}` } }, "provider overload or server error"],
+];
+
+// Errors a wait cannot fix: each fails at once.
+export const FATAL = [
+  ["a refused key (401)", { name: "APIError", data: { message: `Invalid API key ${MARK}`, statusCode: 401, isRetryable: false } }, "key or credit"],
+  ["no credit (402)", { name: "APIError", data: { message: `Payment required ${MARK}`, statusCode: 402, isRetryable: false } }, "key or credit"],
+  ["OpenCode's auth error", { name: "ProviderAuthError", data: { providerID: "opencode-go", message: `No key ${MARK}` } }, "key or credit"],
+  ["an unknown model (404)", { name: "APIError", data: { message: `Model not found ${MARK}`, statusCode: 404, isRetryable: false } }, "other"],
+  ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
+];
+
+// `line` is one whole line of stdout, compared as text: no regular
+// expression is built from a variable.
+export function hasLine(stdout, line, label = "") {
+  assert.ok(stdout.split("\n").includes(line), `${label}: no line ${JSON.stringify(line)} in:\n${stdout}`);
+}
+
+// The step's one ::error:: line: it names `cause` and carries none of the
+// provider's text.
+export function annotated(stdout, cause, label = "") {
+  const errors = stdout.split("\n").filter((l) => l.startsWith("::error::"));
+  assert.equal(errors.length, 1, `${label}: ${errors.join(" | ")}`);
+  assert.ok(errors[0].endsWith(`; cause: ${cause}`), `${label}: ${errors[0]}`);
+  assert.ok(!errors[0].includes(MARK), `${label}: ${errors[0]}`);
+  for (const l of stdout.split("\n").filter((l) => l.startsWith("::warning::"))) assert.ok(!l.includes(MARK), `${label}: ${l}`);
+}
+
+// The tests of an OpenCode CLI run step's carry-on (the review's and
+// triage's): `run(t, options)` runs the step with the stub CLI, `done` is a
+// successful run's events, `kind` the settings' infix (REVIEW, TRIAGE).
+export function cliCarryOnTests(test, { file, step, kind, run, done }) {
+  const sess = (events) => events.map((e) => ({ sessionID: "ses_1", ...e }));
+  const failing = (error) => sess([{ type: "step_start", part: {} }, { type: "error", error }]);
+  const DONE = sess(done);
+  const CARRY_ON =
+    "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again.";
+
+  test(`${file}, ${step}: an error a wait can fix carries the run on in the same session`, (t) => {
+    for (const [why, error, cause] of PASSING) {
+      const r = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }] });
+      assert.equal(r.status, 0, why + r.stdout + r.stderr);
+      assert.equal(r.calls.length, 2, why);
+      assert.deepEqual(r.calls[1].args.slice(-3), ["--session", "ses_1", CARRY_ON], why);
+      assert.deepEqual(r.slept, ["60"], why);
+      hasLine(r.stdout, `::warning::OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`, why);
+      assert.ok(!r.stdout.split("\n").some((l) => l.startsWith("::warning::") && l.includes(MARK)), why);
+    }
+  });
+
+  test(`${file}, ${step}: the carry-on stops after three, and a wait that does not fit stops it on the time budget`, (t) => {
+    for (const [why, error, cause] of PASSING) {
+      const r = run(t, { runs: [{ events: failing(error), exit: 1 }] });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.calls.length, 4, why);
+      assert.deepEqual(r.slept, ["60", "120", "180"], why);
+      annotated(r.stdout, cause, why);
+      assert.match(r.stdout, /^::error::OpenCode's run ended in error \(exit status 1\); cause: /m, why);
+    }
+    // A step served between failures starts the row of waits again, not
+    // the count of three.
+    const served = sess([{ type: "step_start", part: {} }, { type: "step_finish", part: { reason: "tool-calls" } }, { type: "step_start", part: {} }, { type: "error", error: PASSING[0][1] }]);
+    const reset = run(t, { runs: [{ events: served, exit: 1 }] });
+    assert.equal(reset.status, 1, reset.stdout + reset.stderr);
+    assert.deepEqual(reset.slept, ["60", "60", "60"]);
+    // 15 minutes less the 300 s reserve leaves 600 s from the start; 450 s
+    // gone leaves 150, enough for 60 and 120 s but not 180.
+    const late = run(t, { runs: [{ events: failing(PASSING[0][1]), exit: 1 }], timeout: "15", startedAgo: 450 });
+    assert.equal(late.status, 1, late.stdout + late.stderr);
+    assert.deepEqual(late.slept, ["60", "120"]);
+    hasLine(late.stdout, `::warning::OpenCode Go's request failed (provider overload or server error), and a wait of 180 s would not fit in what KIT_${kind}_TIMEOUT_MINUTES leaves, so the run stops on the error`);
+    annotated(late.stdout, "time budget");
+  });
+
+  // A run the MCP server closed on a private repository name is not carried
+  // on after any error, a capacity refusal included: it fails as a closed
+  // run does, with its text and log withheld.
+  test(`${file}, ${step}: a run the server closed is not carried on after any error`, (t) => {
+    const withheld = "(withheld: the run closed on a private repository name)";
+    const capacity = { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s) ${MARK}` } };
+    for (const [why, error] of [
+      ["a passing error", PASSING[0][1]],
+      ["a capacity refusal", capacity],
+    ]) {
+      const r = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }], state: { report: false, closed: true } });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.calls.length, 1, why);
+      assert.deepEqual(r.slept, [], why);
+      assert.deepEqual(
+        r.stdout.split("\n").filter((l) => l.startsWith("::error::") || l.startsWith("::warning::")),
+        ["::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld"],
+        why,
+      );
+      hasLine(r.stdout, `errors: ${withheld}`, why);
+      hasLine(r.stdout, `result: ${withheld}`, why);
+      assert.ok(!r.stdout.includes(MARK), why + r.stdout);
+      assert.ok(!r.stdout.includes("OpenCode's log"), why + r.stdout);
+      // Not closed, the same run carries on.
+      const open = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }], state: { report: false, closed: false } });
+      assert.equal(open.status, 0, why + open.stdout + open.stderr);
+      assert.equal(open.calls.length, 2, why);
+      assert.deepEqual(open.slept, ["60"], why);
+    }
+  });
+
+  test(`${file}, ${step}: an error a wait cannot fix fails at once, naming its class`, (t) => {
+    for (const [why, error, cause] of FATAL) {
+      const r = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }] });
+      assert.equal(r.status, 1, why + r.stdout + r.stderr);
+      assert.equal(r.calls.length, 1, why);
+      assert.deepEqual(r.slept, [], why);
+      annotated(r.stdout, cause, why);
+    }
+    // Go's capacity refusal keeps its own carry-on; once its wait no longer
+    // fits, the run stops on the time budget.
+    const capacity = { name: "APIError", data: { message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s)" } };
+    const refused = run(t, { runs: [{ events: failing(capacity), exit: 1 }], timeout: "5" });
+    assert.equal(refused.calls.length, 1);
+    annotated(refused.stdout, "time budget");
+    const turns = run(t, {
+      events: [{ type: "step_start", part: {} }, { type: "step_finish", part: { reason: "tool-calls" } }, { type: "step_start", part: {} }, { type: "step_finish", part: { reason: "stop" } }],
+      maxTurns: "2",
+    });
+    annotated(turns.stdout, "turn limit");
+    const none = run(t, { events: ["not json"], exit: 2 });
+    annotated(none.stdout, "other");
+  });
+}

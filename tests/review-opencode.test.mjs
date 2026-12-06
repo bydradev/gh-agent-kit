@@ -10,9 +10,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, runStep, stepScript } from "./helpers/workflow.mjs";
+import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
 const REVIEW_ALLOWED =
@@ -239,6 +240,7 @@ function run(
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
+  modelErrorGuard(temp, FILE);
   if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
   const files = opencodeStub(dir, { events, exit, runs, models, modelsExit });
   const sleep = sleepStub(dir);
@@ -718,15 +720,20 @@ test("pr-review.yml, Run the review on OpenCode: the refusal is the attempt's la
 });
 
 test("pr-review.yml, Run the review on OpenCode: another error, no session or no steps left end the run", (t) => {
-  for (const opts of [
-    { runs: [{ events: sess([{ type: "step_start", part: {} }, { type: "error", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }]), exit: 1 }] },
-    { runs: [{ events: STALL.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] },
-    { runs: [{ events: STALL, exit: 1 }], maxTurns: "1" },
+  // A passing error in place of the refusal.
+  const PASSED = STALL.map((e) => (e.type === "error" ? { ...e, error: PASSING[0][1] } : e));
+  for (const [opts, cause] of [
+    [{ runs: [{ events: sess([{ type: "step_start", part: {} }, { type: "error", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }]), exit: 1 }] }, "key or credit"],
+    [{ runs: [{ events: STALL.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, "capacity refusal"],
+    [{ runs: [{ events: PASSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, "provider overload or server error"],
+    [{ runs: [{ events: STALL, exit: 1 }], maxTurns: "1" }, "capacity refusal"],
+    [{ runs: [{ events: PASSED, exit: 1 }], maxTurns: "1" }, "provider overload or server error"],
   ]) {
     const r = run(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout);
     assert.equal(r.calls.length, 1, JSON.stringify(opts));
     assert.deepEqual(r.slept, [], JSON.stringify(opts));
+    annotated(r.stdout, cause, JSON.stringify(opts));
   }
 });
 
@@ -742,6 +749,9 @@ test("pr-review.yml, Run the review on OpenCode: a closed run withholds its erro
   assert.equal(empty.status, 1, empty.stdout + empty.stderr);
   assert.doesNotMatch(empty.stdout, /withheld/);
   assert.ok(empty.stdout.includes(LOG_LINE), empty.stdout);
-  assert.match(empty.stdout, /^::error::OpenCode exited with status 2 and no events$/m);
+  assert.match(empty.stdout, /^::error::OpenCode exited with status 2 and no events; cause: other$/m);
   oneError(empty.stdout);
 });
+
+// Errors other than Go's capacity refusal (#133).
+cliCarryOnTests(test, { file: FILE, step: "Run the review on OpenCode", kind: "REVIEW", run, done: SUCCESS });

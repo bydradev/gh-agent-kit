@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { gitRepo, stubGh, tempDir } from "./helpers/server.mjs";
-import { runStep, stepScript } from "./helpers/workflow.mjs";
+import { runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
 const HEAD = "a".repeat(40);
@@ -325,6 +325,7 @@ test("the review step reads the last result from a stream that Claude Code wrote
   ];
   fs.writeFileSync(path.join(dir, "answer.json"), JSON.stringify(stream));
   fs.writeFileSync(stub, `#!/bin/bash\ncat "${path.join(dir, "answer.json")}"\n`, { mode: 0o755 });
+  modelErrorGuard(dir, FILE);
   const script = stepScript(FILE, "Run the review").replaceAll("/opt/agent-kit/claude", stub);
   const r = runStep(dir, script, {
     RUNNER_TEMP: dir,

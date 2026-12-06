@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { MARK, annotated, hasLine } from "./helpers/model-errors.mjs";
+import { sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
+import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const JOBS = [
   {
@@ -120,12 +122,16 @@ for (const job of JOBS) {
     // The run step with the CLI replaced by a stub that writes the
     // variables it was started with and answers like a successful run,
     // whose last message is text.
-    const run = (t, provider, keys, text = "done", state, { reply, exit = 0, raw } = {}) => {
+    // replies: a list of { reply, exit }, one for each call in turn (the
+    // last again once they run out), in place of reply and exit.
+    const run = (t, provider, keys, text = "done", state, { reply, exit = 0, raw, replies } = {}) => {
       const dir = tempDir(t);
       const temp = path.join(dir, "runner-temp");
       fs.mkdirSync(path.join(temp, "scan-input"), { recursive: true });
       if (job.file === "security-scan.yml") publicContentGuard(t, temp);
-      if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
+      modelErrorGuard(temp, job.file);
+      // state: the server's state file, a string as it is.
+      if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), typeof state === "string" ? state : JSON.stringify(state));
       for (const f of ["scan-schema.json", "verify-schema.json", "claude-settings.json"]) {
         fs.writeFileSync(path.join(temp, f), "{}");
       }
@@ -144,17 +150,26 @@ for (const job of JOBS) {
       };
       // reply: fields over the successful answer, or null for no output.
       // raw: the CLI's whole output, given as is.
-      fs.writeFileSync(answer, raw ?? (reply === null ? "" : JSON.stringify({ ...success, ...reply })));
+      const all = replies ?? [{ reply, exit, raw }];
+      all.forEach((one, i) =>
+        fs.writeFileSync(`${answer}.${i}`, one.raw ?? (one.reply === null ? "" : JSON.stringify({ ...success, ...one.reply }))),
+      );
+      const count = path.join(dir, "calls");
       fs.writeFileSync(
         stub,
         `#!/bin/bash
 env > "${seen}"
 printf '%s\\n' "$@" > "${argv}"
-cat "${answer}"
-exit ${exit}
+n=$(cat "${count}" 2>/dev/null || echo 0)
+echo $((n + 1)) > "${count}"
+i=$(( n < ${all.length - 1} ? n : ${all.length - 1} ))
+exits=(${all.map((one) => one.exit ?? 0).join(" ")})
+cat "${answer}.$i"
+exit \${exits[$i]}
 `,
         { mode: 0o755 },
       );
+      const sleep = sleepStub(dir);
       const script = stepScript(job.file, name).replaceAll("/opt/agent-kit/claude", stub);
       const r = runStep(dir, script, {
         RUNNER_TEMP: temp,
@@ -165,6 +180,7 @@ exit ${exit}
         [job.provider]: provider,
         [job.model]: "the-model",
         [job.effort]: "",
+        PATH: sleep.path,
         ...keys,
       });
       const env = fs.existsSync(seen)
@@ -177,7 +193,8 @@ exit ${exit}
           )
         : null;
       const args = fs.existsSync(argv) ? fs.readFileSync(argv, "utf8").split("\n") : null;
-      return { ...r, env, args };
+      const calls = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
+      return { ...r, env, args, calls, slept: sleep.slept() };
     };
 
     test(`${job.file}, ${name}: the effort level reaches the CLI, and none when unset`, (t) => {
@@ -221,6 +238,61 @@ exit ${exit}
         assert.match(r.stdout, message, why);
         oneError(r.stdout);
       }
+    });
+
+    // A run that ended in error within its first turn, with nothing posted,
+    // on an error a wait can fix runs once more; any other does not (#133).
+    // Claude Code's result has no status field, so its text decides
+    // (code.claude.com/docs/en/errors, read 2026-12-07).
+    const firstTurn = (text) => ({ reply: { is_error: true, num_turns: 1, total_cost_usd: 0, result: `${text} ${MARK}` }, exit: 1 });
+    const PASSING_CLAUDE = [
+      ["an overload", "API Error: 529 Overloaded", "provider overload or server error"],
+      ["a server error", "API Error: 500 Internal server error", "provider overload or server error"],
+      ["a rate limit", "API Error: Request rejected (429)", "rate limit"],
+      ["a dropped connection", "API Error: Unable to connect to API (ECONNRESET)", "provider overload or server error"],
+      ["Go's capacity refusal", "API Error: Upstream request failed: [ttft_admission_refused] the cell is at capacity", "capacity refusal"],
+    ];
+    test(`${job.file}, ${name}: a first-turn failure a wait can fix, with nothing posted, runs once more`, (t) => {
+      const keys = { ANTHROPIC_API_KEY: "ak" };
+      for (const [why, text, cause] of PASSING_CLAUDE) {
+        const r = run(t, "anthropic", keys, "done", undefined, { replies: [firstTurn(text), { reply: {} }] });
+        assert.equal(r.status, 0, why + r.stdout + r.stderr);
+        assert.equal(r.calls, 2, why);
+        assert.deepEqual(r.slept, ["60"], why);
+        hasLine(r.stdout, `::warning::Claude Code's run ended in error in its first turn with nothing posted (${cause}), so it runs once more in 60 s`, why);
+        // A second failure is final.
+        const twice = run(t, "anthropic", keys, "done", undefined, { replies: [firstTurn(text)] });
+        assert.equal(twice.status, 1, why + twice.stdout);
+        assert.equal(twice.calls, 2, why);
+        annotated(twice.stdout, cause, why);
+      }
+      // A state file that shows nothing posted is no post.
+      const empty = run(t, "anthropic", keys, "done", { report: false, inline: 0, issues: 0, comment: false }, { replies: [firstTurn("API Error: 529 Overloaded"), { reply: {} }] });
+      assert.equal(empty.calls, 2, empty.stdout);
+    });
+
+    test(`${job.file}, ${name}: any other failed run is not run again, and its class is named`, (t) => {
+      const keys = { ANTHROPIC_API_KEY: "ak" };
+      const overload = firstTurn("API Error: 529 Overloaded");
+      const cases = [
+        ["a later turn", { ...overload, reply: { ...overload.reply, num_turns: 2 } }, undefined, "provider overload or server error"],
+        ["a refused key", firstTurn("Invalid API key · Please run /login"), undefined, "key or credit"],
+        ["no credit", firstTurn("Credit balance is too low"), undefined, "key or credit"],
+        ["an unknown model", firstTurn("API Error: 404 model: the-model not found"), undefined, "other"],
+        ["an unknown error", firstTurn("Something odd"), undefined, "other"],
+        ["the turn limit", { reply: { subtype: "error_max_turns", is_error: true, num_turns: 1 }, exit: 1 }, undefined, "turn limit"],
+      ];
+      if (job.file !== "security-scan.yml")
+        for (const posted of [{ report: true }, { comment: true }, { inline: 1 }, { issues: 1 }, "not json"])
+          cases.push([`a post (${JSON.stringify(posted)})`, overload, posted, "provider overload or server error"]);
+      for (const [why, first, state, cause] of cases) {
+        const r = run(t, "anthropic", keys, "done", state, { replies: [first, { reply: {} }] });
+        assert.equal(r.status, 1, why + r.stdout + r.stderr);
+        assert.equal(r.calls, 1, why);
+        assert.deepEqual(r.slept, [], why);
+        annotated(r.stdout, cause, why);
+      }
+      annotated(run(t, "anthropic", keys, "done", undefined, { reply: null, exit: 1 }).stdout, "other", "no result");
     });
 
     // An output that is a stream (an array of messages) is read by its

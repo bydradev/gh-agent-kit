@@ -9,9 +9,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, runStep, stepScript } from "./helpers/workflow.mjs";
+import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "issue-triage.yml";
 const TRIAGE_ALLOWED =
@@ -186,6 +187,7 @@ function run(
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
+  modelErrorGuard(temp, FILE);
   // state: the server's state file; result: what the events file held before.
   if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), JSON.stringify(state));
   if (result !== undefined) fs.writeFileSync(path.join(temp, "opencode-events.jsonl"), result);
@@ -513,7 +515,7 @@ test("issue-triage.yml, Run the triage on OpenCode: a run the server closed on a
   const none = run(t, { events: [], exit: 1, state: closed });
   assert.equal(none.status, 1);
   assert.match(none.stdout, /^OpenCode's log: \(withheld: the run closed on a private repository name\)$/m);
-  assert.match(none.stdout, /^::error::OpenCode exited with status 1 and no events$/m);
+  assert.match(none.stdout, /^::error::OpenCode exited with status 1 and no events; cause: other$/m);
   oneError(none.stdout);
 });
 
@@ -637,7 +639,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the run stops on a refusal w
     /^::warning::OpenCode Go turned a request away as at capacity, and a wait of 180 s would not fit in what KIT_TRIAGE_TIMEOUT_MINUTES leaves, so the run stops on the refusal$/m,
   );
   assert.match(r.stdout, /^errors: Upstream request failed: \[ttft_admission_refused\] the cell is at capacity; retry shortly \(after 7 s\)$/m);
-  assert.match(r.stdout, /^::error::OpenCode's run ended in error \(exit status 1\)$/m);
+  assert.match(r.stdout, /^::error::OpenCode's run ended in error \(exit status 1\); cause: time budget$/m);
   // A time limit within the reserve leaves no carry-on at all.
   const none = run(t, { runs: [{ events: STALLED, exit: 1 }], timeout: "5" });
   assert.equal(none.status, 1, none.stdout + none.stderr);
@@ -652,20 +654,25 @@ test("issue-triage.yml, Run the triage on OpenCode: the run stops on a refusal w
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: other errors, no session or no steps left end the run", (t) => {
-  for (const [opts, calls] of [
+  // A passing error in place of the refusal.
+  const PASSED = REFUSED.map((e) => (e.type === "error" ? { ...e, error: PASSING[0][1] } : e));
+  for (const [opts, calls, cause] of [
     // Another error.
-    [{ runs: [{ events: [...REFUSED.slice(0, -1), { ...refused(), error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }], exit: 1 }] }, 1],
+    [{ runs: [{ events: [...REFUSED.slice(0, -1), { ...refused(), error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }], exit: 1 }] }, 1, "key or credit"],
     // An earlier refusal is not the attempt's last error.
-    [{ runs: [{ events: [...REFUSED, { type: "error", sessionID: "ses_1", error: { name: "UnknownError" } }], exit: 1 }] }, 1],
+    [{ runs: [{ events: [...REFUSED, { type: "error", sessionID: "ses_1", error: { name: "UnknownError" } }], exit: 1 }] }, 1, "other"],
     // No session to carry on.
-    [{ runs: [{ events: REFUSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1],
+    [{ runs: [{ events: REFUSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1, "capacity refusal"],
+    [{ runs: [{ events: PASSED.map((e) => ({ ...e, sessionID: undefined })), exit: 1 }] }, 1, "provider overload or server error"],
     // Every step used.
-    [{ runs: [{ events: REFUSED, exit: 1 }], maxTurns: "2" }, 1],
+    [{ runs: [{ events: REFUSED, exit: 1 }], maxTurns: "2" }, 1, "capacity refusal"],
+    [{ runs: [{ events: PASSED, exit: 1 }], maxTurns: "2" }, 1, "provider overload or server error"],
   ]) {
     const r = run(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout);
     assert.equal(r.calls.length, calls, JSON.stringify(opts));
     assert.deepEqual(r.slept, [], JSON.stringify(opts));
+    annotated(r.stdout, cause, JSON.stringify(opts));
   }
 });
 
@@ -692,7 +699,7 @@ test("issue-triage.yml, Run the triage on OpenCode: a run with no events shows O
   const begin = lines[at - 1].match(/^::stop-commands::([0-9a-f]{32})$/);
   assert.ok(begin, r.stdout);
   assert.equal(lines[at + 1], `::${begin[1]}::`);
-  assert.equal(lines[at + 2], "::error::OpenCode exited with status 2 and no events");
+  assert.equal(lines[at + 2], "::error::OpenCode exited with status 2 and no events; cause: other");
   assert.doesNotMatch(r.stderr, /stream error/);
 });
 
@@ -754,3 +761,6 @@ test("issue-triage.yml, Run the triage on OpenCode: the server gets the public-c
   assert.equal(env.PUBLIC_CONTENT_CHECK, serverEnv.PUBLIC_CONTENT_CHECK);
   assert.equal(env.PRIVATE_REPO_NAMES_FILE, serverEnv.PRIVATE_REPO_NAMES_FILE);
 });
+
+// Errors other than Go's capacity refusal (#133).
+cliCarryOnTests(test, { file: FILE, step: "Run the triage on OpenCode", kind: "TRIAGE", run, done: SUCCESS });
