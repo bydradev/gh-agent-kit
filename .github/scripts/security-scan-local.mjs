@@ -32,6 +32,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const EXIT = { CLEAN: 0, FINDINGS: 2, INCOMPLETE: 3 };
@@ -58,6 +59,22 @@ const warn = (line) => process.stderr.write(`warning: ${printable(line)}\n`);
 const sayError = (line) => process.stderr.write(`error: ${printable(line)}\n`);
 // A child's stderr, or a log's text, written to the terminal cleaned.
 const relay = (text) => process.stderr.write(printable(text));
+// A child's stderr stream, decoded as UTF-8 across chunks and cleaned on
+// its way to the terminal, with backpressure.
+const STDERR_GRACE_MS = 2000;
+const relayStream = (stream) => {
+  stream.setEncoding("utf8");
+  stream
+    .pipe(
+      new Transform({
+        decodeStrings: false,
+        transform(chunk, _encoding, callback) {
+          callback(null, printable(chunk));
+        },
+      }),
+    )
+    .pipe(process.stderr, { end: false });
+};
 
 // What an interrupt (SIGINT, SIGTERM) stops and removes: the CLI processes
 // running, and the scan's work directory and incomplete result.
@@ -474,7 +491,8 @@ function which(name) {
 // (checkProtected) holds the result to what the docs promise. What only
 // the name layer, or a fold the workflow's exact names lack, removes is
 // listed in the result (case_variants_removed); the change is still in the
-// diff. Nested .claude directories go too, which the workflow leaves.
+// diff. Nested .claude directories go too, which the workflow leaves; they
+// are listed apart (nested_claude_removed).
 
 const lsTree = (run, rev, paths = []) =>
   run(["ls-tree", "-r", "-z", "--full-tree", rev, "--", ...paths], { raw: true })
@@ -579,8 +597,14 @@ export function prepareCheckout({ run, head, base, dir, work }) {
   run(["checkout-index", "-a", "-f", `--prefix=${dir}${path.sep}`], { env });
   fs.rmSync(path.join(work, "index"), { force: true });
   const removed = [];
+  const nested = [];
+  // What the workflow's exact names would not remove, by kind: a .claude
+  // directory below the top level (which the workflow keeps, in any case),
+  // or a case or Unicode variant of a name it removes.
   const record = (p) => {
-    if (!removed.includes(p)) removed.push(p);
+    const parts = p.split("/");
+    const list = parts.length > 1 && fold(parts.at(-1)) === fold(".claude") ? nested : removed;
+    if (!list.includes(p)) list.push(p);
   };
   const rm = (f) => rmUnder(dir, f);
   const headTree = lsTree(run, head);
@@ -651,8 +675,12 @@ export function prepareCheckout({ run, head, base, dir, work }) {
   }
   for (const p of removed)
     say(`removed, as a case or Unicode variant of a name the scan removes: ${oneLine(p)}`);
+  for (const p of nested)
+    say(
+      `removed a .claude directory below the top level, which the hosted scan keeps: ${oneLine(p)}`,
+    );
   checkProtected({ run, base, dir });
-  return { caseVariantsRemoved: removed };
+  return { caseVariantsRemoved: removed, nestedClaudeRemoved: nested };
 }
 
 // The checkout's invariant, checked after it is prepared and before any CLI
@@ -1077,11 +1105,22 @@ async function runClaude({ cli, checkout, input, work, settings, keys, text, sch
       stdio: ["ignore", fd, "pipe"],
     });
     children.add(child);
-    child.stderr.on("data", (d) => relay(d.toString("utf8")));
+    relayStream(child.stderr);
     child.on("error", () => resolve(127));
-    child.on("close", (code, signal) => {
+    // On exit, not close: a helper the CLI leaves running may hold stderr
+    // open. What it writes in the next 2 seconds is still shown.
+    child.on("exit", (code, signal) => {
       children.delete(child);
-      resolve(code ?? (signal ? 128 : 1));
+      const done = () => {
+        child.stderr.destroy();
+        resolve(code ?? (signal ? 128 : 1));
+      };
+      if (child.stderr.readableEnded) return done();
+      const timer = setTimeout(done, STDERR_GRACE_MS);
+      child.stderr.once("end", () => {
+        clearTimeout(timer);
+        done();
+      });
     });
   });
   fs.closeSync(fd);
@@ -1686,6 +1725,16 @@ const workRoot = (env) => {
   return os.tmpdir();
 };
 
+// What to do when the working directory's disk is full. $XDG_RUNTIME_DIR
+// is often a small tmpfs, and while it is set TMPDIR does not apply.
+export function noSpaceHint(reason, env) {
+  if (!/ENOSPC|No space left on device/.test(reason)) return "";
+  const root = workRoot(env);
+  return root === os.tmpdir()
+    ? ` (the working directory, under ${root}, ran out of space: set TMPDIR to a directory with room for the checkout)`
+    : ` (the working directory, under XDG_RUNTIME_DIR ${root}, ran out of space; TMPDIR has no effect while XDG_RUNTIME_DIR is set, so set XDG_RUNTIME_DIR to a directory of your own with room for the checkout, or unset it)`;
+}
+
 function refuseAbove(work, where) {
   const above = instructionsAbove(work);
   if (above.length)
@@ -1995,8 +2044,15 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       pr,
     });
     const input = path.join(work, "scan-input");
-    const { caseVariantsRemoved } = prepareCheckout({ run, head, base, dir: checkout, work });
+    const { caseVariantsRemoved, nestedClaudeRemoved } = prepareCheckout({
+      run,
+      head,
+      base,
+      dir: checkout,
+      work,
+    });
     result.case_variants_removed = caseVariantsRemoved.map((p) => clean(p, 200));
+    result.nested_claude_removed = nestedClaudeRemoved.map((p) => clean(p, 200));
     result.diff_sha256 = writeInputs({ run, base, head, input });
     const files = fs.readFileSync(path.join(input, "files.txt"), "utf8");
     say(
@@ -2090,7 +2146,8 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
     say(`result file: ${out}`);
     return n === 0 ? EXIT.CLEAN : EXIT.FINDINGS;
   } catch (e) {
-    const reason = e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`;
+    const failed = e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`;
+    const reason = `${failed}${noSpaceHint(failed, env)}`;
     sayError(reason);
     result.completed = false;
     result.eligible = false;
@@ -2249,16 +2306,24 @@ export function commentBody(result) {
     `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
     `- Model: \`${clean(result.settings?.model, 100)}\` on ${clean(result.settings?.provider, 50)}, effort ${clean(result.settings?.effort || "the CLI default", 50)}, at most ${clean(result.settings?.max_turns, 10)} turns, runner ${clean(result.settings?.runner, 50)}`,
     `- Scanned from ${clean(result.started, 40)} to ${clean(result.finished, 40)}`,
-    "",
-    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository. The rest (what made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
   ];
+  const paths = (list) =>
+    list
+      .slice(0, 20)
+      .map((p) => `\`${clean(p, 200)}\``)
+      .join(", ");
   if (result.case_variants_removed?.length)
     lines.push(
-      `- Removed from the checkout as case variants of names the hosted scan removes (it would not): ${result.case_variants_removed
-        .slice(0, 20)
-        .map((p) => `\`${clean(p, 200)}\``)
-        .join(", ")}`,
+      `- Removed from the checkout as case or Unicode variants of names the hosted scan removes (it would not): ${paths(result.case_variants_removed)}`,
     );
+  if (result.nested_claude_removed?.length)
+    lines.push(
+      `- Removed from the checkout as \`.claude\` directories below the top level, which the hosted scan keeps: ${paths(result.nested_claude_removed)}`,
+    );
+  lines.push(
+    "",
+    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository. The rest (what made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
+  );
   if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
   if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);
   if (result.filtering_summary?.total_original_findings > 0)

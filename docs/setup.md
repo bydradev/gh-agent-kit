@@ -899,7 +899,10 @@ not completed and exits 3. It refuses a shallow clone, which lacks the
 history the diff and the merge bases need, and says to fetch the full
 history. Its working files go in `$XDG_RUNTIME_DIR`, a directory of the
 user's own, when that is set, and otherwise in the system's temporary
-directory (`TMPDIR`).
+directory (`TMPDIR`). `XDG_RUNTIME_DIR` takes precedence, so `TMPDIR` has
+no effect while it is set, and it is often a small `tmpfs`: a large
+checkout can run out of space there. The error then says so; set
+`XDG_RUNTIME_DIR` to a directory with room, or unset it.
 
 Where a Mac differs from a runner, the command is stricter, and says so:
 
@@ -914,17 +917,20 @@ Where a Mac differs from a runner, the command is stricter, and says so:
   writing the base's copies) and every `AGENTS.md`, `CLAUDE.md`,
   `CLAUDE.local.md` and `.claude` in every directory but an `AGENTS.md` the
   base owns, so whatever the disk folds to one of them goes. It also
-  compares names folded as NFD then upper then lower case, which matched
-  APFS on every case the tests hold (2026-12-07, macOS 27.2), for a disk
-  that does not fold. Fullwidth letters (`ＣＬＡＵＤＥ.md`) are folded by
+  compares names folded as NFD, then lower, upper and lower case, then NFD
+  again, for a disk that does not fold. On 2026-12-07 (macOS 27.2) that
+  matched APFS for every code point from U+0080 to U+2FFFF that APFS
+  matches to an ASCII letter, digit, `.`, `-`, `_` or pair of letters. Fullwidth letters (`ＣＬＡＵＤＥ.md`) are folded by
   neither APFS nor the command, and stay. Then it checks the result before
   any CLI starts: at each of those paths, by exact path and by folded name,
   the checkout must hold the base's file byte for byte where the base owns
   it and nothing otherwise, or the scan stops (exit 3) naming the path. The
-  hosted scan leaves such a variant in the checkout, and nested `.claude`
-  directories; the command removes them, prints them and lists the variants
-  in the result's `case_variants_removed`. The change is still in the diff
-  the model reads.
+  hosted scan leaves such a variant in the checkout; the command removes
+  it, prints it and lists it in the result's `case_variants_removed`. The
+  hosted scan also keeps every `.claude` directory below the top level, in
+  any case; the command removes those too, prints them apart and lists
+  them in `nested_claude_removed`. The comment names both lists. The
+  change is still in the diff the model reads.
 - **Directories above the checkout.** Claude Code loads `CLAUDE.md` and
   `CLAUDE.local.md` from its working directory and every directory above
   it, and `AGENTS.md` and `.claude/AGENTS.md` from the same directories
@@ -935,7 +941,9 @@ Where a Mac differs from a runner, the command is stricter, and says so:
   or a folded one, and checks again after each CLI run: one that appeared
   while the CLI ran (another user, in a shared `/tmp`) means the scan did
   not complete. Set `XDG_RUNTIME_DIR` or `TMPDIR` to a directory of your
-  own with none above it. Whether Claude Code itself matches those names
+  own with none above it. The check after the run cannot see a file put
+  above the checkout and removed again while the CLI ran; only a directory
+  of your own rules that out. Whether Claude Code itself matches those names
   in another case is not documented, so the command assumes it may.
 - **Managed configuration.** Claude Code reads managed settings from
   `managed-settings.json`, a `managed-settings.d` directory and

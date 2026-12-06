@@ -32,7 +32,9 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // records its arguments, environment, working directory, the tree there,
 // its home, the --settings file and the --add-dir directory's files, and
 // prints the next answer (an object printed as JSON, or { raw, exit }),
-// after the answer's stderr text, if it has one.
+// after the answer's stderrParts (hex, one write each) and stderr text, if
+// it has them, leaving a helper that holds stderr open for `linger`
+// seconds, if it says so.
 function claudeStub(dir, version = "2.1.306") {
   const spec = path.join(dir, "claude-answers.json");
   const log = path.join(dir, "claude-calls.jsonl");
@@ -60,13 +62,26 @@ const n = fs.existsSync(${JSON.stringify(counter)}) ? Number(fs.readFileSync(${J
 fs.writeFileSync(${JSON.stringify(counter)}, String(n + 1));
 const answers = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
 const a = answers[Math.min(n, answers.length - 1)];
-if (a.sleep) setTimeout(() => process.exit(0), a.sleep * 1000);
-else {
+const parts = (a.stderrParts || []).map((h) => Buffer.from(h, "hex"));
+const finish = () => {
+  // Each part a write of its own, 200 ms apart, so they arrive as chunks.
+  if (parts.length) {
+    process.stderr.write(parts.shift());
+    return setTimeout(finish, 200);
+  }
   if (a.stderr) process.stderr.write(a.stderr);
-  const { stderr, ...answer } = a;
+  // A helper left running with stderr open, its pid where the test finds it.
+  if (a.linger) {
+    const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, " + a.linger * 1000 + ")"], { stdio: ["ignore", "ignore", "inherit"], detached: true });
+    fs.writeFileSync(${JSON.stringify(path.join(dir, "claude-linger-pid"))}, String(c.pid));
+    c.unref();
+  }
+  const { stderr, stderrParts, linger, ...answer } = a;
   process.stdout.write(answer.raw !== undefined ? answer.raw : JSON.stringify(answer));
   process.exit(a.exit ?? 0);
-}
+};
+if (a.sleep) setTimeout(() => process.exit(0), a.sleep * 1000);
+else finish();
 `,
     { mode: 0o755 },
   );
@@ -1310,8 +1325,13 @@ test("a name the disk folds to one the scan removes is removed, through the disk
     assert.equal(tree["ＣＬＡＵＤＥ.md"], "fullwidth\n");
     assert.ok(!l.result.case_variants_removed.includes("ＣＬＡＵＤＥ.md"));
     assert.equal(tree["deep/CLAUDE.locál.md"], "not a variant\n");
-    for (const p of ["opencode.jſon", ".mcp.jſon", ".claude.jſon", ".huſky", ".github/ſecurity-review-instructions.md", "sub/AGENTſ.md", "lone/AGENTſ.md", "deep/claude.md", "deep/.CLAUDE"])
+    for (const p of ["opencode.jſon", ".mcp.jſon", ".claude.jſon", ".huſky", ".github/ſecurity-review-instructions.md", "sub/AGENTſ.md", "lone/AGENTſ.md", "deep/claude.md"])
       assert.ok(l.result.case_variants_removed.includes(p), `${p} ${foldsLongS} ${JSON.stringify(l.result.case_variants_removed)}`);
+    // A nested .claude, in whatever case, is listed apart: the hosted scan
+    // keeps every .claude below the top level.
+    assert.deepEqual(l.result.nested_claude_removed, ["deep/.CLAUDE"]);
+    assert.ok(!l.result.case_variants_removed.includes("deep/.CLAUDE"));
+    assert.match(l.stdout, /^removed a \.claude directory below the top level, which the hosted scan keeps: deep\/\.CLAUDE$/m);
     // The base's NFC rules file is the only AGENTS.md in either form of
     // café (assertProtected). The head's NFD one is not listed: the
     // workflow removes it too, as an AGENTS.md the base lacks at that path.
@@ -1355,11 +1375,19 @@ test("the name fold matches what APFS matches, and the disk layer removes whatev
 test("an AGENTS.md the base keeps in a .claude directory is the base's copy, alone there", (t) => {
   const fx = fixture(t, {
     baseFiles: { ".claude/AGENTS.md": "base claude rules\n", "sub/.claude/AGENTS.md": "base nested claude rules\n" },
-    headFiles: { ".claude/AGENTS.md": "head claude rules\n", "sub/.claude/rules.md": "head rules\n" },
+    headFiles: { ".claude/AGENTS.md": "head claude rules\n", "sub/.claude/rules.md": "head rules\n", "pkg/.claude/rules/x.md": "head pkg rules\n" },
   });
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const l = localScan(t, fx);
   assert.equal(l.status, 0, l.stdout + l.stderr);
+  // The head's nested .claude directories are listed as such, not as
+  // variants, and the comment says the hosted scan keeps them.
+  assert.deepEqual([...l.result.nested_claude_removed].sort(), ["pkg/.claude", "sub/.claude"]);
+  assert.deepEqual(l.result.case_variants_removed, []);
+  assert.match(l.stdout, /^removed a \.claude directory below the top level, which the hosted scan keeps: pkg\/\.claude$/m);
+  const body = local.commentBody(completed(fx, { nested_claude_removed: l.result.nested_claude_removed, case_variants_removed: [] }));
+  assert.match(body, /^- Removed from the checkout as `\.claude` directories below the top level, which the hosted scan keeps: `(pkg|sub)\/\.claude`, `(pkg|sub)\/\.claude`$/m);
+  assert.doesNotMatch(body, /case or Unicode variants/);
   const tree = fx.claude.calls()[0].tree;
   // The snapshot lists directories too.
   assert.deepEqual(Object.keys(tree).filter((p) => p.split("/").some((n) => fold(n) === ".claude")).sort(), [".claude", ".claude/AGENTS.md", "sub/.claude", "sub/.claude/AGENTS.md"]);
@@ -1483,6 +1511,12 @@ test("the working directory is the user's own where it can be, and is checked ag
   const l = localScan(t, fx, { env: { XDG_RUNTIME_DIR: runtime, TMPDIR: tempDir(t) } });
   assert.equal(l.status, 0, l.stdout + l.stderr);
   assert.ok(fx.claude.calls()[0].cwd.startsWith(fs.realpathSync(runtime)) || fx.claude.calls()[0].cwd.startsWith(runtime), fx.claude.calls()[0].cwd);
+  // A full disk says which setting applies: TMPDIR has no effect while
+  // XDG_RUNTIME_DIR is set.
+  const full = "git checkout-index failed: fatal: unable to write file: No space left on device";
+  assert.match(local.noSpaceHint(full, { XDG_RUNTIME_DIR: runtime }), /under XDG_RUNTIME_DIR .* ran out of space; TMPDIR has no effect while XDG_RUNTIME_DIR is set/);
+  assert.match(local.noSpaceHint("ENOSPC: no space left on device, write", {}), /ran out of space: set TMPDIR to a directory with room/);
+  assert.equal(local.noSpaceHint("some other failure", { XDG_RUNTIME_DIR: runtime }), "");
   // A CLAUDE.md that turns up above the checkout while the CLI runs (another
   // user, in a shared /tmp): the run does not count.
   const above = tempDir(t);
@@ -1653,6 +1687,35 @@ test("nothing the head or the model wrote reaches the terminal or the comment wi
   const json = JSON.parse(dry.stdout.match(/````json\n([\s\S]*?)\n````/)[1]);
   assert.equal(json.findings[0].description, bad);
   assert.match(dry.stdout, /Not inspected .*`bin \[2J\.dat`/);
+});
+
+test("the scan returns promptly when Claude Code exits and a helper keeps its stderr open, and stderr arrives whole and clean", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([
+    {
+      ...result({ files_reviewed: 1, findings: [] }),
+      // "caf", the two bytes of "é" in two writes, then ESC[2J.
+      stderrParts: ["636166c3", "a91b5b324a0a"],
+      linger: 60,
+    },
+  ]);
+  const pidFile = path.join(path.dirname(fx.claude.stub), "claude-linger-pid");
+  t.after(() => {
+    try {
+      process.kill(Number(fs.readFileSync(pidFile, "utf8")));
+    } catch {
+      // gone already
+    }
+  });
+  const started = Date.now();
+  const l = localScan(t, fx);
+  const took = Date.now() - started;
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  // The helper was still running when the scan returned.
+  assert.doesNotThrow(() => process.kill(Number(fs.readFileSync(pidFile, "utf8")), 0));
+  assert.ok(took < 30000, `took ${took} ms`);
+  assert.match(l.stderr, /^café \[2J$/m);
+  assert.doesNotMatch(l.stderr, /�|\u001b/);
 });
 
 test("what OpenCode writes to stderr or its log reaches the terminal without a control character", (t) => {
