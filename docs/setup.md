@@ -951,7 +951,10 @@ security scan findings and logs. The model has no shell to run a check
 itself, so the MCP server runs it on every text it is about to post: the
 review's report, each inline finding, each field of an issue the reviewer
 files, and triage's comment; the scan's findings and log are checked by its
-workflow, as the last item below says. A text
+workflow, as the last item below says. Each text is checked as given and,
+when it holds any, again without zero-width characters (U+200B to U+200D,
+U+2060, U+FEFF), so none can hide a detail; the report is checked as the
+model wrote it and as the server would post it. A text
 the check finds something in is not posted; the model is told the line
 and the kind of each finding, never the matched text, and rewords.
 
@@ -1056,9 +1059,13 @@ closing references the `pr` tool last served in the run, `Base reviewed`
 the base branch and commit the run diffed against, and `Head reviewed` the
 commit it checked out. The model's text is posted as it wrote it, but
 neutralised so that nothing reads any of it as one of those lines or as
-the report's run marker: each "reviewed" in it gets an invisible word
-joiner (U+2060) after its "r", and the `<` of a `<!--` before `pr-review`
-is posted as `&lt;` (GitHub shows `<`, but `&lt;` inside code). A
+the report's run marker: a "reviewed" after `Closes`, `Base`, `Title` or
+`Head` and spaces (in any case) gets an invisible word joiner (U+2060)
+after its "r", once, and the `<` of a `<!--` before `pr-review` is posted
+as `&lt;` (GitHub shows `<`, but `&lt;` inside code); any other
+"reviewed" is posted as written. The public-content check reads the text
+as the model wrote it as well as as posted, and each without zero-width
+characters (U+200B to U+200D, U+2060, U+FEFF). A
 `range_diff` fetch of a gone base reads the `Base reviewed` line in the
 server's block before the run marker only (or, in a report from before
 this, the one such line its server accepted). The server refuses to post

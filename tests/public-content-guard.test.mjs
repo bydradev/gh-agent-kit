@@ -201,6 +201,51 @@ test("a bare private name is refused only when PRIVATE_REPO_NAMES reaches the ch
   assert.equal(posts(withNames).length, 0);
 });
 
+// post_report neutralises the model's text (a word joiner in "Base
+// reviewed") before it posts it, and puts a zero-width space after each @:
+// the check sees the text as the model wrote it too, and every version
+// without zero-width characters, so a private name holding "reviewed",
+// or one the model split with a zero-width character, is still refused.
+test("post_report refuses a private name that holds a reviewed line's words, however it is written", async (t) => {
+  const zw = (c) => String.fromCharCode(c);
+  for (const [form, name] of [
+    ["plain", "acme/base-reviewed-notes"],
+    ["with a zero-width space", `acme/base-re${zw(0x200b)}viewed-notes`],
+    ["with a word joiner", `acme/base r${zw(0x2060)}eviewed-notes`.replace(" ", "-")],
+    ["with a byte order mark", `acme/base-reviewed${zw(0xfeff)}-notes`],
+  ]) {
+    const f = review(t, {
+      PUBLIC_CONTENT_CHECK: TARGET_CHECK,
+      PRIVATE_REPO_NAMES_FILE: namesFile(t, "acme/base-reviewed-notes"),
+    });
+    const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+    assert.equal((await server.call("pr")).isError, false);
+    const r = await server.call("post_report", {
+      body: REPORT(f.base, f.head, `Like ${name} does.`),
+    });
+    assert.equal(r.isError, true, `${form}: ${r.text}`);
+    assert.match(r.text, /this run posts nothing more/, form);
+    assert.equal(posts(server).length, 0, form);
+  }
+});
+
+// What the check reads of a report includes the text as the model wrote it,
+// not only as posted: here neutralising turns the "<" into "&lt;", and a
+// check that matched the posted text alone would let the name through.
+test("post_report checks the model's text as written, not only as neutralised", async (t) => {
+  const name = "<!--pr-review-notes";
+  const f = review(t, {
+    PUBLIC_CONTENT_CHECK: TARGET_CHECK,
+    PRIVATE_REPO_NAMES_FILE: namesFile(t, name),
+  });
+  const server = await startServer(t, { mode: "review", env: f.env, rules: f.rules });
+  assert.equal((await server.call("pr")).isError, false);
+  const r = await server.call("post_report", { body: REPORT(f.base, f.head, `See ${name}.`) });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /this run posts nothing more/);
+  assert.equal(posts(server).length, 0);
+});
+
 // The names are a secret the model never sees: a refusal that named the
 // line or the kind, or let the model try again, would confirm guesses.
 test("a private name says nothing of where it was and closes the run's posts, across a new server", async (t) => {

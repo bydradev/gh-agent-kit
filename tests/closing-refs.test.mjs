@@ -37,6 +37,11 @@ const CASES = [
     "resolves HTTPS://GITHUB.COM/o/r/issues/22",
     ["resolves HTTPS://GITHUB.COM/o/r/issues/22"],
   ],
+  // A lone CR between the keyword and the reference, which sed's "."
+  // matches when it rewrites the match.
+  ["a CR before an issue URL", "Fixes\rhttps://github.com/acme/widgets/issues/8", ["#8"]],
+  ["a CR and a space before a named reference", "Fixes:\r acme/other#4", ["acme/other#4"]],
+  ["a CR and a space before a bare reference", "fixes\r #9", ["#9"]],
   // Beyond ASCII, as refs() reads in the C locale it pins: a space is one
   // of the six ASCII ones, \b's word characters are ASCII, -i folds ASCII
   // letters only. Under C.UTF-8, before the pin, GNU grep read the first

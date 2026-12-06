@@ -250,19 +250,22 @@ function contentProblem(texts) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-kit-content-"));
   try {
     const found = [];
-    // Each text as the model wrote it, and again without zero-width
-    // spaces when it holds any, so the model cannot hide an address or a
-    // link behind one. Removing them can also join text into a form the
-    // check lets through (a URL's user information), so the text as
-    // written is always checked too.
-    const versions = texts.flatMap(([label, value]) =>
-      value.includes("\u200b")
-        ? [
+    // Each text as given, and again without zero-width characters (U+200B
+    // to U+200D, U+2060, U+FEFF) when it holds any, so neither the model
+    // nor the server's own word joiners (post_report's neutralising) can
+    // hide an address, a link or a name behind one. Removing them can also
+    // join text into a form the check lets through (a URL's user
+    // information), so the text as given is always checked too.
+    const zeroWidth = new RegExp("[\\u200b-\\u200d\\u2060\\ufeff]", "g");
+    const versions = texts.flatMap(([label, value]) => {
+      const bare = value.replace(zeroWidth, "");
+      return bare === value
+        ? [[label, value]]
+        : [
             [label, value],
-            [label, value.replaceAll("\u200b", "")],
-          ]
-        : [[label, value]],
-    );
+            [label, bare],
+          ];
+    });
     for (const [label, value] of versions) {
       const file = path.join(dir, "text");
       fs.writeFileSync(file, value, { mode: 0o600 });
@@ -547,14 +550,16 @@ function closingRefs(body) {
   const found = [];
   for (const line of String(body ?? "").split("\n"))
     for (const [m] of line.matchAll(CLOSING_REF)) {
+      // The s flag: sed's "." matches a CR (or any character but the
+      // newline it splits on), JavaScript's does not without it.
       let ref = m;
-      const url = /^.*https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([0-9]+)$/.exec(ref);
+      const url = /^.*https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([0-9]+)$/s.exec(ref);
       if (url) ref = `${url[1]}#${url[2]}`;
       else {
-        const named = /^.*[ \t\v\f\r\n]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/.exec(ref);
+        const named = /^.*[ \t\v\f\r\n]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/s.exec(ref);
         if (named) ref = named[1];
         else {
-          const bare = /^.*[ \t\v\f\r\n]#([0-9]+)$/.exec(ref);
+          const bare = /^.*[ \t\v\f\r\n]#([0-9]+)$/s.exec(ref);
           if (bare) ref = `#${bare[1]}`;
         }
       }
@@ -569,22 +574,28 @@ const sameRefs = (a, b) => a.length === b.length && a.every((r, i) => r === b[i]
 // (kept in the state file), the base branch and commit this run diffed
 // against, and the head it checked out. The model's text is kept as it
 // wrote it, but neutralised so that no reader takes any of it for one of
-// those lines or for the run marker: every "reviewed", in any case, gets
-// a word joiner (U+2060, which GitHub does not show) after its "r", and
-// the "<" of every "<!--" before "pr-review" (in any case, past any space)
-// becomes "&lt;", which GitHub shows as "<". Both count a word written
-// with zero-width characters between its letters (U+200B to U+200D,
-// U+2060, U+FEFF) as the word. The readers look for "Closes reviewed:"
-// and the other three, and for "<!-- pr-review", as written: the
-// workflow's report check and its three skip steps (grep),
-// fetchReviewedBase, and the pre-#132 report check; none drops a word
-// joiner or decodes a character reference before it matches, and one that
-// drops zero-width spaces (U+200B) first still finds neither. Neither
-// change can make a new match: what is inserted holds no "<" and splits
-// the one word all four lines share.
+// those lines or for the run marker: a "reviewed" after "closes", "base",
+// "title" or "head" and any run of spaces (in any case) gets a word joiner
+// (U+2060, which GitHub does not show) after its "r", unless it has one
+// there already, and the "<" of every "<!--" before "pr-review" (in any
+// case, past any space) becomes "&lt;", which GitHub shows as "<". Both
+// count a word written with zero-width characters between its letters
+// (U+200B to U+200D, U+2060, U+FEFF) as the word, and such characters as
+// spaces. Any other "reviewed" (a "Reviewed:" bullet, "unreviewed", a
+// URL) is left as written. The readers look for "Closes reviewed:" and
+// the other three, and for "<!-- pr-review", as written: the workflow's
+// report check and its three skip steps (grep), fetchReviewedBase, and
+// the pre-#132 report check; none drops a word joiner or decodes a
+// character reference before it matches, and one that drops zero-width
+// spaces (U+200B) first still finds neither. Neither change can make a
+// new match: what is inserted holds no "<" and splits the one word all
+// four lines share, and neutralising text twice changes nothing more.
 const ZW = "[\\u200b-\\u200d\\u2060\\ufeff]*";
 const spread = (word) => [...word].join(ZW);
-const REVIEWED_WORD = new RegExp(`r(?=${ZW}${spread("eviewed")})`, "gi");
+const REVIEWED_WORD = new RegExp(
+  `(?<=(?:${["closes", "base", "title", "head"].map(spread).join("|")})[\\s\\u200b-\\u200d\\u2060\\ufeff]*)r(?!\\u2060)(?=${ZW}${spread("eviewed")})`,
+  "gi",
+);
 const MARKER_OPEN = new RegExp(
   `<(?=${ZW}${spread("!--")}[\\s\\u200b-\\u200d\\u2060\\ufeff]*${spread("pr-review")})`,
   "gi",
@@ -1332,7 +1343,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: each "reviewed" in it gets an invisible word joiner after its "r", and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, or when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
+      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head" and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, or when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
     schema: {
       type: "object",
       properties: { body: { type: "string" } },
@@ -1343,8 +1354,12 @@ const reviewTools = {
       if (runState.report) return fail("this run has already posted its report");
       if (typeof body !== "string" || body.trim() === "")
         return fail("body must be non-empty text");
-      // Line endings as the workflow's grep reads them.
-      body = neutralised(body.replace(/\r\n?/g, "\n")).trimEnd();
+      // Line endings as the workflow's grep reads them. The text as the
+      // model wrote it is kept for the public-content check, which reads
+      // it as well as what is posted: neutralising and quieting insert
+      // characters a check could miss a detail behind.
+      const written = body.replace(/\r\n?/g, "\n").trimEnd();
+      body = neutralised(written);
       // The workflow checks the report's lines against the live pull
       // request, so a stale run must end without a report. The reason is
       // kept in the state file, where the workflow's report check finds
@@ -1378,7 +1393,10 @@ const reviewTools = {
       };
       for (const k of Object.keys(lines)) lines[k] = noMentions(lines[k]);
       body = `${noMentions(body)}\n\n${Object.values(lines).join("\n")}`;
-      const problem = contentProblem([["body", body]]);
+      const problem = contentProblem([
+        ["body", written],
+        ["body", body],
+      ]);
       if (problem) return fail(problem);
       const r = gh(
         [
