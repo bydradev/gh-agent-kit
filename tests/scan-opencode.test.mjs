@@ -438,8 +438,7 @@ if (command === "models") {
 
 // #153: the listing and the server start with the configuration folder
 // seeded, so OpenCode does not install @opencode-ai/plugin and block its
-// server; a second run in the same home (the verification after the scan)
-// finds it as written.
+// server. Each step seeds a new home of its own here.
 for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
   test(`security-scan.yml, ${step}: the CLI starts with the plugin install's state seeded`, (t) => {
     const r = scan(t, { step, candidates: "1" });
@@ -449,6 +448,28 @@ for (const step of ["Run the scan on OpenCode", "Verify the candidate findings o
     for (const c of started) assert.deepEqual(c.seed, SEEDED, c.command);
   });
 }
+
+// As in a job: the scan, then the verification in the same runner temp
+// folder and so the same home. The seed is as written once the scan has
+// ended, and the verification, seeding over it, starts with it unchanged.
+test("security-scan.yml: the verification after the scan, in the same home, starts with the seed as written", (t) => {
+  const verifyStep = "Verify the candidate findings on OpenCode";
+  const s = scanSetup(t, { candidates: "1" });
+  const first = s.finish(runStep(s.dir, s.script, s.env));
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const folder = path.join(first.temp, "opencode-home", "config", "opencode");
+  assert.deepEqual(fs.readdirSync(path.join(folder, "node_modules")), []);
+  assert.equal(fs.readFileSync(path.join(folder, "package-lock.json"), "utf8"), SEEDED.lock);
+  const ran = first.calls.length;
+  const script = stepScript(FILE, verifyStep).replaceAll("/opt/agent-kit/opencode", path.join(s.dir, "opencode"));
+  const second = s.finish(runStep(s.dir, script, { ...s.env, PROGRESS_PHASE: stepPhase(verifyStep) }));
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  const both = second.calls.filter((c) => c.command);
+  const verification = second.calls.slice(ran).filter((c) => c.command);
+  assert.deepEqual(verification.map((c) => c.command).slice(0, 2), ["models", "serve"]);
+  assert.deepEqual(first.calls.filter((c) => c.command).map((c) => c.command).slice(0, 2), ["models", "serve"]);
+  for (const c of both) assert.deepEqual(c.seed, SEEDED, c.command);
+});
 
 test("security-scan.yml, Run the scan on OpenCode: the answer comes back in Claude Code's result shape", (t) => {
   const r = scan(t);
