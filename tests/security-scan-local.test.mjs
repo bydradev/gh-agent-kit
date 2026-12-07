@@ -1175,9 +1175,9 @@ test("OpenCode's session export is read whole however long it is, so the turns, 
   const limited = localScan(t, fx);
   assert.equal(limited.status, local.EXIT.INCOMPLETE, limited.stdout + limited.stderr);
   assert.match(limited.stdout, /^turns: 80$/m);
-  const reason = "OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=80)";
+  const reason = "OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=80); cause: turn limit";
   assert.ok(limited.stderr.split("\n").includes(`error: ${reason}`), limited.stderr);
-  assert.ok(stepScript(FILE, "Run the scan on OpenCode").includes("::error::OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=$KIT_SECURITY_MAX_TURNS)"));
+  assert.ok(stepScript(FILE, "Run the scan on OpenCode").includes("::error::OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=$KIT_SECURITY_MAX_TURNS); cause: turn limit"));
   assert.equal(limited.result.completed, false);
 });
 
