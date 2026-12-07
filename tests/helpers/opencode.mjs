@@ -50,10 +50,11 @@ export const LOG_LINE =
 // Writes the stub to dir/opencode. `models` calls are recorded apart from
 // the run, in models-env and models-args. A run prints `events` and exits
 // with `exit`; `runs`, a list of {events, exit}, gives each run in turn
-// its own (the last again once they run out). Every run's arguments and
-// configuration are kept in calls.jsonl, the last run's environment and
-// arguments in seen-env and seen-args.
-export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, modelsExit = 0 }) {
+// its own (the last again once they run out). A run that also gives
+// `state` writes it to `stateFile`, as the MCP server would during that
+// run. Every run's arguments and configuration are kept in calls.jsonl,
+// the last run's environment and arguments in seen-env and seen-args.
+export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, modelsExit = 0, stateFile }) {
   const stub = path.join(dir, "opencode");
   const files = {
     stub,
@@ -64,12 +65,16 @@ export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, mod
     modelsArgv: path.join(dir, "models-args"),
   };
   const all = runs ?? [{ events, exit }];
-  all.forEach((run, i) =>
+  all.forEach((run, i) => {
     fs.writeFileSync(
       path.join(dir, `events-${i}.jsonl`),
       run.events.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + "\n",
-    ),
-  );
+    );
+    if (run.state !== undefined) {
+      if (!stateFile) throw new Error("a run's state needs stateFile");
+      fs.writeFileSync(path.join(dir, `state-${i}.json`), JSON.stringify(run.state) + "\n");
+    }
+  });
   const logLine = path.join(dir, "log-line");
   fs.writeFileSync(logLine, LOG_LINE);
   const count = path.join(dir, "runs");
@@ -94,6 +99,7 @@ printf '%s\\n' "$@" > "${files.argv}"
 for arg in "$@"; do jq -cn --arg a "$arg" '$a'; done \\
   | jq -cs --arg config "$OPENCODE_CONFIG_CONTENT" '{config: ($config | fromjson), args: .}' >> "${files.calls}"
 case " $* " in *" --print-logs "*) cat "${logLine}" >&2 ;; esac
+if [ -f "${dir}/state-$i.json" ]; then cp "${dir}/state-$i.json" "${stateFile}"; fi
 cat "${dir}/events-$i.jsonl"
 exit \${exits[$i]}
 `,
