@@ -41,8 +41,8 @@
 // The workflow's steps this follows are named where each part is. The
 // workflow is not changed to share this code; tests in
 // tests/security-scan-local.test.mjs run its steps and this command on the
-// same fixtures and compare what the model is given and how its answers are
-// handled.
+// same fixtures and compare what the model is given and how its answers and
+// errors are handled ("Write the model-error classifier" included).
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -1174,8 +1174,150 @@ function printSummary(result, costLabel, reasoning = false) {
   say(`result: ${oneLine(String(result?.result ?? "").slice(0, 2000))}`);
 }
 
+// ---------------------------------------------------------------------------
+// "Write the model-error classifier": its jq program and shell functions,
+// read the way jq 1.7 reads them. Only the class names leave these: never
+// the provider's or the model's text. Tests run both on the same errors.
+
+// The classifier's patterns, as the workflow writes them in jq. Oniguruma,
+// jq's regular expressions, takes \b by its Unicode word characters and .
+// for any character but a newline; JavaScript's \b and . do neither, so each
+// is rewritten. Its word characters are Alphabetic, marks, decimal digits
+// and connector punctuation, and ² ³ ¹ ¼ ½ ¾: not the other numbers (⁴,
+// ①), and the Alphabetic symbols (Ⓐ) included. Measured on every code
+// point through jq 1.7.1's match("\\w") on macOS and on Ubuntu 24.04
+// (libonig5 6.9.9), 2026-12-07; the two differ from this class only in
+// characters Unicode added after 15.0, which Node knows and Oniguruma 6.9.9
+// does not.
+export const MODEL_ERROR_PATTERNS = {
+  capacity: "ttft_admission_refused|at capacity",
+  apiKey: "api error:? 40[123]\\b",
+  apiTimeout: "api error:? 408\\b",
+  apiOther: "api error:? 4(?!29)[0-9][0-9]\\b",
+  rate: "\\b429\\b|rate.?limit|too many requests|limiting requests",
+  key: "\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required",
+  overload:
+    "\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error",
+  turns: "max(imum)?.?turns|turn limit",
+};
+const ONIG_WORD = "[\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\u00b2\\u00b3\\u00b9\\u00bc-\\u00be]";
+export const onigRegExp = (pattern) =>
+  new RegExp(
+    pattern
+      .replaceAll("\\b", `(?:(?<=${ONIG_WORD})(?!${ONIG_WORD})|(?<!${ONIG_WORD})(?=${ONIG_WORD}))`)
+      .replace(/(?<!\\)\./g, "[^\\n]"),
+    "u",
+  );
+const ERROR_RE = Object.fromEntries(
+  Object.entries(MODEL_ERROR_PATTERNS).map(([k, p]) => [k, onigRegExp(p)]),
+);
+const OVERLOAD = "provider overload or server error";
+const TRANSPORT = [
+  "ECONNRESET",
+  "ZlibError",
+  "ProviderHeaderTimeoutError",
+  "ProviderResponseStreamError",
+];
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : null);
+
+// model_error_class: the class of an error, OpenCode's error object or
+// Claude Code's result (any other value is {}). jq's ? catches only the
+// last step of a path, so $e.data.metadata.code? fails the program on a
+// data that is not an object, and the class is then other; an APIError
+// whose metadata is not an object makes jq's test empty, which is other
+// too, as is a data that is not an object where isRetryable is read.
+export function modelErrorClass(value) {
+  const e = isObject(value) ? value : {};
+  const data = own(e, "data");
+  if (data !== null && !isObject(data)) return "other";
+  const d = data ?? {};
+  const meta = own(d, "metadata");
+  const metaCode = meta === null ? null : isObject(meta) ? own(meta, "code") : undefined;
+  const errors = own(e, "errors");
+  const text = [
+    own(d, "message"),
+    own(d, "responseBody"),
+    metaCode,
+    own(e, "message"),
+    ...(Array.isArray(errors) ? errors : []),
+    own(e, "is_error") === true ? own(e, "result") : null,
+  ]
+    .filter((s) => typeof s === "string")
+    .join(" ")
+    .replace(/[A-Z]/g, (c) => c.toLowerCase());
+  let status = own(d, "statusCode");
+  if (status === null || status === false) status = own(e, "statusCode");
+  const code = typeof status === "number" ? status : null;
+  const name = own(e, "name");
+  const retryable = own(d, "isRetryable");
+  if (own(e, "subtype") === "error_max_turns") return "turn limit";
+  if (name === "ProviderAuthError") return "key or credit";
+  if (ERROR_RE.capacity.test(text)) return "capacity refusal";
+  if (code === 429) return "rate limit";
+  if (code === 408) return OVERLOAD;
+  if (code === 401 || code === 402 || code === 403) return "key or credit";
+  if (code !== null && code >= 500) return OVERLOAD;
+  if (code !== null) return "other";
+  if (name === "APIError") {
+    if (metaCode === undefined) return "other";
+    if (TRANSPORT.includes(metaCode)) return OVERLOAD;
+  }
+  if (ERROR_RE.apiKey.test(text)) return "key or credit";
+  if (ERROR_RE.apiTimeout.test(text)) return OVERLOAD;
+  if (ERROR_RE.apiOther.test(text)) return "other";
+  if (retryable !== false && ERROR_RE.rate.test(text)) return "rate limit";
+  if (ERROR_RE.key.test(text)) return "key or credit";
+  if (retryable !== false && ERROR_RE.overload.test(text)) return OVERLOAD;
+  if (ERROR_RE.turns.test(text)) return "turn limit";
+  return "other";
+}
+
+// model_error_carries: the classes a wait can fix, after which a run
+// carries on (Go's capacity refusal has a carry-on of its own on OpenCode).
+export const modelErrorCarries = (cls) => cls === OVERLOAD || cls === "rate limit";
+
+// claude_retry_class: the class when Claude Code's answer (raw, the text
+// of its output) from a run that exited with status is a run that ended in
+// error within its first turn on a class a wait can fix or Go's capacity
+// refusal; null otherwise. No MCP server runs in the scan, so there is no
+// state file, and nothing posted. Where jq fails (not JSON, a stream entry
+// or a result that is not an object) there is no rerun.
+export function claudeRetryClass(raw, status) {
+  if (!raw) return null;
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  let result = value;
+  if (Array.isArray(value)) {
+    if (value.some((x) => x !== null && !isObject(x))) return null;
+    result = value.filter((x) => x !== null && own(x, "type") === "result").at(-1) ?? null;
+  }
+  if (result === null || result === false) result = {};
+  if (!isObject(result)) return null;
+  if (status === 0 && own(result, "is_error") === false && own(result, "subtype") === "success")
+    return null;
+  const turns = own(result, "num_turns");
+  if (!(typeof turns === "number" && turns <= 1)) return null;
+  const cls = modelErrorClass(result);
+  return cls === "capacity refusal" || modelErrorCarries(cls) ? cls : null;
+}
+
 // "Run the scan" and "Verify the candidate findings": Claude Code.
-async function runClaude({ cli, checkout, input, work, settings, keys, text, schema }) {
+export async function runClaude({
+  cli,
+  checkout,
+  input,
+  work,
+  settings,
+  keys,
+  text,
+  schema,
+  sleep = realSleep,
+}) {
   const extra = {
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     DISABLE_AUTOUPDATER: "1",
@@ -1225,35 +1367,51 @@ async function runClaude({ cli, checkout, input, work, settings, keys, text, sch
     ALLOWED,
   ];
   const out = path.join(work, "claude-result.json");
-  const fd = fs.openSync(out, "w");
-  const status = await new Promise((resolve) => {
-    const child = spawn(cli, args, {
-      cwd: checkout,
-      env: modelEnv(work, extra),
-      stdio: ["ignore", fd, "pipe"],
-    });
-    children.add(child);
-    relayStream(child.stderr);
-    child.on("error", () => resolve(127));
-    // On exit, not close: a helper the CLI leaves running may hold stderr
-    // open. What it writes in the next 2 seconds is still shown.
-    child.on("exit", (code, signal) => {
-      children.delete(child);
-      const done = () => {
-        child.stderr.destroy();
-        resolve(code ?? (signal ? 128 : 1));
-      };
-      if (child.stderr.readableEnded) return done();
-      const timer = setTimeout(done, STDERR_GRACE_MS);
-      child.stderr.once("end", () => {
-        clearTimeout(timer);
-        done();
+  // The CLI, its answer in out and its exit status returned.
+  const runOnce = async () => {
+    const fd = fs.openSync(out, "w");
+    const code = await new Promise((resolve) => {
+      const child = spawn(cli, args, {
+        cwd: checkout,
+        env: modelEnv(work, extra),
+        stdio: ["ignore", fd, "pipe"],
+      });
+      children.add(child);
+      relayStream(child.stderr);
+      child.on("error", () => resolve(127));
+      // On exit, not close: a helper the CLI leaves running may hold stderr
+      // open. What it writes in the next 2 seconds is still shown.
+      child.on("exit", (code, signal) => {
+        children.delete(child);
+        const done = () => {
+          child.stderr.destroy();
+          resolve(code ?? (signal ? 128 : 1));
+        };
+        if (child.stderr.readableEnded) return done();
+        const timer = setTimeout(done, STDERR_GRACE_MS);
+        child.stderr.once("end", () => {
+          clearTimeout(timer);
+          done();
+        });
       });
     });
-  });
-  fs.closeSync(fd);
+    fs.closeSync(fd);
+    return code;
+  };
+  let status = await runOnce();
+  // A run that ended in error within its first turn on an error a wait can
+  // fix runs once more, a minute later, as the workflow's run steps do; a
+  // second failure is final.
+  const retry = claudeRetryClass(fs.readFileSync(out, "utf8"), status);
+  if (retry) {
+    warn(
+      `Claude Code's run ended in error in its first turn with nothing posted (${retry}), so it runs once more in 60 s`,
+    );
+    await sleep(60);
+    status = await runOnce();
+  }
   const raw = fs.readFileSync(out, "utf8");
-  if (!raw) fail(`Claude Code exited with status ${status} and no result`);
+  if (!raw) fail(`Claude Code exited with status ${status} and no result; cause: other`);
   let result;
   try {
     result = lastResult(JSON.parse(raw));
@@ -1265,7 +1423,9 @@ async function runClaude({ cli, checkout, input, work, settings, keys, text, sch
     settings.provider === "opencode-go" ? "cost_usd (Claude prices, not Go's)" : "cost_usd",
   );
   if (status !== 0 || result?.is_error !== false || result?.subtype !== "success")
-    fail(`Claude Code's run ended in error (exit status ${status})`);
+    fail(
+      `Claude Code's run ended in error (exit status ${status}); cause: ${modelErrorClass(result)}`,
+    );
   return result;
 }
 
@@ -1327,13 +1487,14 @@ export function readAnswer(reply, schema) {
 }
 
 // The seconds a capacity refusal names (0 when none, an hour at most), or
-// null for any other reply.
+// null for any other reply: the run steps' refusal_pause.
+const REFUSAL_AFTER = onigRegExp("after ([0-9]+) ?s\\b");
 export function refusalPause(reply) {
   const error = reply?.info?.error;
   if (error === undefined || error === null || error === false) return null;
   const text = typeof error === "string" ? error : JSON.stringify(error);
-  if (!/ttft_admission_refused|at capacity/.test(text)) return null;
-  const m = text.match(/after ([0-9]+) ?s\b/);
+  if (!ERROR_RE.capacity.test(text)) return null;
+  const m = text.match(REFUSAL_AFTER);
   return m ? Math.min(Number(m[1]), 3600) : 0;
 }
 
@@ -1599,19 +1760,53 @@ export async function runOpencode({
     const reserve = 300;
     const kinds = [];
     let refusals = 0;
+    let failures = 0;
+    let carried = 0;
+    let stopped = null;
     let served = 0;
+    // The step's reply_class: the class of the error in the reply; other
+    // for none.
+    const replyClass = () => modelErrorClass(isObject(answer) ? (answer.info?.error ?? {}) : {});
+    // After a capacity refusal, or an error a wait can fix (an overload or
+    // server error, a dropped connection, a rate limit: up to three times
+    // in the step), the run carries on in the same session, as the
+    // workflow's send_through does, with its waits; a wait that no longer
+    // fits stops it on the time budget.
     const sendThrough = async (t, kind) => {
       await send(t);
       kinds.push(kind);
-      let pause;
-      while (
-        status === 0 &&
-        (pause = answer === undefined ? null : refusalPause(answer)) !== null
-      ) {
+      while (status === 0) {
+        const pause = answer === undefined ? null : refusalPause(answer);
+        const cause = replyClass();
+        if (pause === null && (!modelErrorCarries(cause) || carried >= 3)) break;
         const now = await servedSteps();
         if (now !== null && now > served) {
           served = now;
           refusals = 0;
+          failures = 0;
+        }
+        if (pause === null) {
+          carried++;
+          failures++;
+          const delay = failures < 3 ? failures * 60 : 180;
+          const remaining =
+            settings.timeoutMinutes * 60 - reserve - (Math.floor(Date.now() / 1000) - started);
+          if (delay > remaining) {
+            warn(
+              `OpenCode Go's request failed (${cause}), and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error`,
+            );
+            stopped = "time budget";
+            break;
+          }
+          warn(
+            `OpenCode Go's request failed (${cause}), so the run carries on in the same session in ${delay} s (carry-on ${carried} of 3)`,
+          );
+          await sleep(delay);
+          await send(
+            "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
+          );
+          kinds.push(kind);
+          continue;
         }
         refusals++;
         let delay = refusals < 3 ? refusals * 60 : 180;
@@ -1622,6 +1817,7 @@ export async function runOpencode({
           warn(
             `OpenCode Go turned a request away as at capacity, and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal`,
           );
+          stopped = "time budget";
           break;
         }
         warn(
@@ -1682,12 +1878,18 @@ export async function runOpencode({
     printSummary(result, "cost_usd (Go prices)", true);
     if (result.is_error !== false) {
       relay(`OpenCode's server log, its last 50 lines:\n${tail()}\n`);
+      // The class of the error the run ended on: the reply's, or the
+      // server's own when the reply is not a message.
+      const a = isObject(answer) ? answer : {};
+      const cause = stopped ?? modelErrorClass(a.info == null ? a : (a.info.error ?? {}));
       fail(
-        `OpenCode's run ended in error or without an answer that fits the schema (curl status ${status})`,
+        `OpenCode's run ended in error or without an answer that fits the schema (curl status ${status}); cause: ${cause}`,
       );
     }
     if (turnsOfRun(sessionData, kinds) >= settings.maxTurns)
-      fail(`OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=${settings.maxTurns})`);
+      fail(
+        `OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=${settings.maxTurns}); cause: turn limit`,
+      );
     return result;
   } finally {
     await stop();
@@ -2012,7 +2214,12 @@ const isBranch = (b) =>
   }).status === 0;
 const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
-export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}) {
+// sleep is the waits' timer: a test's stand-in, never an option of the
+// command, which waits as the workflow waits.
+export async function scan(
+  argv,
+  { cwd = process.cwd(), env = process.env, sleep = realSleep } = {},
+) {
   const startedAt = new Date();
   const opts = parseArgs(argv, SCAN_FLAGS, SCAN_SWITCHES);
   const ineligible = [];
@@ -2323,6 +2530,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
       settings,
       keys,
       started,
+      sleep,
       schema: SCAN_SCHEMA,
       text: prompt({ repo, pr: prSlot, input, opencode: settings.runner === "opencode" }),
     });
@@ -2343,6 +2551,7 @@ export async function scan(argv, { cwd = process.cwd(), env = process.env } = {}
         settings,
         keys,
         started,
+        sleep,
         schema: VERIFY_SCHEMA,
         text: prompt({
           repo,
