@@ -1154,7 +1154,16 @@ jobs:
           echo "$config" | jq '{model, permission, agent, mcp_command: .mcp["agent-kit"].command[0:5]}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home"
-          # The CLI with the configuration in $1 and the empty home.
+          # The home is empty but for this, which exists only to skip
+          # OpenCode's install of @opencode-ai/plugin (unused here), which
+          # blocks its server for a minute or more (#153): 1.19.3 skips it
+          # when the configuration folder has a node_modules and a lock
+          # whose root names the package, by name only, so the version
+          # does not matter (packages/core/src/npm.ts, read 2026-12-07).
+          mkdir -p "$home/config/opencode/node_modules"
+          printf '%s\n' '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}' \
+            > "$home/config/opencode/package-lock.json"
+          # The CLI with the configuration in $1 and the home above.
           oc() {
             local config=$1
             shift

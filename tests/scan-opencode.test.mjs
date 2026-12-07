@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, readEnv, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, SEEDED, SEED_STATE, readEnv, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -223,13 +223,15 @@ function scan(
     `#!/usr/bin/env node
 const fs = require("node:fs");
 const http = require("node:http");
+const path = require("node:path");
 const spec = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
 const record = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
+${SEED_STATE}
 const answers = [spec.answer].flat();
 let asked = 0;
 let listed = 0;
 const [command, ...rest] = process.argv.slice(2);
-record({ command, args: rest, env: process.env, pid: process.pid });
+record({ command, args: rest, env: process.env, pid: process.pid, seed: seedState(process.env) });
 if (command === "models") {
   if (spec.models === null) {
     process.stderr.write("Error: no provider\\n");
@@ -337,6 +339,20 @@ if (command === "models") {
     input,
     temp,
   };
+}
+
+// #153: the listing and the server start with the configuration folder
+// seeded, so OpenCode does not install @opencode-ai/plugin and block its
+// server; a second run in the same home (the verification after the scan)
+// finds it as written.
+for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+  test(`security-scan.yml, ${step}: the CLI starts with the plugin install's state seeded`, (t) => {
+    const r = scan(t, { step, candidates: "1" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const started = r.calls.filter((c) => c.command);
+    assert.deepEqual(started.map((c) => c.command).slice(0, 2), ["models", "serve"]);
+    for (const c of started) assert.deepEqual(c.seed, SEEDED, c.command);
+  });
 }
 
 test("security-scan.yml, Run the scan on OpenCode: the answer comes back in Claude Code's result shape", (t) => {

@@ -8,6 +8,23 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Skipping OpenCode's plugin install (2026-12-07)
+
+[#153](https://github.com/bydradev/gh-agent-kit/issues/153): every
+OpenCode run of the kit (the scan's two steps, the review, triage and the
+local scan command) now seeds its isolated home so that the pinned CLI
+(1.19.3) skips its background install of `@opencode-ai/plugin`, which
+left its server answering nothing for 75 seconds to 7 minutes at the
+start of a run (measured on 2026-12-07 on macOS arm64 and a Linux arm64
+container; `docs/setup.md`, *OpenCode CLI*). Not yet measured on a
+GitHub-hosted runner. Whether the install is what held the scans that
+reached the job's time limit
+([#127](https://github.com/bydradev/gh-agent-kit/issues/127),
+[#135](https://github.com/bydradev/gh-agent-kit/issues/135)) is not
+established; compare the OpenCode step times after this change is
+installed with the hosted times the issue records. Check the seed again
+when the OpenCode pin moves.
+
 ### Asking the reviewer again for its report (2026-12-07)
 
 [#134](https://github.com/bydradev/gh-agent-kit/issues/134): on the

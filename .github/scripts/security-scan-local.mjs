@@ -1152,6 +1152,20 @@ export function modelEnv(work, extra = {}) {
   };
 }
 
+// The seed the workflow's OpenCode steps write into the home, before the
+// CLI's first call there. It exists only to skip OpenCode's install of
+// @opencode-ai/plugin (unused here), which blocks its server for a minute
+// or more (#153): 1.19.3 skips it when the configuration folder has a
+// node_modules and a lock whose root names the package, by name only, so
+// the version does not matter (packages/core/src/npm.ts, read 2026-12-07).
+export const OPENCODE_LOCK = '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}\n';
+export function seedOpencodeHome(env) {
+  const dir = path.join(env.XDG_CONFIG_HOME, "opencode");
+  fs.mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "package-lock.json"), OPENCODE_LOCK);
+  return env;
+}
+
 const prompt = ({ repo, pr, input, verify, candidates, opencode }) =>
   verify
     ? `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of ${repo} pull request ${pr}. The input directory is ${input}: candidates.json holds the ${candidates} candidate findings, files.txt lists the changed files and diff.patch is the diff.${opencode ? " The verification runs in OpenCode's CLI." : ""}`
@@ -1640,6 +1654,7 @@ export async function runOpencode({
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_API_KEY: keys.OPENCODE_API_KEY,
   });
+  seedOpencodeHome(isolated);
   const list = JSON.stringify({
     provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
@@ -2458,10 +2473,14 @@ export async function scan(
         );
       }
     }
-    const versionRun = spawnSync(cli, ["--version"], {
-      env: modelEnv(work, { DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }),
-      encoding: "utf8",
+    // OpenCode's version check is its first call in the home, so the home
+    // is seeded first (seedOpencodeHome).
+    const versionEnv = modelEnv(work, {
+      DISABLE_AUTOUPDATER: "1",
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
     });
+    if (settings.runner === "opencode") seedOpencodeHome(versionEnv);
+    const versionRun = spawnSync(cli, ["--version"], { env: versionEnv, encoding: "utf8" });
     const cliCheck = checkCli({
       runner: settings.runner,
       cli,
