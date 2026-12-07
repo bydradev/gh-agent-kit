@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/bydradev/gh-agent-kit/compare/v0.10.0...v0.11.0) (2026-12-07)
+
+
+### Features
+
+* print security scan progress lines while the model runs ([#154](https://github.com/bydradev/gh-agent-kit/issues/154)) ([b3f9981](https://github.com/bydradev/gh-agent-kit/commit/b3f9981260c59c91ce72b3dd24adf982dd77328d))
+
+
+### Bug Fixes
+
+* skip OpenCode's plugin install so its server answers from the start ([#156](https://github.com/bydradev/gh-agent-kit/issues/156)) ([7e61486](https://github.com/bydradev/gh-agent-kit/commit/7e61486faad54549f26e6a13719568354cfe6c3c))
+
 ## [0.10.0](https://github.com/bydradev/gh-agent-kit/compare/v0.9.1...v0.10.0) (2026-12-07)
 
 
