@@ -1081,8 +1081,9 @@ jobs:
       # - Its configuration is the one in OPENCODE_CONFIG_CONTENT, which
       #   outranks a project's own; OPENCODE_DISABLE_PROJECT_CONFIG leaves
       #   out the checkout's settings, OPENCODE_PURE loads no external
-      #   plugins, and HOME and the XDG directories point at an empty
-      #   directory, so no global configuration or saved login is read. The
+      #   plugins, and HOME and the XDG directories point at a new
+      #   directory that holds only the seed below (the plugin install's),
+      #   so no global configuration or saved login is read. The
       #   checkout's own plugins still load with both set, so they are
       #   removed first (see "Remove the checkout's OpenCode
       #   configuration"). The checkout's .claude and external
@@ -1111,10 +1112,11 @@ jobs:
       #   the run carries on (below).
       # - small_model is the triage model too, so the session title
       #   OpenCode generates does not go to another model.
-      # - OpenCode installs its plugin package from npm into its config
-      #   directory in the background (seen on 1.19.3, 2026-10-26; no
-      #   setting found turns it off). OPENCODE_PURE loads no external
-      #   plugin, so none of it runs.
+      # - OpenCode 1.19.3 would install its plugin package from npm into
+      #   its config directory in the background, blocking its server
+      #   (seen 2026-10-26 and 2026-12-07; no setting turns it off). The
+      #   seed in the step skips that install (#153). OPENCODE_PURE loads
+      #   no external plugin, so nothing runs from the seed.
       #
       # Cost and tokens are OpenCode's own, at Go's prices.
       - name: Run the triage on OpenCode

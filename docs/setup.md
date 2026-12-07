@@ -819,9 +819,10 @@ allows (all read 2026-10-26 unless a date is given):
   either runner.
 - The run log's `cost_usd (Go prices)` and `tokens` lines are OpenCode's
   own figures at Go's prices.
-- OpenCode installs its plugin package, `@opencode-ai/plugin`, from npm
-  into its own config directory in the background on each run, inside
-  its server, which answers nothing while the install runs: 90 seconds to
+- Left to itself, OpenCode installs its plugin package,
+  `@opencode-ai/plugin`, from npm into its own config directory in the
+  background on each run, inside its server, which answers nothing while
+  the install runs: 90 seconds to
   7 minutes on macOS (arm64) and about 70 seconds in a Linux (arm64)
   container with 2 CPUs, measured on 2026-12-07
   ([#153](https://github.com/bydradev/gh-agent-kit/issues/153)). No

@@ -1116,12 +1116,13 @@ export function coverage({ run, base, head }) {
 }
 
 // ---------------------------------------------------------------------------
-// The model's environment: an empty home and configuration of its own, no
-// GitHub token, nothing else of the user's but PATH, and of PATH only its
-// absolute directories outside the work directory (which holds the
-// checkout) and the user's repository: a relative entry would resolve in
-// the checkout the head wrote, and one in the repository holds files the
-// head may have written.
+// The model's environment: a new home and configuration of its own (empty
+// but for OpenCode's seed, which skips its plugin install: see
+// seedOpencodeHome), no GitHub token, nothing else of the user's but PATH,
+// and of PATH only its absolute directories outside the work directory
+// (which holds the checkout) and the user's repository: a relative entry
+// would resolve in the checkout the head wrote, and one in the repository
+// holds files the head may have written.
 
 // Entries are compared as the disk names them (canon), so a link to a
 // directory, or another case of its name on a disk that folds case, is the

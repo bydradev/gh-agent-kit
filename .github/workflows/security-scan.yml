@@ -1460,9 +1460,11 @@ jobs:
           fi
       # The same scan on OpenCode's CLI (the opencode runner), held to
       # what the Claude Code run allows as pr-review.yml's "Run the
-      # review on OpenCode" sets out: an inline configuration, an empty
-      # home, every permission denied but read, grep and glob in the
-      # checkout and the input directory, and the step limit. The run
+      # review on OpenCode" sets out: an inline configuration, a new
+      # home holding only the seed that skips OpenCode's plugin install
+      # (see the step's seed comment), every permission denied but read,
+      # grep and glob in the checkout and the input directory, and the
+      # step limit. The run
       # goes through OpenCode's own server rather than `opencode run`,
       # so that each message comes back with its parts and any error and
       # the answer can be asked for again, on loopback behind a password
