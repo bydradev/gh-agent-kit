@@ -431,7 +431,7 @@ name.
 | rate limit | a rate limit (429) |
 | key or credit | a refused key (401, 403), no credit (402) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
-| time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit |
+| time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
 | other | anything else, an unknown model included |
 
 The annotation carries only the class and the exit or curl status, never
@@ -777,23 +777,33 @@ allows (all read 2026-10-26 unless a date is given):
   own, within the step limit) without having posted its report is asked
   for it once more, in the same session, with the steps it has left. The
   MCP server's state file (`STATE_FILE`) says whether a report was posted.
-  The message does not ask for a hurried report: it says to post the
-  report if the review is complete; otherwise to finish the review first;
-  and, only if the steps or time left do not allow that, to post a report
-  that lists what was not read under *Limits*, with the verdict for a
-  review that is not complete, never the one that finds nothing blocking.
-  It is asked only once, and only while the job's time limit less the
-  same five-minute reserve as the carry-on has time left (a warning says
-  when it has none). A run whose report the server refused as stale (the
-  pull request changed during the review; the run ends superseded), a run
-  closed on a private repository name, and a run without a state file (a
-  server that was never called, or one from before the file) are not
-  asked. Asked again, a run that ends in error or reaches the step limit
-  fails the step as the first run would; one still without a report fails
-  at *Fail when no review report was posted*, as before. Triage and the
-  scan are not asked again. Neither is the review on Claude Code, which
-  runs with `--no-session-persistence` and so keeps no session to resume:
-  a run there that ends without its report fails at the report check.
+  The message gives the steps left (posting takes one and ending the run
+  another) and about how many minutes, and does not ask for a hurried
+  report: it says to post the report if the review is complete; otherwise
+  to finish the review first; and, only if the steps or time left do not
+  allow that, to post a report that lists what was not read under
+  *Limits*, with the verdict *Operator decision needed* (the operator has
+  to accept the part that was not read; the verdict check records it as
+  `action_required`), never *No blocking findings*. No skill names a
+  verdict for an incomplete review; the message names that one. It is
+  asked only once; only with three steps or more left, since posting
+  takes two and a run whose steps reach `KIT_REVIEW_MAX_TURNS` fails; and
+  only while the job's time limit less the same five-minute reserve as the
+  carry-on has time left (a warning says when either is short). The ask
+  runs under `timeout` for that time, so it cannot use the reserve: one
+  still running then is stopped and fails the step on the *time budget*
+  class. A run whose report the server refused as stale (the pull request
+  changed during the review; the run ends superseded), a run closed on a
+  private repository name, and a run without a state file (a run that
+  never called `pr` or a posting tool, or a server from before the file)
+  are not asked. Asked again, a run that ends in error or reaches the step
+  limit fails the step as the first run would; one still without a report
+  fails at *Fail when no review report was posted*, as before. The log
+  prints the ask's own steps, cost and tokens after the run's, headed
+  `asked again:`. Triage and the scan are not asked again. Neither is the
+  review on Claude Code, which runs with `--no-session-persistence` and so
+  keeps no session to resume: a run there that ends without its report
+  fails at the report check.
 - The review's prompt says it runs in OpenCode's CLI, so the report's
   *Reviewer* line names OpenCode; a later round finds earlier reports by
   either runner.
