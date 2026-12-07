@@ -1418,6 +1418,37 @@ export function serverRequest(url, method, auth, body) {
   });
 }
 
+// An OpenCode call whose stdout is a file in the work directory, as the
+// workflow redirects it, read back as its stdout: OpenCode exits before a
+// pipe has taken all of a long output (1.19.3 on macOS, 2026-12-07: an
+// export of 205,008 bytes came through a pipe as 131,072), and a file
+// takes all of it. stderr still comes through a pipe.
+function spawnToFile(cli, args, options, file) {
+  const fd = fs.openSync(file, "w");
+  let r;
+  try {
+    r = spawnSync(cli, args, { ...options, stdio: ["pipe", fd, "pipe"] });
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { ...r, stdout: fs.readFileSync(file, "utf8") };
+}
+
+// Why a call failed: its exit status or signal.
+const ended = (r) =>
+  r.error
+    ? `it did not run: ${r.error.code ?? r.error.message}`
+    : r.signal
+      ? `signal ${r.signal}`
+      : `exit status ${r.status}`;
+// The last 20 lines of a call's stderr.
+const stderrTail = (r) =>
+  String(r.stderr ?? "")
+    .replace(/\n$/, "")
+    .split("\n")
+    .slice(-20)
+    .join("\n");
+
 export async function runOpencode({
   cli,
   checkout,
@@ -1448,12 +1479,12 @@ export async function runOpencode({
   const list = JSON.stringify({
     provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
-  const models = spawnSync(cli, ["models", "opencode-go", "--verbose"], {
-    cwd: checkout,
-    env: { ...isolated, OPENCODE_CONFIG_CONTENT: list },
-    encoding: "utf8",
-    maxBuffer: 1 << 26,
-  });
+  const models = spawnToFile(
+    cli,
+    ["models", "opencode-go", "--verbose"],
+    { cwd: checkout, env: { ...isolated, OPENCODE_CONFIG_CONTENT: list }, encoding: "utf8" },
+    path.join(work, "opencode-models"),
+  );
   if (models.status !== 0) {
     relay(
       String(models.stderr ?? "")
@@ -1620,12 +1651,12 @@ export async function runOpencode({
       );
     }
     await stop();
-    const exported = spawnSync(cli, ["export", session], {
-      cwd: checkout,
-      env: { ...isolated, OPENCODE_CONFIG_CONTENT: config },
-      encoding: "utf8",
-      maxBuffer: 1 << 28,
-    });
+    const exported = spawnToFile(
+      cli,
+      ["export", session],
+      { cwd: checkout, env: { ...isolated, OPENCODE_CONFIG_CONTENT: config }, encoding: "utf8" },
+      path.join(work, "opencode-session.json"),
+    );
     let sessionData;
     try {
       sessionData = exported.status === 0 ? JSON.parse(exported.stdout) : null;
@@ -1633,9 +1664,15 @@ export async function runOpencode({
       sessionData = null;
     }
     if (!Array.isArray(sessionData?.messages)) {
+      const why =
+        exported.status === 0
+          ? "exit status 0, and what it wrote is not a session"
+          : ended(exported);
       warn(
-        "OpenCode did not export the session, so the turn count, cost and tokens below are missing",
+        `OpenCode did not export the session (${why}), so the turn count, cost and tokens below are missing`,
       );
+      const err = stderrTail(exported);
+      if (err.trim()) relay(`OpenCode's stderr from the export, its last 20 lines:\n${err}\n`);
       sessionData = { messages: [] };
     }
     const result = opencodeResult({ status, answer, structured, session: sessionData });

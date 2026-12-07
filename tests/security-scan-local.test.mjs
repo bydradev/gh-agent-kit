@@ -1045,6 +1045,113 @@ test("a message request waits for the answer however late it comes, without fetc
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
 });
 
+// An OpenCode session export of more than 8 MiB, past any pipe's buffer (at
+// most 1 MiB on Linux without privileges, 64 KiB on macOS): the prompt is
+// long, and the run took `turns` steps over three replies, which cost 0.01
+// each and used these tokens.
+const BIG = 8 << 20;
+const bigSession = (turns) => ({
+  info: { id: "ses_1" },
+  messages: [
+    { info: { role: "user" }, parts: [{ type: "text", text: "Read the skill. " + "x".repeat(BIG) }] },
+    ...[0, 1, 2].map((i) => ({
+      info: { role: "assistant", cost: 0.01, tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } } },
+      parts: [
+        ...Array.from({ length: Math.floor(turns / 3) + (i < turns % 3 ? 1 : 0) }, () => ({ type: "step-start" })),
+        { type: "text", text: i === 2 ? JSON.stringify({ files_reviewed: 1, findings: [] }) : "x" },
+      ],
+    })),
+  ],
+});
+
+test("OpenCode's stand-in cuts a long output short through a pipe, as 1.19.3 does, and writes it whole to a file", (t) => {
+  // The stand-in the next tests rely on: run here, on this system, it
+  // loses the output's end through a pipe and keeps all of it in a file.
+  const dir = tempDir(t);
+  fs.mkdirSync(path.join(dir, "home"));
+  const session = bigSession(3);
+  const whole = JSON.stringify(session, null, 2);
+  const oc = opencodeServerStub(dir, { answers: [], session, early: true });
+  const env = { PATH: process.env.PATH, HOME: path.join(dir, "home") };
+  const piped = spawnSync(oc.stub, ["export", "ses_1"], { env, encoding: "utf8", maxBuffer: 1 << 28 });
+  assert.equal(piped.status, 0, piped.stderr);
+  assert.ok(piped.stdout.length > 0 && piped.stdout.length < whole.length - (1 << 20), `${piped.stdout.length} of ${whole.length} bytes`);
+  assert.ok(whole.startsWith(piped.stdout));
+  const file = path.join(dir, "export.json");
+  const fd = fs.openSync(file, "w");
+  const filed = spawnSync(oc.stub, ["export", "ses_1"], { env, stdio: ["pipe", fd, "pipe"] });
+  fs.closeSync(fd);
+  assert.equal(filed.status, 0, String(filed.stderr));
+  assert.equal(fs.readFileSync(file, "utf8"), whole);
+});
+
+test("OpenCode's session export is read whole however long it is, so the turns, cost and tokens are reported and the turn limit applies", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const clean = reply(JSON.stringify({ files_reviewed: 1, findings: [] }));
+  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [clean], session: bigSession(5), early: true });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.doesNotMatch(l.stderr, /did not export the session/);
+  assert.match(l.stdout, /^turns: 5$/m);
+  assert.match(l.stdout, /^cost_usd \(Go prices\): 0\.03$/m);
+  assert.match(l.stdout, /^tokens: input 30, cache read 300, cache write 3, output 6, reasoning 9$/m);
+  assert.equal(l.result.completed, true);
+  // At the turn limit (80, the default) the scan has not completed, with
+  // the workflow's reason.
+  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [clean], session: bigSession(80), early: true });
+  fx.opencode.reset();
+  const limited = localScan(t, fx);
+  assert.equal(limited.status, local.EXIT.INCOMPLETE, limited.stdout + limited.stderr);
+  assert.match(limited.stdout, /^turns: 80$/m);
+  const reason = "OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=80)";
+  assert.match(limited.stderr, new RegExp(`^error: ${reason.replace(/[()]/g, "\\$&")}$`, "m"));
+  assert.ok(stepScript(FILE, "Run the scan on OpenCode").includes("::error::OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=$KIT_SECURITY_MAX_TURNS)"));
+  assert.equal(limited.result.completed, false);
+});
+
+test("OpenCode's model listing is read whole however long it is", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_EFFORT: max\n" });
+  // Models listed ahead of the scan's, past any pipe's buffer.
+  const others = Array.from({ length: 4500 }, (_, i) => [`opencode-go/other-${i}`, JSON.stringify({ id: `other-${i}`, providerID: "opencode-go", notes: "y".repeat(2000) }, null, 2)].join("\n")).join("\n");
+  assert.ok(others.length > BIG);
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    models: `${others}\n${MODELS}`,
+    answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+    session: SESSION,
+    early: true,
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.match(l.stdout, /^variant: max$/m);
+});
+
+test("when OpenCode cannot export the session the warning says why, and its stderr is shown clean", (t) => {
+  const ESC = "\u001b";
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const dir = path.dirname(fx.opencode.stub);
+  const clean = reply(JSON.stringify({ files_reviewed: 1, findings: [] }));
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
+  opencodeServerStub(dir, { answers: [clean], session: null, exportError: `${lines}\nError: Session not found${ESC}[2J\u009b ses_1\n` });
+  fx.opencode.reset();
+  const failed = localScan(t, fx);
+  assert.equal(failed.status, 0, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /^warning: OpenCode did not export the session \(exit status 1\), so the turn count, cost and tokens below are missing$/m);
+  // Its stderr's last 20 lines, without a control character.
+  assert.match(failed.stderr, /^Error: Session not found \[2J  ses_1$/m);
+  assert.match(failed.stderr, /^line 11$/m);
+  assert.doesNotMatch(failed.stderr, /^line 10$/m);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+  assert.match(failed.stdout, /^turns: 0$/m);
+  // An export that exits 0 with something other than a session.
+  opencodeServerStub(dir, { answers: [clean], session: "not a session" });
+  fx.opencode.reset();
+  const other = localScan(t, fx);
+  assert.equal(other.status, 0, other.stdout + other.stderr);
+  assert.match(other.stderr, /^warning: OpenCode did not export the session \(exit status 0, and what it wrote is not a session\), so the turn count, cost and tokens below are missing$/m);
+});
+
 // ---------------------------------------------------------------------------
 // post.
 
