@@ -1019,8 +1019,10 @@ overload or server error, a dropped connection or a rate limit carries the
 run on in the same session with the same waits (60, 120, then 180 s, the
 row starting again after a served step) and, for the passing errors, the
 same limit of three; on Claude Code a run that ended in error within its
-first turn on one of those runs once more a minute later. Such a scan did
-not complete (exit 3) and cannot stand in. The time limit is not applied,
+first turn on one of those runs once more a minute later. A scan that
+completes after a carry-on or a rerun is like any other; a scan whose model
+run still fails did not complete (exit 3) and cannot stand in. The time
+limit is not applied,
 as the hosted scan this stands in for is the one that ran out of time; on
 OpenCode it still bounds those waits, and a wait that no longer fits stops
 the run with *time budget*.
