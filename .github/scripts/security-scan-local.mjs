@@ -1153,11 +1153,12 @@ export function modelEnv(work, extra = {}) {
 }
 
 // The seed the workflow's OpenCode steps write into the home, before the
-// CLI's first call there. It exists only to skip OpenCode's install of
-// @opencode-ai/plugin (unused here), which blocks its server for a minute
-// or more (#153): 1.19.3 skips it when the configuration folder has a
-// node_modules and a lock whose root names the package, by name only, so
-// the version does not matter (packages/core/src/npm.ts, read 2026-12-07).
+// CLI first loads its configuration there (the model listing). It exists
+// only to skip OpenCode's install of @opencode-ai/plugin (unused here),
+// which blocks its server for a minute or more (#153): 1.19.3 skips it
+// when the configuration folder has a node_modules and a lock whose root
+// names the package, by name only, so the version does not matter
+// (packages/core/src/npm.ts, read 2026-12-07).
 export const OPENCODE_LOCK = '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}\n';
 export function seedOpencodeHome(env) {
   const dir = path.join(env.XDG_CONFIG_HOME, "opencode");
@@ -2473,14 +2474,10 @@ export async function scan(
         );
       }
     }
-    // OpenCode's version check is its first call in the home, so the home
-    // is seeded first (seedOpencodeHome).
-    const versionEnv = modelEnv(work, {
-      DISABLE_AUTOUPDATER: "1",
-      OPENCODE_DISABLE_AUTOUPDATE: "1",
+    const versionRun = spawnSync(cli, ["--version"], {
+      env: modelEnv(work, { DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }),
+      encoding: "utf8",
     });
-    if (settings.runner === "opencode") seedOpencodeHome(versionEnv);
-    const versionRun = spawnSync(cli, ["--version"], { env: versionEnv, encoding: "utf8" });
     const cliCheck = checkCli({
       runner: settings.runner,
       cli,

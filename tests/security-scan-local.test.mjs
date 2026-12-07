@@ -723,8 +723,10 @@ test("on OpenCode the model gets no token and a home of its own either", (t) => 
   for (const c of fx.opencode.calls().filter((c) => c.command)) {
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"]) assert.ok(!(name in c.env), `${c.command} ${name}`);
     // Empty but for what skips OpenCode's install of @opencode-ai/plugin
-    // (#153), there before the version check, the listing and the server:
-    // no npm cache, no installed package.
+    // (#153), there before the listing and the server: no npm cache, no
+    // installed package. The version check, which loads no configuration
+    // (packages/opencode/src/index.ts at v1.19.3), comes before the seed.
+    if (c.command === "--version") continue;
     assert.deepEqual(c.home, ["config/opencode/package-lock.json"], c.command);
     assert.deepEqual(c.seed, SEEDED, c.command);
   }
@@ -1025,8 +1027,6 @@ test("an OpenCode answer is read as the workflow reads it", () => {
 });
 
 test("an OpenCode run through the module seeds its own home before the listing (#153)", async (t) => {
-  // The command seeds the home before the version check too; a run of its
-  // own still starts with the seed.
   const dir = tempDir(t);
   const oc = opencodeServerStub(dir, { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
   const work = path.join(dir, "work");

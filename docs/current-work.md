@@ -14,9 +14,10 @@ Date each entry, and delete it once it no longer applies.
 OpenCode run of the kit (the scan's two steps, the review, triage and the
 local scan command) now seeds its isolated home so that the pinned CLI
 (1.19.3) skips its background install of `@opencode-ai/plugin`, which
-left its server answering nothing for 75 seconds to 7 minutes at the
-start of a run (measured on 2026-12-07 on macOS arm64 and a Linux arm64
-container; `docs/setup.md`, *OpenCode CLI*). Not yet measured on a
+left its server answering nothing at the start of a run for 90 seconds
+to 7 minutes on macOS arm64 and about 70 seconds in a Linux arm64
+container with 2 CPUs (measured on 2026-12-07; `docs/setup.md`,
+*OpenCode CLI*). Not yet measured on a
 GitHub-hosted runner. Whether the install is what held the scans that
 reached the job's time limit
 ([#127](https://github.com/bydradev/gh-agent-kit/issues/127),

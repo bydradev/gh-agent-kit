@@ -821,20 +821,25 @@ allows (all read 2026-10-26 unless a date is given):
   own figures at Go's prices.
 - OpenCode installs its plugin package, `@opencode-ai/plugin`, from npm
   into its own config directory in the background on each run, inside
-  its server, which answers nothing while the install runs: 75 seconds to
-  7 minutes, measured on 2026-12-07 on macOS and in a Linux container
+  its server, which answers nothing while the install runs: 90 seconds to
+  7 minutes on macOS (arm64) and about 70 seconds in a Linux (arm64)
+  container with 2 CPUs, measured on 2026-12-07
   ([#153](https://github.com/bydradev/gh-agent-kit/issues/153)). No
   setting turns it off (`OPENCODE_PURE` does not). The kit uses none of
   the package, so each run (the scan's two steps, the review, triage and
-  the local scan command) writes, before the CLI's first call, an empty
-  `config/opencode/node_modules` and a `config/opencode/package-lock.json`
-  whose root names the package as a dependency. These exist only to skip
+  the local scan command) writes, before the CLI first loads its
+  configuration, an empty `config/opencode/node_modules` and a
+  `config/opencode/package-lock.json` whose root names the package as a
+  dependency. These exist only to skip
   the install: 1.19.3 installs only when `node_modules` is missing or a
   dependency it declares is missing from the lock's root, comparing names
   only, so the version written (`*`) does not matter
   (`packages/opencode/src/config/config.ts` and `packages/core/src/npm.ts`
-  at OpenCode's tag v1.19.3, read 2026-12-07). With them, nothing is
-  downloaded and the server answers throughout (measured on 2026-12-07).
+  at OpenCode's tag v1.19.3, read 2026-12-07). The seed as written, with
+  `*`, was run against the real 1.19.3 CLI on 2026-12-07 on macOS (arm64)
+  and in a Linux (arm64) container: the server answered every status
+  request for two minutes, nothing was downloaded or installed, and a
+  real model task completed in 9 seconds.
   It loads no plugin from there, so nothing runs from the seed. Check the
   seed again when the pin moves.
 
