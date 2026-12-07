@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.10.0](https://github.com/bydradev/gh-agent-kit/compare/v0.9.1...v0.10.0) (2026-12-07)
+
+
+### Features
+
+* carry a model run on after a passing provider error ([#137](https://github.com/bydradev/gh-agent-kit/issues/137)) ([2dc61bd](https://github.com/bydradev/gh-agent-kit/commit/2dc61bd6f3f39fbef405987d87f80760b64156d3))
+* name the cause when a model run fails ([2dc61bd](https://github.com/bydradev/gh-agent-kit/commit/2dc61bd6f3f39fbef405987d87f80760b64156d3))
+* **pr-review:** ask the OpenCode reviewer once more for a report it did not post ([#151](https://github.com/bydradev/gh-agent-kit/issues/151)) ([0c875a6](https://github.com/bydradev/gh-agent-kit/commit/0c875a647cb37375d808d42d555eb17f56740c12))
+* **pr-review:** end a review the pull request changed under as superseded, not failed ([cc0ca30](https://github.com/bydradev/gh-agent-kit/commit/cc0ca302461dd5847a4a363836e39af1ed48383c))
+* **pr-review:** write the report's reviewed lines in the server ([#138](https://github.com/bydradev/gh-agent-kit/issues/138)) ([cc0ca30](https://github.com/bydradev/gh-agent-kit/commit/cc0ca302461dd5847a4a363836e39af1ed48383c))
+* run the security scan locally and let it stand in for a failed hosted scan ([#141](https://github.com/bydradev/gh-agent-kit/issues/141)) ([c0f7121](https://github.com/bydradev/gh-agent-kit/commit/c0f71218b0515da8138e532b618b0ee800ce0ae0))
+
+
+### Bug Fixes
+
+* read OpenCode's session export and model list from a file in the local scan ([#149](https://github.com/bydradev/gh-agent-kit/issues/149)) ([8ee9bf2](https://github.com/bydradev/gh-agent-kit/commit/8ee9bf26561ad0fdfb136e7104bddc460be1f4bc))
+* treat a model error in the local scan as the hosted scan does ([#152](https://github.com/bydradev/gh-agent-kit/issues/152)) ([cdb0107](https://github.com/bydradev/gh-agent-kit/commit/cdb01073a64aadf1aed4dd7dd0424f03f457ea47))
+
 ## [0.9.1](https://github.com/bydradev/gh-agent-kit/compare/v0.9.0...v0.9.1) (2026-11-29)
 
 
