@@ -412,6 +412,10 @@ Each run's log ends with the result: subtype, turns, cost in dollars (the
 review's and the scan's also token counts: input, cache read, cache write,
 output), any errors and the model's last message, so a failed run says why.
 
+While the security scan's model runs, its step also prints a progress line
+a minute, so that a run its time limit cancels still shows how far it got
+([The security scan](#the-security-scan)).
+
 ### When a model run fails
 
 A run that reached the model and failed ends its step with one annotation,
@@ -964,6 +968,38 @@ with the base's attributes (a binary, for one), passes unread, and the
 record names it as not inspected, with a warning in the run's log, so a
 green `security-scan` check covers the text diff and the record says what it
 left out.
+
+While the scan or its verification runs, its step prints one progress line
+a minute to the job's log, as it goes, so the lines are there even when the
+job's time limit (`KIT_SECURITY_TIMEOUT_MINUTES`) cancels the run:
+
+```text
+progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s turns=14 since_event=0s model_progress=yes retries=0 retry_wait=0s cli_retries=unknown
+```
+
+- `phase` is `scan` or `verification`; `elapsed` counts from the start of
+  that step's run and `total` from the start of the job's first model run.
+  Between the two, *Collect the scan's candidate findings* prints
+  `progress: phase=verification transition=from-scan candidates=<n>
+  total=<s>s`, or `phase=complete` when there is nothing to verify.
+- `wrapper` is `running` while the model runs and `waiting` while the
+  workflow waits to retry; a line at all says the step is still running.
+- `turns` is the steps the model has finished, `since_event` the seconds
+  since its messages last changed, and `model_progress` whether they
+  changed since the line before. On OpenCode they come from its server's
+  session; Claude Code shows nothing until its run is over, so there they
+  are `unknown`, as they are when the session cannot be read.
+- `retries` and `retry_wait` are the workflow's own retries and their
+  waits in all (a carry-on on OpenCode, the rerun on Claude Code); the
+  CLI's own retries are not seen, so `cli_retries` is always `unknown`.
+
+The lines hold only these labels and numbers, never the prompt, the
+model's text, a tool call, the server's address or password, or the
+repository's content. A last line before a time-out with `model_progress=no`
+and a growing `since_event` is a run that stopped producing events; one with
+`model_progress=yes` and rising `turns` is a slow run still working. The
+kit sets no limit on either: what to do about a run that stalls, such as a
+shorter time limit, is the operator's decision.
 
 ### The local security scan
 
