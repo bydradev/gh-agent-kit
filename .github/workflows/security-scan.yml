@@ -1181,6 +1181,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           RESULT: ${{ runner.temp }}/scan-result.json
+          PROGRESS_PHASE: scan
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: files.txt lists the changed files and diff.patch is the diff."
           if [ "$KIT_SECURITY_PROVIDER" = opencode-go ]; then
@@ -1209,6 +1210,98 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          # The start of the job's first model step, as the OpenCode steps
+          # keep it, for the progress lines' total.
+          started=${AGENT_KIT_STARTED:-$(date +%s)}
+          [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
+          # The CLI's --output-format json gives nothing until the run is
+          # over, so the progress lines' turns and the time since the model's
+          # last event are unknown.
+          progress_source=claude-code
+          progress_poll() { return 1; }
+          # A line of progress a minute while the model runs, straight to the
+          # job's log, so that a run the job's time limit cancels still shows
+          # how far it got: the phase, the seconds since this step's run
+          # began (elapsed) and since the job's first model step began
+          # (total), whether the wrapper is running the model or waiting to
+          # retry, the steps the model has finished and the seconds since
+          # its messages last changed (unknown where the runner cannot be
+          # asked), whether they changed since the line before
+          # (model_progress), and the wrapper's own retries and their waits
+          # so far. The CLI's own retries are not seen (cli_retries=unknown).
+          # Constant labels and numbers only: nothing the model, the pull
+          # request or the server says. The loop waits on a read from a FIFO
+          # nothing writes to, not on sleep, so that stopping it leaves no
+          # process holding the log open; it stops once the model's run is
+          # over (on OpenCode, before the session export), when the step
+          # ends and when the step's shell is gone. It never
+          # fails the step: without its FIFO there are no lines.
+          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
+          # the tests.
+          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
+          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
+          progress_phase=${PROGRESS_PHASE:-unknown}
+          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
+          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
+          reporter=""
+          echo "0 0 0" > "$progress_retries" || true
+          # The wrapper's own retries: the count, their waits in all and
+          # whether one is being waited out. progress_retry is called with
+          # the wait in s before it, and progress_running after it.
+          progress_retry() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
+          }
+          progress_running() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$count $waited 0" > "$progress_retries" || true
+          }
+          progress_start() {
+            rm -f "$progress_wait"
+            mkfifo "$progress_wait" 2>/dev/null || return 0
+            (
+              set +e +o pipefail
+              exec 7<> "$progress_wait"
+              rm -f "$progress_wait"
+              begun=$(date +%s)
+              last_event=$begun
+              last_seen=none
+              while :; do
+                read -r -t "$progress_every" -u 7 _
+                kill -0 $$ 2>/dev/null || exit 0
+                now=$(date +%s)
+                count=0 waited=0 waiting=0
+                read -r count waited waiting < "$progress_retries"
+                wrapper=running
+                [ "$waiting" != 1 ] || wrapper=waiting
+                turns=unknown since=unknown moved=unknown
+                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
+                  read -r turns seen <<<"$polled"
+                  moved=no
+                  if [ "$seen" != "$last_seen" ]; then
+                    moved=yes
+                    last_event=$now
+                    last_seen=$seen
+                  fi
+                  since="$((now - last_event))s"
+                fi
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
+                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
+              done
+            ) &
+            reporter=$!
+          }
+          # The loop stopped and waited for; nothing when it is not running.
+          progress_stop() {
+            if [ -n "$reporter" ]; then
+              kill "$reporter" 2>/dev/null || true
+              wait "$reporter" 2>/dev/null || true
+              reporter=""
+            fi
+          }
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -1228,6 +1321,13 @@ jobs:
               --allowedTools "$SCAN_ALLOWED" \
               > "$RESULT" || status=$?
           }
+          # The progress lines run with the CLI, and stop if the step ends
+          # while they do. The trap is set for that while only: with an EXIT
+          # trap set, bash 3.2.57 ends a step whose `.` of a missing file
+          # failed with status 0 (seen 2026-12-07), and the guard sourced
+          # below must fail the step.
+          trap progress_stop EXIT
+          progress_start
           run_claude
           # A run that ended in error within its first turn, with nothing
           # posted, on an error a wait can fix (Go's capacity refusal, an
@@ -1239,9 +1339,13 @@ jobs:
           retry=$(claude_retry_class "$RESULT" "$status")
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
+            progress_retry 60
             sleep 60
+            progress_running
             run_claude
           fi
+          progress_stop
+          trap - EXIT
           if [ ! -s "$RESULT" ]; then
             echo "::error::Claude Code exited with status $status and no result; cause: other"
             exit 1
@@ -1290,6 +1394,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SCHEMA: ${{ runner.temp }}/scan-schema.json
           RESULT: ${{ runner.temp }}/scan-result.json
+          PROGRESS_PHASE: scan
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: files.txt lists the changed files and diff.patch is the diff. The scan runs in OpenCode's CLI."
           if [ -z "$OPENCODE_API_KEY" ]; then
@@ -1348,6 +1453,103 @@ jobs:
             exit 1
           fi
           echo "variant: ${KIT_SECURITY_EFFORT:-none, so the model default applies}"
+          # The progress lines' view of the run: the steps finished in the
+          # session (step-finish parts) and a checksum of the assistant
+          # messages, which changes with each part, tool state or streamed
+          # text the server records; "none" before the first. Nothing when
+          # the messages cannot be read. Neither is printed but as a count.
+          progress_source=opencode
+          progress_poll() {
+            local assistant
+            assistant=$(api --max-time 20 "$url/session/$session/message" \
+              | jq -c 'if type == "array" then [.[] | select(.info?.role? == "assistant")] else error("not a list") end') || return 1
+            [ -n "$assistant" ] || return 1
+            printf '%s ' "$(jq '[.[].parts[]? | select(.type? == "step-finish")] | length' <<<"$assistant")"
+            if [ "$assistant" = "[]" ]; then echo none; else printf '%s' "$assistant" | cksum; fi
+          }
+          # A line of progress a minute while the model runs, straight to the
+          # job's log, so that a run the job's time limit cancels still shows
+          # how far it got: the phase, the seconds since this step's run
+          # began (elapsed) and since the job's first model step began
+          # (total), whether the wrapper is running the model or waiting to
+          # retry, the steps the model has finished and the seconds since
+          # its messages last changed (unknown where the runner cannot be
+          # asked), whether they changed since the line before
+          # (model_progress), and the wrapper's own retries and their waits
+          # so far. The CLI's own retries are not seen (cli_retries=unknown).
+          # Constant labels and numbers only: nothing the model, the pull
+          # request or the server says. The loop waits on a read from a FIFO
+          # nothing writes to, not on sleep, so that stopping it leaves no
+          # process holding the log open; it stops once the model's run is
+          # over (on OpenCode, before the session export), when the step
+          # ends and when the step's shell is gone. It never
+          # fails the step: without its FIFO there are no lines.
+          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
+          # the tests.
+          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
+          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
+          progress_phase=${PROGRESS_PHASE:-unknown}
+          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
+          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
+          reporter=""
+          echo "0 0 0" > "$progress_retries" || true
+          # The wrapper's own retries: the count, their waits in all and
+          # whether one is being waited out. progress_retry is called with
+          # the wait in s before it, and progress_running after it.
+          progress_retry() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
+          }
+          progress_running() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$count $waited 0" > "$progress_retries" || true
+          }
+          progress_start() {
+            rm -f "$progress_wait"
+            mkfifo "$progress_wait" 2>/dev/null || return 0
+            (
+              set +e +o pipefail
+              exec 7<> "$progress_wait"
+              rm -f "$progress_wait"
+              begun=$(date +%s)
+              last_event=$begun
+              last_seen=none
+              while :; do
+                read -r -t "$progress_every" -u 7 _
+                kill -0 $$ 2>/dev/null || exit 0
+                now=$(date +%s)
+                count=0 waited=0 waiting=0
+                read -r count waited waiting < "$progress_retries"
+                wrapper=running
+                [ "$waiting" != 1 ] || wrapper=waiting
+                turns=unknown since=unknown moved=unknown
+                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
+                  read -r turns seen <<<"$polled"
+                  moved=no
+                  if [ "$seen" != "$last_seen" ]; then
+                    moved=yes
+                    last_event=$now
+                    last_seen=$seen
+                  fi
+                  since="$((now - last_event))s"
+                fi
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
+                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
+              done
+            ) &
+            reporter=$!
+          }
+          # The loop stopped and waited for; nothing when it is not running.
+          progress_stop() {
+            if [ -n "$reporter" ]; then
+              kill "$reporter" 2>/dev/null || true
+              wait "$reporter" 2>/dev/null || true
+              reporter=""
+            fi
+          }
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.
@@ -1355,7 +1557,7 @@ jobs:
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          trap 'progress_stop; kill "$server" 2>/dev/null || true' EXIT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
@@ -1511,7 +1713,9 @@ jobs:
                   break
                 fi
                 echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
+                progress_retry "$delay"
                 sleep "$delay"
+                progress_running
                 send "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
                 kinds+=("$2")
                 continue
@@ -1526,11 +1730,14 @@ jobs:
                 break
               fi
               echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
+              progress_retry "$delay"
               sleep "$delay"
+              progress_running
               send "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
               kinds+=("$2")
             done
           }
+          progress_start
           send_through "$prompt Your answer is your last message: one JSON object that fits this JSON schema, with no other text. $(jq -c . "$SCHEMA")" run
           for _ in 1 2; do
             [ "$status" -eq 0 ] && [ ! -s "$RUNNER_TEMP/opencode-structured.json" ] \
@@ -1542,7 +1749,9 @@ jobs:
           # reads as none.
           jq -e . "$RUNNER_TEMP/opencode-answer.json" >/dev/null 2>&1 || echo '{}' > "$RUNNER_TEMP/opencode-answer.json"
           # Every step's message, for the turn count, cost and tokens,
-          # exported from OpenCode's store once the server has stopped.
+          # exported from OpenCode's store once the progress lines and the
+          # server have stopped.
+          progress_stop
           kill "$server" 2>/dev/null || true
           wait "$server" 2>/dev/null || true
           if ! oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null \
@@ -1663,6 +1872,16 @@ jobs:
           count=$(jq '.findings | length' "$SCAN_INPUT/candidates.json")
           echo "CANDIDATES=$count" >> "$GITHUB_ENV"
           echo "the scan found $count candidate findings"
+          # The move from the scan to the verification (or, with no
+          # candidates, to the end), as a progress line of its own: the
+          # verification's lines count their own elapsed time.
+          next=verification
+          [ "$count" -ne 0 ] || next=complete
+          case ${AGENT_KIT_STARTED:-} in
+            '' | *[!0-9]*) total=unknown ;;
+            *) total="$(($(date +%s) - AGENT_KIT_STARTED))s" ;;
+          esac
+          echo "progress: phase=$next transition=from-scan candidates=$count total=$total"
       # The verification: a fresh session judges each candidate against the
       # code and keeps only the ones it can trace (the skill's
       # "verification"), in place of the false-positive filter the
@@ -1681,6 +1900,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           RESULT: ${{ runner.temp }}/verify-result.json
+          PROGRESS_PHASE: verification
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: candidates.json holds the $CANDIDATES candidate findings, files.txt lists the changed files and diff.patch is the diff."
           if [ "$KIT_SECURITY_PROVIDER" = opencode-go ]; then
@@ -1709,6 +1929,98 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          # The start of the job's first model step, as the OpenCode steps
+          # keep it, for the progress lines' total.
+          started=${AGENT_KIT_STARTED:-$(date +%s)}
+          [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
+          # The CLI's --output-format json gives nothing until the run is
+          # over, so the progress lines' turns and the time since the model's
+          # last event are unknown.
+          progress_source=claude-code
+          progress_poll() { return 1; }
+          # A line of progress a minute while the model runs, straight to the
+          # job's log, so that a run the job's time limit cancels still shows
+          # how far it got: the phase, the seconds since this step's run
+          # began (elapsed) and since the job's first model step began
+          # (total), whether the wrapper is running the model or waiting to
+          # retry, the steps the model has finished and the seconds since
+          # its messages last changed (unknown where the runner cannot be
+          # asked), whether they changed since the line before
+          # (model_progress), and the wrapper's own retries and their waits
+          # so far. The CLI's own retries are not seen (cli_retries=unknown).
+          # Constant labels and numbers only: nothing the model, the pull
+          # request or the server says. The loop waits on a read from a FIFO
+          # nothing writes to, not on sleep, so that stopping it leaves no
+          # process holding the log open; it stops once the model's run is
+          # over (on OpenCode, before the session export), when the step
+          # ends and when the step's shell is gone. It never
+          # fails the step: without its FIFO there are no lines.
+          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
+          # the tests.
+          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
+          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
+          progress_phase=${PROGRESS_PHASE:-unknown}
+          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
+          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
+          reporter=""
+          echo "0 0 0" > "$progress_retries" || true
+          # The wrapper's own retries: the count, their waits in all and
+          # whether one is being waited out. progress_retry is called with
+          # the wait in s before it, and progress_running after it.
+          progress_retry() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
+          }
+          progress_running() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$count $waited 0" > "$progress_retries" || true
+          }
+          progress_start() {
+            rm -f "$progress_wait"
+            mkfifo "$progress_wait" 2>/dev/null || return 0
+            (
+              set +e +o pipefail
+              exec 7<> "$progress_wait"
+              rm -f "$progress_wait"
+              begun=$(date +%s)
+              last_event=$begun
+              last_seen=none
+              while :; do
+                read -r -t "$progress_every" -u 7 _
+                kill -0 $$ 2>/dev/null || exit 0
+                now=$(date +%s)
+                count=0 waited=0 waiting=0
+                read -r count waited waiting < "$progress_retries"
+                wrapper=running
+                [ "$waiting" != 1 ] || wrapper=waiting
+                turns=unknown since=unknown moved=unknown
+                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
+                  read -r turns seen <<<"$polled"
+                  moved=no
+                  if [ "$seen" != "$last_seen" ]; then
+                    moved=yes
+                    last_event=$now
+                    last_seen=$seen
+                  fi
+                  since="$((now - last_event))s"
+                fi
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
+                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
+              done
+            ) &
+            reporter=$!
+          }
+          # The loop stopped and waited for; nothing when it is not running.
+          progress_stop() {
+            if [ -n "$reporter" ]; then
+              kill "$reporter" 2>/dev/null || true
+              wait "$reporter" 2>/dev/null || true
+              reporter=""
+            fi
+          }
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -1728,6 +2040,13 @@ jobs:
               --allowedTools "$SCAN_ALLOWED" \
               > "$RESULT" || status=$?
           }
+          # The progress lines run with the CLI, and stop if the step ends
+          # while they do. The trap is set for that while only: with an EXIT
+          # trap set, bash 3.2.57 ends a step whose `.` of a missing file
+          # failed with status 0 (seen 2026-12-07), and the guard sourced
+          # below must fail the step.
+          trap progress_stop EXIT
+          progress_start
           run_claude
           # A run that ended in error within its first turn, with nothing
           # posted, on an error a wait can fix (Go's capacity refusal, an
@@ -1739,9 +2058,13 @@ jobs:
           retry=$(claude_retry_class "$RESULT" "$status")
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
+            progress_retry 60
             sleep 60
+            progress_running
             run_claude
           fi
+          progress_stop
+          trap - EXIT
           if [ ! -s "$RESULT" ]; then
             echo "::error::Claude Code exited with status $status and no result; cause: other"
             exit 1
@@ -1771,6 +2094,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           SCHEMA: ${{ runner.temp }}/verify-schema.json
           RESULT: ${{ runner.temp }}/verify-result.json
+          PROGRESS_PHASE: verification
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: candidates.json holds the $CANDIDATES candidate findings, files.txt lists the changed files and diff.patch is the diff. The verification runs in OpenCode's CLI."
           if [ -z "$OPENCODE_API_KEY" ]; then
@@ -1829,6 +2153,103 @@ jobs:
             exit 1
           fi
           echo "variant: ${KIT_SECURITY_EFFORT:-none, so the model default applies}"
+          # The progress lines' view of the run: the steps finished in the
+          # session (step-finish parts) and a checksum of the assistant
+          # messages, which changes with each part, tool state or streamed
+          # text the server records; "none" before the first. Nothing when
+          # the messages cannot be read. Neither is printed but as a count.
+          progress_source=opencode
+          progress_poll() {
+            local assistant
+            assistant=$(api --max-time 20 "$url/session/$session/message" \
+              | jq -c 'if type == "array" then [.[] | select(.info?.role? == "assistant")] else error("not a list") end') || return 1
+            [ -n "$assistant" ] || return 1
+            printf '%s ' "$(jq '[.[].parts[]? | select(.type? == "step-finish")] | length' <<<"$assistant")"
+            if [ "$assistant" = "[]" ]; then echo none; else printf '%s' "$assistant" | cksum; fi
+          }
+          # A line of progress a minute while the model runs, straight to the
+          # job's log, so that a run the job's time limit cancels still shows
+          # how far it got: the phase, the seconds since this step's run
+          # began (elapsed) and since the job's first model step began
+          # (total), whether the wrapper is running the model or waiting to
+          # retry, the steps the model has finished and the seconds since
+          # its messages last changed (unknown where the runner cannot be
+          # asked), whether they changed since the line before
+          # (model_progress), and the wrapper's own retries and their waits
+          # so far. The CLI's own retries are not seen (cli_retries=unknown).
+          # Constant labels and numbers only: nothing the model, the pull
+          # request or the server says. The loop waits on a read from a FIFO
+          # nothing writes to, not on sleep, so that stopping it leaves no
+          # process holding the log open; it stops once the model's run is
+          # over (on OpenCode, before the session export), when the step
+          # ends and when the step's shell is gone. It never
+          # fails the step: without its FIFO there are no lines.
+          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
+          # the tests.
+          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
+          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
+          progress_phase=${PROGRESS_PHASE:-unknown}
+          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
+          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
+          reporter=""
+          echo "0 0 0" > "$progress_retries" || true
+          # The wrapper's own retries: the count, their waits in all and
+          # whether one is being waited out. progress_retry is called with
+          # the wait in s before it, and progress_running after it.
+          progress_retry() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
+          }
+          progress_running() {
+            local count=0 waited=0 waiting=0
+            read -r count waited waiting < "$progress_retries" || true
+            echo "$count $waited 0" > "$progress_retries" || true
+          }
+          progress_start() {
+            rm -f "$progress_wait"
+            mkfifo "$progress_wait" 2>/dev/null || return 0
+            (
+              set +e +o pipefail
+              exec 7<> "$progress_wait"
+              rm -f "$progress_wait"
+              begun=$(date +%s)
+              last_event=$begun
+              last_seen=none
+              while :; do
+                read -r -t "$progress_every" -u 7 _
+                kill -0 $$ 2>/dev/null || exit 0
+                now=$(date +%s)
+                count=0 waited=0 waiting=0
+                read -r count waited waiting < "$progress_retries"
+                wrapper=running
+                [ "$waiting" != 1 ] || wrapper=waiting
+                turns=unknown since=unknown moved=unknown
+                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
+                  read -r turns seen <<<"$polled"
+                  moved=no
+                  if [ "$seen" != "$last_seen" ]; then
+                    moved=yes
+                    last_event=$now
+                    last_seen=$seen
+                  fi
+                  since="$((now - last_event))s"
+                fi
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
+                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
+              done
+            ) &
+            reporter=$!
+          }
+          # The loop stopped and waited for; nothing when it is not running.
+          progress_stop() {
+            if [ -n "$reporter" ]; then
+              kill "$reporter" 2>/dev/null || true
+              wait "$reporter" 2>/dev/null || true
+              reporter=""
+            fi
+          }
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.
@@ -1836,7 +2257,7 @@ jobs:
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          trap 'progress_stop; kill "$server" 2>/dev/null || true' EXIT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
@@ -1992,7 +2413,9 @@ jobs:
                   break
                 fi
                 echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
+                progress_retry "$delay"
                 sleep "$delay"
+                progress_running
                 send "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
                 kinds+=("$2")
                 continue
@@ -2007,11 +2430,14 @@ jobs:
                 break
               fi
               echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
+              progress_retry "$delay"
               sleep "$delay"
+              progress_running
               send "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
               kinds+=("$2")
             done
           }
+          progress_start
           send_through "$prompt Your answer is your last message: one JSON object that fits this JSON schema, with no other text. $(jq -c . "$SCHEMA")" run
           for _ in 1 2; do
             [ "$status" -eq 0 ] && [ ! -s "$RUNNER_TEMP/opencode-structured.json" ] \
@@ -2023,7 +2449,9 @@ jobs:
           # reads as none.
           jq -e . "$RUNNER_TEMP/opencode-answer.json" >/dev/null 2>&1 || echo '{}' > "$RUNNER_TEMP/opencode-answer.json"
           # Every step's message, for the turn count, cost and tokens,
-          # exported from OpenCode's store once the server has stopped.
+          # exported from OpenCode's store once the progress lines and the
+          # server have stopped.
+          progress_stop
           kill "$server" 2>/dev/null || true
           wait "$server" 2>/dev/null || true
           if ! oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null \

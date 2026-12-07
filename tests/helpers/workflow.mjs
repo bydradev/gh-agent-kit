@@ -1,7 +1,7 @@
 // A workflow step's script, read from the workflow file and run with bash as
 // the job runs it, so a test exercises the committed script itself.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +72,20 @@ export function runStep(dir, script, env) {
     // A step that loops (a carry-on whose time bound broke, under the
     // stubbed sleep) fails its test instead of holding the run.
     timeout: 60000,
+    env: { PATH: process.env.PATH, HOME: dir, ...env },
+  });
+}
+
+// runStep's step started in the background, in a process group of its
+// own, so that a test can kill it and everything it started at once, as
+// a job's time limit does: the child process, its output still to read.
+export function spawnStep(dir, script, env) {
+  const file = path.join(dir, "step.sh");
+  fs.writeFileSync(file, script);
+  return spawn(stepBash, ["--noprofile", "--norc", "-eo", "pipefail", file], {
+    cwd: dir,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: process.env.PATH, HOME: dir, ...env },
   });
 }

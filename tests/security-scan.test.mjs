@@ -1,15 +1,17 @@
 // The security-scan workflow's own scripts, read from the workflow file and
 // run with bash as the job runs them: the settings, the scan's inputs, the
 // checks on each run's structured output, the verification's verdicts, the
-// summary, and the inline comments against the stub gh. The two Claude Code
-// runs themselves are not run here; the OpenCode runs are in
-// scan-opencode.test.mjs.
+// summary, and the inline comments against the stub gh. Of the two Claude
+// Code runs, only their progress lines are tested here (the rest in
+// model-provider.test.mjs and security-scan-log-content.test.mjs); the
+// OpenCode runs are in scan-opencode.test.mjs.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { ghCalls, gitRepo, stubGh, tempDir } from "./helpers/server.mjs";
-import { oneError, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
+import { modelErrorGuard, oneError, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const settingsScript = stepScript(FILE, "Read the scan settings");
@@ -1126,4 +1128,137 @@ test("the notice counts the findings in the singular and plural, and says what w
     body({ "scan-count": "0\n", "scan-coverage.md": "Not inspected: `a.png`.\n" }),
     /\nNot inspected: `a\.png`\./,
   );
+});
+
+// The progress lines (issue 127) of the Claude Code runs, and the move from
+// the scan to the verification.
+const CLAUDE_PROGRESS =
+  /^progress: phase=(scan|verification) source=claude-code wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=\d+ retry_wait=\d+s cli_retries=unknown$/;
+const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
+
+// A Claude Code run step with the CLI a stub that answers each call in
+// turn, `delay` seconds late, and the step's sleep a stub that waits each
+// wait out for `wait` seconds; a line each second.
+function claudeRun(t, name, phase, replies, { wait = 0, startedAgo } = {}) {
+  const r = runner(t);
+  modelErrorGuard(r.temp, FILE);
+  for (const f of ["scan-schema.json", "verify-schema.json", "claude-settings.json"]) r.write(f, "{}");
+  const answers = path.join(r.dir, "answers.json");
+  fs.writeFileSync(answers, JSON.stringify(replies));
+  const count = path.join(r.dir, "calls");
+  const stub = path.join(r.dir, "claude");
+  fs.writeFileSync(
+    stub,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const all = JSON.parse(fs.readFileSync(${JSON.stringify(answers)}, "utf8"));
+const n = fs.existsSync(${JSON.stringify(count)}) ? Number(fs.readFileSync(${JSON.stringify(count)}, "utf8")) : 0;
+fs.writeFileSync(${JSON.stringify(count)}, String(n + 1));
+const one = all[Math.min(n, all.length - 1)];
+setTimeout(() => {
+  process.stdout.write(JSON.stringify(one.reply));
+  process.exitCode = one.exit ?? 0;
+}, one.delay * 1000);
+`,
+    { mode: 0o755 },
+  );
+  const bin = path.join(r.dir, "bin");
+  const slept = path.join(r.dir, "slept");
+  fs.mkdirSync(bin);
+  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/bash\necho "$1" >> "${slept}"\nexec "${realSleep}" ${wait}\n`, { mode: 0o755 });
+  const step = r.run(stepScript(FILE, name).replaceAll("/opt/agent-kit/claude", stub), {
+    RESULT: path.join(r.temp, "result.json"),
+    HELD: path.join(r.temp, "run-log"),
+    CANDIDATES: "1",
+    ANTHROPIC_API_KEY: "ak",
+    KIT_SECURITY_PROVIDER: "anthropic",
+    KIT_SECURITY_MODEL: "the-model",
+    KIT_SECURITY_EFFORT: "",
+    KIT_SECURITY_MAX_TURNS: "80",
+    PROGRESS_PHASE: phase,
+    AGENT_KIT_PROGRESS_INTERVAL: "1",
+    ...(startedAgo === undefined ? {} : { AGENT_KIT_STARTED: String(Math.floor(Date.now() / 1000) - startedAgo) }),
+    PATH: `${bin}:${process.env.PATH}`,
+  });
+  return {
+    ...step,
+    temp: r.temp,
+    progress: step.stdout.split("\n").filter((l) => l.startsWith("progress: ")),
+    slept: fs.existsSync(slept) ? fs.readFileSync(slept, "utf8").split("\n").filter(Boolean) : [],
+    result: fs.readFileSync(path.join(r.temp, "result.json"), "utf8"),
+  };
+}
+
+const SUCCESS = {
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  num_turns: 2,
+  total_cost_usd: 0.5,
+  usage: { input_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 4 },
+  result: "done",
+};
+
+for (const [name, phase] of [
+  ["Run the scan", "scan"],
+  ["Verify the candidate findings", "verification"],
+]) {
+  test(`${name} (Claude Code): progress lines with the phase and elapsed time, and unknown for what the CLI does not show`, (t) => {
+    const r = claudeRun(t, name, phase, [{ reply: SUCCESS, delay: 3 }], { startedAgo: phase === "scan" ? undefined : 500 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.progress.length >= 2, r.stdout);
+    for (const line of r.progress) {
+      assert.match(line, CLAUDE_PROGRESS);
+      const f = fieldsOf(line);
+      assert.equal(f.phase, phase);
+      assert.equal(f.wrapper, "running");
+      assert.equal(f.retries, "0");
+      assert.ok(Number(f.elapsed.slice(0, -1)) < 30, line);
+      if (phase === "verification") assert.ok(Number(f.total.slice(0, -1)) >= 500, line);
+    }
+    // The result is the CLI's, untouched, and no line follows the summary.
+    assert.deepEqual(JSON.parse(r.result), SUCCESS);
+    const lines = r.stdout.split("\n");
+    assert.ok(lines.findLastIndex((l) => l.startsWith("progress: ")) < lines.findIndex((l) => l.startsWith("subtype: ")), r.stdout);
+    assert.doesNotMatch(fs.readFileSync(path.join(r.temp, "run-log.summary"), "utf8"), /progress/);
+  });
+
+  test(`${name} (Claude Code): the wrapper's run once more is counted, and its wait shows`, (t) => {
+    const failed = { reply: { ...SUCCESS, subtype: "error_during_execution", is_error: true, num_turns: 1, result: "API Error: 529 Overloaded" }, exit: 1, delay: 0 };
+    const r = claudeRun(t, name, phase, [failed, { reply: SUCCESS, delay: 3 }], { wait: 3 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.slept, ["60"]);
+    const fields = r.progress.map((line) => {
+      assert.match(line, CLAUDE_PROGRESS);
+      return fieldsOf(line);
+    });
+    assert.equal(fields[0].wrapper, "waiting", r.stdout);
+    assert.equal(fields.at(-1).wrapper, "running", r.stdout);
+    for (const f of fields) {
+      assert.equal(f.retries, "1", r.stdout);
+      assert.equal(f.retry_wait, "60s", r.stdout);
+    }
+  });
+}
+
+test("the collect step records the move to the verification, or to the end with no candidates", (t) => {
+  for (const [findings, line] of [
+    [[finding(), finding({ line: 40 })], /^progress: phase=verification transition=from-scan candidates=2 total=(\d+)s$/m],
+    [[], /^progress: phase=complete transition=from-scan candidates=0 total=(\d+)s$/m],
+  ]) {
+    const r = runner(t);
+    r.write("scan-result.json", result({ files_reviewed: 3, findings }));
+    const started = String(Math.floor(Date.now() / 1000) - 95);
+    const step = r.run(collectScript, { RESULT: path.join(r.temp, "scan-result.json"), AGENT_KIT_STARTED: started });
+    assert.equal(step.status, 0, step.stdout);
+    const total = Number(step.stdout.match(line)?.[1]);
+    assert.ok(total >= 95 && total < 120, step.stdout);
+  }
+  // Without the job's start, the total is unknown.
+  const r = runner(t);
+  r.write("scan-result.json", result({ files_reviewed: 3, findings: [finding()] }));
+  const step = r.run(collectScript, { RESULT: path.join(r.temp, "scan-result.json"), AGENT_KIT_STARTED: "" });
+  assert.equal(step.status, 0, step.stdout);
+  assert.match(step.stdout, /^progress: phase=verification transition=from-scan candidates=1 total=unknown$/m);
 });
