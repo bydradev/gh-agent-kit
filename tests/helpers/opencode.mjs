@@ -254,6 +254,18 @@ if (command === "--version") {
           send(answer.status, answer.body);
         }, (answer.delay ?? 0) * 1000);
       }
+      // The session's messages, with as many served steps as the next
+      // number in dir/opencode-served.json gives, the last again once they
+      // run out; without that file the route answers 404.
+      const served = ${JSON.stringify(path.join(dir, "opencode-served.json"))};
+      if (req.method === "GET" && req.url === "/session/ses_1/message" && fs.existsSync(served)) {
+        const listed = served + ".listed";
+        const n = fs.existsSync(listed) ? Number(fs.readFileSync(listed, "utf8")) : 0;
+        fs.writeFileSync(listed, String(n + 1));
+        const steps = JSON.parse(fs.readFileSync(served, "utf8"));
+        const parts = Array.from({ length: steps[Math.min(n, steps.length - 1)] }, () => ({ type: "step-finish" }));
+        return send(200, [{ info: { role: "assistant" }, parts }]);
+      }
       send(404, { name: "NotFound" });
     });
   });

@@ -15,9 +15,11 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { FATAL, MARK, PASSING } from "./helpers/model-errors.mjs";
 import { MODELS, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
-import { needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
+import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
 import * as local from "../.github/scripts/security-scan-local.mjs";
 
 const FILE = "security-scan.yml";
@@ -25,6 +27,7 @@ const SCRIPT = path.join(root, ".github/scripts/security-scan-local.mjs");
 const SELF = ".github/scripts/security-scan-local.mjs";
 const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const REAL_SLEEP = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
 
 // ---------------------------------------------------------------------------
 // Stubs and fixtures.
@@ -214,10 +217,21 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
 
 // The workflow's steps from the checkout to the verification's results,
 // on a clone of the fixture at its head, with the stub CLI. Returns the
-// step that failed (or null), the results and candidates files, and the
+// step that failed (or null), each step's output, the waits the steps
+// asked for (sleep, recorded and cut short, but for the one-second polls
+// for OpenCode's server), the results and candidates files, and the
 // directories.
-function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model = "claude-opus-5-5", effort = "xhigh", maxTurns = "80" } = {}) {
+function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model = "claude-opus-5-5", effort = "xhigh", maxTurns = "80", timeout = "30" } = {}) {
   const dir = tempDir(t);
+  const bin = path.join(dir, "bin");
+  const slept = path.join(dir, "slept");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "sleep"),
+    `#!/bin/bash\nif [ "$1" = 1 ]; then exec ${JSON.stringify(REAL_SLEEP)} 1; fi\necho "$1" >> ${JSON.stringify(slept)}\nexec ${JSON.stringify(REAL_SLEEP)} 0.05\n`,
+    { mode: 0o755 },
+  );
+  const outs = {};
   const checkout = path.join(dir, "checkout");
   spawnSync("git", ["clone", "-q", fx.dir, checkout]);
   spawnSync("git", ["-C", checkout, "checkout", "-q", "--detach", fx.head]);
@@ -235,7 +249,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
     KIT_SECURITY_MODEL: model,
     KIT_SECURITY_EFFORT: effort,
     KIT_SECURITY_MAX_TURNS: maxTurns,
-    KIT_SECURITY_TIMEOUT_MINUTES: "30",
+    KIT_SECURITY_TIMEOUT_MINUTES: timeout,
   };
   const step = (name, env = {}) => {
     const script = stepScript(FILE, name)
@@ -248,6 +262,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
       // A home of its own, so nothing a tool caches there lands in the
       // checkout the tree is compared on.
       HOME: path.join(dir, "home"),
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       BASE: "main",
       REPO: "acme/widgets",
       PR: "7",
@@ -255,6 +270,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
       ...written(),
       ...env,
     });
+    outs[name] = r.stdout + r.stderr;
     return r.status === 0 ? null : { name, out: r.stdout + r.stderr };
   };
   const claudeEnv = {
@@ -310,6 +326,8 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
   const results = path.join(temp, "scan-results.json");
   return {
     failed,
+    outs,
+    slept: fs.existsSync(slept) ? fs.readFileSync(slept, "utf8").split("\n").filter(Boolean).map(Number) : [],
     checkout,
     input: path.join(temp, "scan-input"),
     temp,
@@ -527,6 +545,9 @@ test("answers the workflow refuses, the command refuses too, as a scan that did 
     assert.equal(l.result.completed, false, label);
     assert.equal(l.result.eligible, false, label);
     assert.match(l.stdout, /^The scan did not complete\.$/m, label);
+    // A run that failed fails with the workflow's text, naming its cause.
+    if (/^(Run the scan|Verify the candidate findings)$/.test(h.failed.name))
+      assert.deepEqual(messagesSaid(l.stderr, "error"), annotations(h.failed.out, "error"), label);
   }
   // A stream: the last result decides, in both.
   const stream = [{ type: "system" }, result({ files_reviewed: 1, findings: [] }, { is_error: true }), result({ files_reviewed: 1, findings: [] }), { type: "user" }];
@@ -1044,6 +1065,418 @@ test("a message request waits for the answer however late it comes, without fetc
   const base = `http://127.0.0.1:${server.address().port}`;
   assert.deepEqual(await local.serverRequest(`${base}/x`, "POST", "Basic x", {}), { status: 22, text: "no" });
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
+});
+
+// ---------------------------------------------------------------------------
+// Model errors (#144): the command's copy of the workflow's classifier, and
+// its carry-on and rerun, against the workflow's own steps.
+
+const GUARD_STEP = "Write the model-error classifier";
+
+// bash with the workflow's classifier sourced from a RUNNER_TEMP of its
+// own, running `script` there; files are written to RUNNER_TEMP first.
+function guardBash(t, script, files = {}) {
+  const temp = path.join(tempDir(t), "runner-temp");
+  modelErrorGuard(temp, FILE);
+  for (const [f, content] of Object.entries(files)) fs.writeFileSync(path.join(temp, f), content);
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", `. "$RUNNER_TEMP/model-error-guard.sh"\n${script}`], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, RUNNER_TEMP: temp },
+    maxBuffer: 1 << 26,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split("\n").slice(0, -1);
+}
+
+// Each input (a line: compact JSON, or text that is not JSON) through the
+// workflow's model_error_class and the command's modelErrorClass.
+function classesAlike(t, inputs) {
+  const hostedClasses = guardBash(t, `while IFS= read -r line; do printf '%s' "$line" | model_error_class; done < "$RUNNER_TEMP/cases"`, {
+    cases: inputs.map((i) => `${i}\n`).join(""),
+  });
+  assert.equal(hostedClasses.length, inputs.length);
+  inputs.forEach((input, i) => {
+    let value;
+    try {
+      value = JSON.parse(input);
+    } catch {
+      value = undefined;
+    }
+    assert.equal(local.modelErrorClass(value), hostedClasses[i], `${input}`);
+  });
+  return hostedClasses;
+}
+
+// Texts for the classifier's patterns, among them those jq's regular
+// expressions (Oniguruma) read otherwise than JavaScript's would: \b by
+// Unicode word characters, . across \r and U+2028 but not \n, a character
+// beyond the BMP, a lookahead, and ascii_downcase, which leaves the Kelvin
+// sign and a dotted capital I as they are.
+const ERROR_TEXTS = [
+  MARK, "", "Service Unavailable", "API Error: 529 Overloaded", "API Error: Request rejected (429)", "Too many requests", "Rate-Limit", "RATE LIMIT",
+  "rate\rlimit", "rate limit", "rate\u{1F600}limit", "rate\nlimit", "429é", "é429", "x429", "429²", "429‍", "429_", "error 429.", "429́",
+  "Invalid API key", "api Key", "İnvalid credential", "API Error: 401 x", "API Error 4011", "api error: 4291", "api error: 429 x", "API Error: 408",
+  "api error: 408é", "API Error: 499 timeout 503", "api error: 40", "Error 500", "5000", "_503_", "503_", "٥٠٣", "Overloaded", "timed out",
+  "Connection reset by peer", "connection  reset", "socket hang up", "fetch failed", "max turns", "Maximum turns", "maxturns", "maximum_turns", "turn limit",
+  "at capacity", "AT CAPACITY", "[ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)", "insufficient_quota", "insufficient funds",
+  "quota", "Unauthorised", "forbidden 403", "403", "4031", "Upstream request failed", "ECONNRESET", "ProviderHeaderTimeoutError",
+];
+// Shapes the texts come in: OpenCode's errors with and without isRetryable,
+// metadata and a status code, a data that is not an object, and Claude
+// Code's results, failed and not.
+const ERROR_SHAPES = [
+  (m) => ({ name: "APIError", data: { message: m } }),
+  (m) => ({ name: "APIError", data: { message: m, isRetryable: false } }),
+  (m) => ({ name: "UnknownError", data: { message: m, isRetryable: true } }),
+  (m) => ({ name: "APIError", data: { message: "?", responseBody: m, metadata: { code: m } } }),
+  (m) => ({ name: "APIError", data: { message: m, metadata: "x" } }),
+  (m) => ({ name: "UnknownError", data: { message: m, metadata: [m] } }),
+  (m) => ({ name: "APIError", data: m }),
+  (m) => ({ message: m, data: null }),
+  (m) => ({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 1, result: m }),
+  (m) => ({ type: "result", subtype: "success", is_error: false, result: m, errors: [m, 5, null] }),
+  (m) => ({ name: "APIError", data: { message: m, statusCode: "503", isRetryable: "false" }, statusCode: 429 }),
+  (m) => ({ data: { message: m, statusCode: false }, statusCode: 401 }),
+  (m) => ({ name: "APIError", data: { message: m, metadata: { code: "ZlibError" }, isRetryable: false } }),
+];
+const ERROR_VALUES = [
+  { name: "ProviderAuthError", data: "x" },
+  { subtype: "error_max_turns", data: [1] },
+  { data: { statusCode: 408.0 } },
+  { data: { statusCode: 600 } },
+  { data: { statusCode: -1 } },
+  { data: { statusCode: 200 } },
+  { data: { statusCode: 500, isRetryable: false } },
+  { statusCode: 503 },
+  { data: null, statusCode: 429 },
+  { name: "APIError", data: { metadata: null } },
+  { name: "APIError", data: { metadata: { code: 5 } } },
+  { name: "APIError", data: { metadata: [] } },
+  { data: { metadata: { code: "ECONNRESET" } } },
+  { data: { metadata: { code: "ECONNRESET" }, isRetryable: false } },
+  { name: "APIError", data: { isRetryable: true, metadata: { code: "ProviderResponseStreamError" } } },
+  { data: { message: 5 } },
+  { is_error: true, result: { x: 1 } },
+  { is_error: "true", result: "429" },
+  { errors: "429" },
+  { errors: ["429"] },
+];
+
+test("the command's classifier names every error as the workflow's does", (t) => {
+  // The patterns are the workflow's, in its order.
+  const program = stepScript(FILE, GUARD_STEP);
+  const patterns = [...program.matchAll(/test\("((?:[^"\\]|\\.)*)"\)/g)].map((m) => JSON.parse(`"${m[1]}"`));
+  assert.deepEqual(Object.values(local.MODEL_ERROR_PATTERNS), patterns);
+  const inputs = [
+    ...[...PASSING, ...FATAL].map(([, error]) => JSON.stringify(error)),
+    ...ERROR_TEXTS.flatMap((m) => ERROR_SHAPES.map((shape) => JSON.stringify(shape(m)))),
+    ...ERROR_VALUES.map((v) => JSON.stringify(v)),
+    "", "not json", "[]", "42", "null", "true", '"str"',
+  ];
+  const classes = classesAlike(t, inputs);
+  // The fixtures' classes, and every class, among the cases.
+  [...PASSING, ...FATAL].forEach(([why, , cause], i) => assert.equal(classes[i], cause, why));
+  for (const cause of ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "other"])
+    assert.ok(classes.includes(cause), cause);
+  // A wait fixes only these, in both.
+  const causes = ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "time budget", "other", ""];
+  const carries = guardBash(t, causes.map((c) => `if model_error_carries "${c}"; then echo yes; else echo no; fi`).join("\n"));
+  assert.deepEqual(causes.map((c) => (local.modelErrorCarries(c) ? "yes" : "no")), carries);
+});
+
+test("the command reruns a Claude Code run where the workflow's claude_retry_class does, and nowhere else", (t) => {
+  const r = (over) => ({ type: "result", subtype: "error_during_execution", is_error: true, num_turns: 1, result: "API Error: 529 Overloaded", ...over });
+  const answers = [];
+  for (const text of ["API Error: 529 Overloaded", "API Error: Request rejected (429)", "[ttft_admission_refused] at capacity", "Invalid API key", "Something odd", "max turns"])
+    for (const over of [{}, { num_turns: 0 }, { num_turns: 2 }, { num_turns: null }, { num_turns: "1" }, { num_turns: 0.5 }, { num_turns: -3 }, { is_error: false, subtype: "success" }, { is_error: false }, { subtype: "success" }, { subtype: "error_max_turns" }])
+      answers.push(JSON.stringify(r({ result: text, ...over })));
+  for (const [, error] of [...PASSING, ...FATAL]) answers.push(JSON.stringify(r({ result: error.data.message, ...error })));
+  answers.push(
+    "", "<html>", "  \n", "null", "false", '"s"', "42", "[1]", "{}", "[]",
+    JSON.stringify([{ type: "system" }, r({})]),
+    JSON.stringify([1, r({})]),
+    JSON.stringify([null, r({})]),
+    JSON.stringify([r({}), { type: "assistant" }]),
+    JSON.stringify([[], r({})]),
+    JSON.stringify([r({}), r({ result: "Invalid API key" })]),
+  );
+  const cases = answers.flatMap((answer) => [0, 1].map((status) => [answer, status]));
+  const files = Object.fromEntries(cases.map(([answer], i) => [`answer-${i}.json`, answer]));
+  const hostedRetries = guardBash(t, cases.map(([, status], i) => `printf '%s\\n' "$(claude_retry_class "$RUNNER_TEMP/answer-${i}.json" ${status})"`).join("\n"), files);
+  assert.equal(hostedRetries.length, cases.length);
+  cases.forEach(([answer, status], i) => assert.equal(local.claudeRetryClass(answer, status) ?? "", hostedRetries[i], `${status} ${answer}`));
+  // Both rerun on each class a wait can fix, and the capacity refusal.
+  for (const cause of ["provider overload or server error", "rate limit", "capacity refusal"]) assert.ok(hostedRetries.includes(cause), cause);
+});
+
+test("the command reads a capacity refusal's wait as the workflow's refusal_pause does", (t) => {
+  // The function as the run step defines it, called on each reply.
+  const script = stepScript(FILE, "Run the scan on OpenCode");
+  const fn = script.match(/^refusal_pause\(\) \{\n[\s\S]*?\n\}$/m)[0];
+  const replies = [
+    { info: { error: { data: { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)" } } } },
+    { info: { error: "at capacity after 9999s" } },
+    { info: { error: "at capacity (after 16 sé)" } },
+    { info: { error: "at capacity (after 16 s_)" } },
+    { info: { error: "at capacity (after 16 s·)" } },
+    { info: { error: "AT CAPACITY (after 16 s)" } },
+    { info: { error: { name: "APIError" } } },
+    { info: { error: false } },
+    { info: {} },
+    { info: "x" },
+    [],
+  ];
+  const files = Object.fromEntries(replies.map((reply, i) => [`reply-${i}.json`, JSON.stringify(reply)]));
+  const hostedPauses = guardBash(
+    t,
+    `${fn}\n${replies.map((_, i) => `cp "$RUNNER_TEMP/reply-${i}.json" "$RUNNER_TEMP/opencode-answer.json"; printf '%s\\n' "$(refusal_pause)"`).join("\n")}`,
+    files,
+  );
+  assert.deepEqual(replies.map((reply) => String(local.refusalPause(reply) ?? "")), hostedPauses);
+  assert.deepEqual(hostedPauses.slice(0, 3), ["16", "3600", "0"]);
+});
+
+// The command as localScan runs it, but through scan() with its waits
+// recorded and cut short. Only a test passes scan() a sleep: the command
+// itself takes no such option and waits as the workflow waits.
+function localScanWaits(t, fx, opts = {}) {
+  const c = localCommand(t, fx, opts);
+  const dir = tempDir(t);
+  const slept = path.join(dir, "slept");
+  const driver = path.join(dir, "driver.mjs");
+  fs.writeFileSync(
+    driver,
+    [
+      'import fs from "node:fs";',
+      `const { scan } = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});`,
+      `const sleep = async (s) => fs.appendFileSync(${JSON.stringify(slept)}, s + "\\n");`,
+      "scan(process.argv.slice(2), { sleep }).then((code) => process.exit(code));",
+      "",
+    ].join("\n"),
+  );
+  const r = spawnSync(process.execPath, [driver, ...c.argv.slice(1)], c.options);
+  return {
+    ...r,
+    result: c.out && fs.existsSync(c.out) ? readJson(c.out) : null,
+    slept: fs.existsSync(slept) ? fs.readFileSync(slept, "utf8").split("\n").filter(Boolean).map(Number) : [],
+  };
+}
+
+// The model run's annotations and warnings: the workflow's ::error:: and
+// ::warning:: lines, the command's error: and warning: lines, each without
+// its prefix; of the warnings, those about the model's run.
+function annotations(text, kind) {
+  return text.split("\n").filter((l) => l.startsWith(`::${kind}::`)).map((l) => l.slice(kind.length + 4));
+}
+function messagesSaid(text, kind) {
+  return text.split("\n").filter((l) => l.startsWith(`${kind}: `)).map((l) => l.slice(kind.length + 2));
+}
+const aboutTheRun = (lines) => lines.filter((l) => /^(Claude Code|OpenCode)/.test(l));
+
+// The workflow's steps (h, from hosted) and the command (l, from
+// localScanWaits) handled a run's model error alike: the same waits, the
+// same warnings, the same failure text naming the cause or the same
+// completed scan, and no provider's text in any annotation or message, nor
+// anywhere in the command's output that the workflow's output lacks.
+function handledAlike(h, l, label) {
+  const hostedText = Object.values(h.outs).join("\n");
+  assert.deepEqual(l.slept, h.slept, `${label}: ${l.stderr}`);
+  assert.deepEqual(aboutTheRun(messagesSaid(l.stderr, "warning")), aboutTheRun(annotations(hostedText, "warning")), label);
+  if (h.failed) {
+    assert.match(h.failed.name, /^(Run the scan|Verify the candidate findings)( on OpenCode)?$/, label);
+    assert.deepEqual(messagesSaid(l.stderr, "error"), annotations(h.failed.out, "error"), label);
+    assert.equal(l.status, local.EXIT.INCOMPLETE, `${label}: ${l.stdout}${l.stderr}`);
+    assert.equal(l.result.completed, false, label);
+    assert.equal(l.result.eligible, false, label);
+    assert.match(l.stdout, /^The scan did not complete\.$/m, label);
+  } else {
+    assert.ok(l.status === local.EXIT.CLEAN || l.status === local.EXIT.FINDINGS, `${label}: ${l.stdout}${l.stderr}`);
+    assert.equal(l.result.completed, true, label);
+    assert.deepEqual(l.result.findings, h.results.findings, label);
+  }
+  for (const line of [...annotations(hostedText, "error"), ...annotations(hostedText, "warning"), ...messagesSaid(l.stderr, "error"), ...messagesSaid(l.stderr, "warning")])
+    assert.ok(!line.includes(MARK), `${label}: ${line}`);
+  const hostedLines = new Set(hostedText.split("\n"));
+  for (const line of `${l.stdout}\n${l.stderr}`.split("\n").filter((x) => x.includes(MARK))) assert.ok(hostedLines.has(line), `${label}: ${line}`);
+}
+
+const OVERLOAD = "provider overload or server error";
+const RERUN = [OVERLOAD, "rate limit", "capacity refusal"];
+const EMPTY = { files_reviewed: 1, findings: [] };
+// Claude Code's result for a run that ended in error in its first turn on
+// this error: the error's fields, which the classifier reads as it reads
+// OpenCode's, and its message as the result's text; the CLI exits 1.
+const ended = (error, over = {}) => ({
+  ...result(undefined),
+  subtype: "error_during_execution",
+  is_error: true,
+  num_turns: 1,
+  result: error.data?.message ?? "",
+  ...error,
+  ...over,
+  exit: 1,
+});
+const CLAUDE_ERRORS = [
+  ...[...PASSING, ...FATAL].map(([why, error, cause]) => [why, ended(error), cause]),
+  ["Claude Code's overload", ended({}, { result: `API Error: 529 Overloaded ${MARK}` }), OVERLOAD],
+  ["Claude Code's rate limit", ended({}, { result: `API Error: Request rejected (429) ${MARK}` }), "rate limit"],
+  ["Go's capacity refusal through Claude Code", ended({}, { result: `[ttft_admission_refused] the cell is at capacity ${MARK}` }), "capacity refusal"],
+  ["Claude Code's refused key", ended({}, { result: `Invalid API key ${MARK}` }), "key or credit"],
+];
+
+// The fixture's Claude Code answers, the workflow's steps, the same answers
+// again and the command; the CLI's calls in each.
+function bothClaude(t, fx, answers) {
+  fx.claude.answer(answers);
+  const h = hosted(t, fx);
+  const hostedCalls = fx.claude.calls().length;
+  fx.claude.answer(answers);
+  const l = localScanWaits(t, fx);
+  return { h, l, calls: [hostedCalls, fx.claude.calls().length] };
+}
+
+test("on Claude Code a first-turn error a wait can fix runs once more, and any other fails at once naming its class, in the workflow and the command", (t) => {
+  const fx = fixture(t);
+  for (const [why, error, cause] of CLAUDE_ERRORS) {
+    const { h, l, calls } = bothClaude(t, fx, [error, result(EMPTY)]);
+    handledAlike(h, l, why);
+    if (RERUN.includes(cause)) {
+      assert.deepEqual(calls, [2, 2], why);
+      assert.deepEqual(l.slept, [60], why);
+      assert.equal(h.failed, null, why);
+      assert.deepEqual(aboutTheRun(messagesSaid(l.stderr, "warning")), [
+        `Claude Code's run ended in error in its first turn with nothing posted (${cause}), so it runs once more in 60 s`,
+      ]);
+    } else {
+      assert.deepEqual(calls, [1, 1], why);
+      assert.deepEqual(l.slept, [], why);
+      assert.deepEqual(messagesSaid(l.stderr, "error"), [`Claude Code's run ended in error (exit status 1); cause: ${cause}`], why);
+    }
+  }
+});
+
+test("on Claude Code a second failure is final, and a later turn, the turn limit or no result is not run again, in the workflow and the command", (t) => {
+  const fx = fixture(t);
+  for (const [why, error, cause] of CLAUDE_ERRORS.filter(([, , cause]) => RERUN.includes(cause))) {
+    const { h, l, calls } = bothClaude(t, fx, [error]);
+    handledAlike(h, l, why);
+    assert.deepEqual(calls, [2, 2], why);
+    assert.deepEqual(l.slept, [60], why);
+    assert.deepEqual(messagesSaid(l.stderr, "error"), [`Claude Code's run ended in error (exit status 1); cause: ${cause}`], why);
+  }
+  const overload = PASSING[0][1];
+  for (const [why, answers, error] of [
+    ["a later turn", [ended(overload, { num_turns: 2 }), result(EMPTY)], `Claude Code's run ended in error (exit status 1); cause: ${OVERLOAD}`],
+    ["the turn limit", [ended(overload, { subtype: "error_max_turns" }), result(EMPTY)], "Claude Code's run ended in error (exit status 1); cause: turn limit"],
+    ["no result", [{ raw: "", exit: 1 }, result(EMPTY)], "Claude Code exited with status 1 and no result; cause: other"],
+    ["no result on the rerun", [ended(overload), { raw: "", exit: 1 }], "Claude Code exited with status 1 and no result; cause: other"],
+  ]) {
+    const { h, l, calls } = bothClaude(t, fx, answers);
+    handledAlike(h, l, why);
+    assert.deepEqual(messagesSaid(l.stderr, "error"), [error], why);
+    assert.equal(calls[0], why === "no result on the rerun" ? 2 : 1, why);
+  }
+  // The verification reruns the same way: a passing error, then its answer.
+  const verify = bothClaude(t, fx, [result(THREE), ended(overload), result(VERDICTS)]);
+  handledAlike(verify.h, verify.l, "the verification");
+  assert.deepEqual(verify.calls, [3, 3]);
+  assert.deepEqual(verify.l.slept, [60]);
+  assert.equal(verify.l.status, local.EXIT.FINDINGS);
+  // And a second failure there is final.
+  const verifyFails = bothClaude(t, fx, [result(THREE), ended(overload)]);
+  handledAlike(verifyFails.h, verifyFails.l, "the verification failing twice");
+  assert.equal(verifyFails.h.failed.name, "Verify the candidate findings");
+  assert.deepEqual(verifyFails.calls, [3, 3]);
+});
+
+// OpenCode: the server stub's replies, a reply that is the given error,
+// and the settings the scan runs with.
+const OC = { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "" };
+const failedReply = (error) => ({ status: 200, body: { info: { role: "assistant", error }, parts: [] } });
+const OC_ANSWER = reply(JSON.stringify(EMPTY));
+const CAPACITY = { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s) ${MARK}` } };
+// The stub's replies in turn, with as many served steps as `served` gives
+// for each listing of the session's messages (none: that route fails).
+function ocReplies(fx, answers, served) {
+  const dir = path.dirname(fx.opencode.stub);
+  opencodeServerStub(dir, { answers, session: SESSION });
+  fx.opencode.reset();
+  for (const f of ["opencode-served.json", "opencode-served.json.listed"]) fs.rmSync(path.join(dir, f), { force: true });
+  if (served) fs.writeFileSync(path.join(dir, "opencode-served.json"), JSON.stringify(served));
+}
+// The texts sent to the session, with the input directory named.
+const sentTexts = (calls) => {
+  const inputs = calls.filter((c) => c.command === "serve").map((s) => Object.keys(JSON.parse(s.env.OPENCODE_CONFIG_CONTENT).permission.external_directory)[1]);
+  return calls
+    .filter((c) => c.request === "POST /session/ses_1/message")
+    .map((c) => inputs.reduce((s, dir) => s.replaceAll(dir, "<input>"), c.body.parts[0].text));
+};
+function bothOpencode(t, fx, answers, { served, timeout = "30", maxTurns = "80" } = {}) {
+  ocReplies(fx, answers, served);
+  const h = hosted(t, fx, { ...OC, timeout, maxTurns });
+  const hostedSent = sentTexts(fx.opencode.calls());
+  ocReplies(fx, answers, served);
+  const l = localScanWaits(t, fx, { vars: [["KIT_SECURITY_TIMEOUT_MINUTES", timeout], ["KIT_SECURITY_MAX_TURNS", maxTurns]] });
+  const localSent = sentTexts(fx.opencode.calls());
+  assert.deepEqual(localSent, hostedSent);
+  return { h, l, sent: localSent };
+}
+const OC_FIXTURE = { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" };
+const CARRY_ON =
+  "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
+
+test("on OpenCode an error a wait can fix carries the run on in the same session, in the workflow and the command", (t) => {
+  const fx = fixture(t, OC_FIXTURE);
+  for (const [why, error, cause] of PASSING) {
+    const once = bothOpencode(t, fx, [failedReply(error), OC_ANSWER]);
+    handledAlike(once.h, once.l, why);
+    assert.equal(once.h.failed, null, why);
+    assert.deepEqual(once.l.slept, [60], why);
+    assert.deepEqual(once.sent.slice(1), [CARRY_ON], why);
+    assert.ok(aboutTheRun(messagesSaid(once.l.stderr, "warning")).includes(`OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`), why);
+    const always = bothOpencode(t, fx, [failedReply(error)]);
+    handledAlike(always.h, always.l, `${why}, every time`);
+    assert.deepEqual(always.l.slept, [60, 120, 180], why);
+    assert.equal(always.sent.length, 4, why);
+    assert.deepEqual(messagesSaid(always.l.stderr, "error"), [
+      `OpenCode's run ended in error or without an answer that fits the schema (curl status 0); cause: ${cause}`,
+    ]);
+  }
+});
+
+test("on OpenCode the carry-on's count, its waits' reset and the time budget hold, and other errors fail at once, in the workflow and the command", (t) => {
+  const fx = fixture(t, OC_FIXTURE);
+  for (const [why, error, cause] of FATAL) {
+    const r = bothOpencode(t, fx, [failedReply(error), OC_ANSWER]);
+    handledAlike(r.h, r.l, why);
+    assert.deepEqual(r.l.slept, [], why);
+    assert.equal(r.sent.length, 1, why);
+    assert.deepEqual(messagesSaid(r.l.stderr, "error"), [`OpenCode's run ended in error or without an answer that fits the schema (curl status 0); cause: ${cause}`]);
+  }
+  const passing = failedReply(PASSING[0][1]);
+  const PROSE = reply("No findings.");
+  for (const [why, answers, options, slept, cause] of [
+    ["the count of three across asking again", [passing, PROSE, passing], {}, [60, 120, 180], OVERLOAD],
+    ["a step served between failures", [passing], { served: [1, 2, 3] }, [60, 60, 60], OVERLOAD],
+    ["a wait that does not fit", [passing], { timeout: "5" }, [], "time budget"],
+    ["a capacity refusal, then the answer", [failedReply(CAPACITY), OC_ANSWER], {}, [60], null],
+    ["a capacity refusal whose wait does not fit", [failedReply(CAPACITY)], { timeout: "5" }, [], "time budget"],
+    ["the server's own error", [{ status: 500, body: { name: "UnknownError", data: { message: `boom ${MARK}` } } }], {}, [], "other"],
+    ["the server's own overload", [{ status: 503, body: { name: "APIError", data: { statusCode: 503, message: `busy ${MARK}` } } }], {}, [], OVERLOAD],
+    ["no answer that fits", [PROSE], {}, [], "other"],
+    ["the turn limit", [OC_ANSWER], { maxTurns: "1" }, [], "turn limit"],
+  ]) {
+    const r = bothOpencode(t, fx, answers, options);
+    handledAlike(r.h, r.l, why);
+    assert.deepEqual(r.l.slept, slept, why);
+    if (cause === null) assert.equal(r.h.failed, null, why);
+    else assert.ok(messagesSaid(r.l.stderr, "error")[0].endsWith(`; cause: ${cause}`), why);
+  }
+  // The verification carries on the same way, with a count of its own.
+  const verify = bothOpencode(t, fx, [reply(JSON.stringify(THREE)), passing, reply(JSON.stringify(VERDICTS))]);
+  handledAlike(verify.h, verify.l, "the verification");
+  assert.deepEqual(verify.l.slept, [60]);
+  assert.equal(verify.l.status, local.EXIT.FINDINGS);
 });
 
 // ---------------------------------------------------------------------------
