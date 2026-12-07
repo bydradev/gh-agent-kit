@@ -8,6 +8,22 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Reading a timed-out scan's progress lines (2026-12-07)
+
+[#127](https://github.com/bydradev/gh-agent-kit/issues/127): the security
+scan's model runs print a `progress:` line a minute (`docs/setup.md`, *The
+security scan*). For [#135](https://github.com/bydradev/gh-agent-kit/issues/135)'s
+decision on a no-progress timeout or a retry limit, take each scan that
+reaches its time limit once this is installed, and read the last
+`progress:` line in the cancelled step's log. `model_progress=no` with a
+`since_event` of many minutes and a steady `turns` is a run that stopped
+storing parts; `model_progress=yes` with rising `turns` is a slow run.
+`since_event` moves only when OpenCode stores a part, so a gap shorter than
+one model step is not a stall. `cli_state=retry` with a high
+`cli_attempt_max` points at OpenCode's own retries; `retries` and
+`retry_wait` at the workflow's. Count the runs of each kind, with their
+`total`, before choosing a limit.
+
 ### Asking the reviewer again for its report (2026-12-07)
 
 [#134](https://github.com/bydradev/gh-agent-kit/issues/134): on the

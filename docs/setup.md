@@ -974,7 +974,7 @@ a minute to the job's log, as it goes, so the lines are there even when the
 job's time limit (`KIT_SECURITY_TIMEOUT_MINUTES`) cancels the run:
 
 ```text
-progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s turns=14 since_event=0s model_progress=yes retries=0 retry_wait=0s cli_retries=unknown
+progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s turns=14 since_event=0s model_progress=yes retries=0 retry_wait=0s cli_state=busy cli_attempt=0 cli_attempt_max=0
 ```
 
 - `phase` is `scan` or `verification`; `elapsed` counts from the start of
@@ -985,21 +985,40 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
 - `wrapper` is `running` while the model runs and `waiting` while the
   workflow waits to retry; a line at all says the step is still running.
 - `turns` is the steps the model has finished, `since_event` the seconds
-  since its messages last changed, and `model_progress` whether they
-  changed since the line before. On OpenCode they come from its server's
-  session; Claude Code shows nothing until its run is over, so there they
-  are `unknown`, as they are when the session cannot be read.
+  since the server last stored a part of the model's messages, and
+  `model_progress` whether it stored one since the line before. OpenCode
+  1.19.3 stores a text or reasoning part when it starts and when it ends,
+  and a tool call at each change of its state, but only publishes the text
+  it streams in between (`packages/opencode/src/session/processor.ts` and
+  `session.ts`, whose `updatePartDelta` stores nothing, and
+  `packages/core/src/session/projector.ts`, read 2026-12-07). So one long
+  block of text or reasoning, a trickle of tokens and a stream that hangs
+  all show `model_progress=no` and a growing `since_event`: a gap shorter
+  than one model step is not a stall.
 - `retries` and `retry_wait` are the workflow's own retries and their
-  waits in all (a carry-on on OpenCode, the rerun on Claude Code); the
-  CLI's own retries are not seen, so `cli_retries` is always `unknown`.
+  waits in all (a carry-on on OpenCode, the rerun on Claude Code).
+- `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
+  retry loop for the session, from its server's `GET /session/status`:
+  `busy` while it works, `retry` while it waits to retry a request, with
+  that retry's attempt, or `idle`, and the highest attempt seen in the
+  step's run. Only the state's type and attempt are read, never the
+  retry's message (`packages/opencode/src/session/status.ts` at 1.19.3,
+  and a 1.19.3 server's own answer, 2026-12-07). The issue's plan left the
+  CLI's own retries `unknown`; OpenCode's server does report them, so the
+  lines show them.
+- On Claude Code, which shows nothing until its run is over, `turns`,
+  `since_event`, `model_progress` and the three `cli_` fields are
+  `unknown`, as they are on OpenCode when its server cannot be read; a
+  state OpenCode reports that is not one of the three above is `unknown`
+  too.
 
 The lines hold only these labels and numbers, never the prompt, the
 model's text, a tool call, the server's address or password, or the
 repository's content. A last line before a time-out with `model_progress=no`
-and a growing `since_event` is a run that stopped producing events; one with
-`model_progress=yes` and rising `turns` is a slow run still working. The
-kit sets no limit on either: what to do about a run that stalls, such as a
-shorter time limit, is the operator's decision.
+and a `since_event` of many minutes is a run that stopped storing parts;
+one with `model_progress=yes` and rising `turns` is a slow run still
+working. The kit sets no limit on either: what to do about a run that
+stalls, such as a shorter time limit, is the operator's decision.
 
 ### The local security scan
 
