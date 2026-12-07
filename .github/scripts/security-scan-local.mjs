@@ -1420,26 +1420,29 @@ export function serverRequest(url, method, auth, body) {
 
 // An OpenCode call whose stdout is a file in the work directory, as the
 // workflow redirects it, read back as its stdout: OpenCode exits before a
-// pipe has taken all of a long output (1.19.3 on macOS, 2026-12-07: an
-// export of 205,008 bytes came through a pipe as 131,072), and a file
-// takes all of it. stderr still comes through a pipe.
+// pipe, or the socket pair Node's spawnSync uses, has taken all of a long
+// output (1.19.3 on macOS, 2026-12-07: an export of 205,008 bytes came
+// through a shell pipe as 131,072), and a file takes all of it. stderr
+// still comes through spawnSync's socket pair, with room for 64 MiB
+// (spawnSync's default, 1 MiB, would have it killed past that).
 function spawnToFile(cli, args, options, file) {
   const fd = fs.openSync(file, "w");
   let r;
   try {
-    r = spawnSync(cli, args, { ...options, stdio: ["pipe", fd, "pipe"] });
+    r = spawnSync(cli, args, { ...options, stdio: ["pipe", fd, "pipe"], maxBuffer: 1 << 26 });
   } finally {
     fs.closeSync(fd);
   }
   return { ...r, stdout: fs.readFileSync(file, "utf8") };
 }
 
-// Why a call failed: its exit status or signal.
+// Why a call failed: it could not be started, it was killed by a signal
+// (and why, when the command killed it), or its exit status.
 const ended = (r) =>
-  r.error
-    ? `it did not run: ${r.error.code ?? r.error.message}`
+  r.error && !r.pid
+    ? `it could not be started: ${r.error.code ?? r.error.message}`
     : r.signal
-      ? `signal ${r.signal}`
+      ? `killed by signal ${r.signal}${r.error ? ` (${r.error.code ?? r.error.message})` : ""}`
       : `exit status ${r.status}`;
 // The last 20 lines of a call's stderr.
 const stderrTail = (r) =>

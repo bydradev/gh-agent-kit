@@ -1046,9 +1046,11 @@ test("a message request waits for the answer however late it comes, without fetc
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
 });
 
-// An OpenCode session export of more than 8 MiB, past any pipe's buffer (at
-// most 1 MiB on Linux without privileges, 64 KiB on macOS): the prompt is
-// long, and the run took `turns` steps over three replies, which cost 0.01
+// An OpenCode session export of more than 8 MiB, past what a pipe or the
+// socket pair Node's spawnSync uses holds at once (a pipe holds at most
+// 1,048,576 bytes on Linux without privileges, pipe(7), read 2026-12-07;
+// the stand-in got 65,536 bytes through spawnSync's socket pair on macOS
+// and 146,176 on Linux, measured 2026-12-07): the prompt is long, and the run took `turns` steps over three replies, which cost 0.01
 // each and used these tokens.
 const BIG = 8 << 20;
 const bigSession = (turns) => ({
@@ -1065,9 +1067,10 @@ const bigSession = (turns) => ({
   ],
 });
 
-test("OpenCode's stand-in cuts a long output short through a pipe, as 1.19.3 does, and writes it whole to a file", (t) => {
+test("OpenCode's stand-in cuts a long output short through spawnSync's socket pair, as 1.19.3 does, and writes it whole to a file", (t) => {
   // The stand-in the next tests rely on: run here, on this system, it
-  // loses the output's end through a pipe and keeps all of it in a file.
+  // loses the output's end through the socket pair spawnSync gives it and
+  // keeps all of it in a file.
   const dir = tempDir(t);
   fs.mkdirSync(path.join(dir, "home"));
   const session = bigSession(3);
@@ -1084,6 +1087,13 @@ test("OpenCode's stand-in cuts a long output short through a pipe, as 1.19.3 doe
   fs.closeSync(fd);
   assert.equal(filed.status, 0, String(filed.stderr));
   assert.equal(fs.readFileSync(file, "utf8"), whole);
+  // Without perl it says what it needs, rather than failing silently.
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  fs.symlinkSync(process.execPath, path.join(bin, "node"));
+  const noPerl = spawnSync(oc.stub, ["export", "ses_1"], { env: { ...env, PATH: bin }, encoding: "utf8" });
+  assert.equal(noPerl.status, 1);
+  assert.match(noPerl.stderr, /^the OpenCode stand-in could not start perl \(ENOENT\), which it needs to write its output as 1\.19\.3 does \(early: true\)$/m);
 });
 
 test("OpenCode's session export is read whole however long it is, so the turns, cost and tokens are reported and the turn limit applies", (t) => {
@@ -1113,7 +1123,8 @@ test("OpenCode's session export is read whole however long it is, so the turns, 
 
 test("OpenCode's model listing is read whole however long it is", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_EFFORT: max\n" });
-  // Models listed ahead of the scan's, past any pipe's buffer.
+  // Models listed ahead of the scan's, past what a pipe or a socket pair
+  // holds at once.
   const others = Array.from({ length: 4500 }, (_, i) => [`opencode-go/other-${i}`, JSON.stringify({ id: `other-${i}`, providerID: "opencode-go", notes: "y".repeat(2000) }, null, 2)].join("\n")).join("\n");
   assert.ok(others.length > BIG);
   opencodeServerStub(path.dirname(fx.opencode.stub), {
@@ -1151,6 +1162,26 @@ test("when OpenCode cannot export the session the warning says why, and its stde
   const other = localScan(t, fx);
   assert.equal(other.status, 0, other.stdout + other.stderr);
   assert.match(other.stderr, /^warning: OpenCode did not export the session \(exit status 0, and what it wrote is not a session\), so the turn count, cost and tokens below are missing$/m);
+  // An export killed by a signal says so.
+  opencodeServerStub(dir, { answers: [clean], session: null, exportSignal: "SIGKILL" });
+  fx.opencode.reset();
+  const killed = localScan(t, fx);
+  assert.equal(killed.status, 0, killed.stdout + killed.stderr);
+  assert.match(killed.stderr, /^warning: OpenCode did not export the session \(killed by signal SIGKILL\), so the turn count, cost and tokens below are missing$/m);
+});
+
+test("an export that writes more than a mebibyte to stderr is still read", (t) => {
+  // spawnSync kills a child whose captured stderr passes its maxBuffer,
+  // 1 MiB by default; the command leaves room for 64 MiB.
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const logs = Array.from({ length: 40000 }, (_, i) => `log line ${i} ${"z".repeat(40)}`).join("\n") + "\n";
+  assert.ok(logs.length > 2 << 20);
+  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: bigSession(5), exportError: logs, early: true });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr.slice(-2000));
+  assert.doesNotMatch(l.stderr, /did not export the session/);
+  assert.match(l.stdout, /^turns: 5$/m);
 });
 
 // ---------------------------------------------------------------------------
