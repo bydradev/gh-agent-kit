@@ -430,12 +430,28 @@ export function which(name, value = process.env.PATH ?? "") {
 const found = {};
 const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outside-the-repository`);
 
+// The environment git and gh get: the user's, with PATH as childPath gives
+// it, and without the model's credentials (ANTHROPIC_*, OPENCODE_* and
+// CLAUDE_CODE_*), which neither needs. The GitHub tokens stay: gh reads
+// them, and a credential helper git runs for a fetch (gh's, for one) may
+// too.
+const MODEL_CREDENTIALS = /^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/;
+const toolEnv = (env = process.env) => ({
+  ...Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_CREDENTIALS.test(k))),
+  PATH: childPath(env.PATH ?? ""),
+});
+// Settings every git the command runs gets, ahead of the repository's own:
+// no hooks (core.hooksPath may name a folder in the working tree, which a
+// head's checkout writes) and no file-system monitor (core.fsmonitor may
+// name a program there too).
+const GIT_SAFE = ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false"];
+
 // git in dir; stdout as a string (or a Buffer with raw), Incomplete on a
 // failure unless ok is given, which then gets null.
 function git(dir, args, { env, raw = false, ok = false, input } = {}) {
-  const r = spawnSync(tool("git"), args, {
+  const r = spawnSync(tool("git"), [...GIT_SAFE, ...args], {
     cwd: dir,
-    env: env ?? { ...process.env, PATH: childPath() },
+    env: env ?? toolEnv(),
     input,
     maxBuffer: 1 << 30,
     encoding: raw ? "buffer" : "utf8",
@@ -490,7 +506,7 @@ export function scratchRepo(userRepo, work) {
 // is missing. Only reads, but for post's one comment.
 function gh(args) {
   const r = spawnSync(tool("gh"), args, {
-    env: { ...process.env, PATH: childPath() },
+    env: toolEnv(),
     encoding: "utf8",
     maxBuffer: 1 << 26,
   });
@@ -2197,7 +2213,50 @@ function trustedRepository(cwd) {
     fail(
       "the git on PATH is inside this repository, which the head may have written; put a git outside it first on PATH",
     );
+  refuseWorkTreeConfig(repoDir);
   return repoDir;
+}
+
+// git's configuration comes from the user's files alone, none in the
+// working tree (the repository and the checkout the command runs in, but
+// for their .git directories), which a head's checkout writes: an include
+// (include.path or includeIf.<condition>.path, whatever its condition)
+// naming a file there, or a file there read as configuration, stops the
+// command before git fetches or reads anything else. Relative names are
+// taken from the top of the working tree, where git reports them from.
+function refuseWorkTreeConfig(repoDir) {
+  const listing = git(repoDir, ["config", "--list", "--includes", "--show-origin", "--null"], {
+    ok: true,
+  });
+  if (listing === null) fail("could not read this repository's git configuration");
+  const gitDirs = ["--absolute-git-dir", "--git-common-dir"].map((a) =>
+    canon(git(repoDir, ["rev-parse", "--path-format=absolute", a])),
+  );
+  // A name joined as a string, so that the disk resolves any .. after a
+  // link, as git does when it opens the file; the plain resolution too.
+  const join = (dir, p) => (path.isAbsolute(p) ? p : `${dir}${path.sep}${p}`);
+  const inTree = (p) =>
+    [p, path.resolve(p)].some((q) => isUntrusted(q) && !gitDirs.some((g) => within(canon(q), g)));
+  const home = process.env.HOME ?? os.homedir();
+  const hits = new Set();
+  const parts = listing.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (!parts[i].startsWith("file:")) continue;
+    const file = parts[i].slice("file:".length);
+    const [key, value = ""] = parts[i + 1].split(/\n(.*)/s);
+    const from = join(repoDir, file);
+    if (inTree(from)) hits.add(canon(from));
+    if (/^include(if\..*)?\.path$/i.test(key) && value) {
+      const named = value.startsWith("~/")
+        ? path.join(home, value.slice(2))
+        : join(path.dirname(from), value);
+      if (inTree(named)) hits.add(canon(named));
+    }
+  }
+  if (hits.size)
+    fail(
+      `this repository's git configuration includes ${[...hits].join(", ")}, in the working tree, which a pull request's head can change; move that configuration out of the working tree (into .git, say), or remove the include, and run it again`,
+    );
 }
 
 // A shallow clone lacks the history the diff and the merge bases need.
@@ -2226,8 +2285,8 @@ const isBranch = (b) =>
   typeof b === "string" &&
   b !== "" &&
   !b.startsWith("-") &&
-  spawnSync(tool("git"), ["check-ref-format", `refs/heads/${b}`], {
-    env: { ...process.env, PATH: childPath() },
+  spawnSync(tool("git"), [...GIT_SAFE, "check-ref-format", `refs/heads/${b}`], {
+    env: toolEnv(),
   }).status === 0;
 const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
@@ -2475,8 +2534,15 @@ export async function scan(
         );
       }
     }
+    // In the scan's own home, not in the user's checkout, where a CLI
+    // would find the head's configuration.
+    const versionEnv = modelEnv(work, {
+      DISABLE_AUTOUPDATER: "1",
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+    });
     const versionRun = spawnSync(cli, ["--version"], {
-      env: modelEnv(work, { DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1" }),
+      cwd: versionEnv.HOME,
+      env: versionEnv,
       encoding: "utf8",
     });
     const cliCheck = checkCli({

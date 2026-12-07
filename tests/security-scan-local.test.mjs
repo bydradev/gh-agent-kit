@@ -52,6 +52,7 @@ function claudeStub(dir, version = "2.1.306") {
   const spec = path.join(dir, "claude-answers.json");
   const log = path.join(dir, "claude-calls.jsonl");
   const counter = path.join(dir, "claude-asked");
+  const versions = path.join(dir, "claude-version-cwds");
   const stub = path.join(dir, "claude");
   fs.writeFileSync(
     stub,
@@ -61,6 +62,7 @@ const path = require("node:path");
 ${SNAPSHOT}
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
+  fs.appendFileSync(${JSON.stringify(versions)}, process.cwd() + "\\n");
   process.stdout.write(${JSON.stringify(`${version} (Claude Code)\n`)});
   process.exit(0);
 }
@@ -109,6 +111,8 @@ else finish();
       fs.existsSync(log)
         ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
         : [],
+    // The working directory of each --version run, oldest first.
+    versionCwds: () => (fs.existsSync(versions) ? fs.readFileSync(versions, "utf8").split("\n").filter(Boolean) : []),
   };
 }
 
@@ -2193,7 +2197,8 @@ test("git before 2.41, which lacks --attr-source, is refused", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const bin = tempDir(t);
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  // After the settings every git gets (-c name=value), the version.
+  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$5" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
   const l = localScan(t, fx, { pathPrefix: `${bin}${path.delimiter}` });
   assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
   assert.match(l.stderr, /^error: the scan needs git 2\.41 or later, for git --attr-source/m);
@@ -2282,7 +2287,7 @@ test("the model's PATH keeps absolute directories outside the work directory onl
   for (const e of entries) assert.ok(path.isAbsolute(e), e);
 });
 
-test("no program the command runs comes from the user's repository or a relative PATH entry", (t) => {
+test("no program the command finds on PATH comes from the user's repository or a relative PATH entry", (t) => {
   const fx = fixture(t);
   const ran = path.join(tempDir(t), "planted-ran");
   // A CLI the checkout supplies: it would leave a marker.
@@ -2478,21 +2483,32 @@ test("post runs no git from the repository, and needs git 2.41", (t) => {
   assert.ok(!fs.existsSync(ran), "the repository's git ran");
   // writeInputs, which post runs, needs git --attr-source.
   const old = tempDir(t);
-  fs.writeFileSync(path.join(old, "git"), `#!/bin/sh\n[ "$1" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  // After the settings every git gets (-c name=value), the version.
+  fs.writeFileSync(path.join(old, "git"), `#!/bin/sh\n[ "$5" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
   const o = runPost(t, fx, completed(fx), { args: ["--dry-run"], pathPrefix: `${old}${path.delimiter}` });
   assert.equal(o.status, local.EXIT.INCOMPLETE, o.stdout + o.stderr);
   assert.match(o.stderr, /^error: posting needs git 2\.41 or later, for git --attr-source/m);
   assert.deepEqual(o.calls, []);
 });
 
-test("git and gh get a PATH without relative entries or ones in the repository", (t) => {
+test("git and gh get a PATH without relative entries or ones in the repository, and no model key", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const log = path.join(tempDir(t), "paths");
+  const keys = path.join(tempDir(t), "keys");
   const wrappers = tempDir(t);
-  const c = localCommand(t, fx, { pathPrefix: `bin${path.delimiter}${path.join(fx.dir, "node_modules", ".bin")}${path.delimiter}${wrappers}${path.delimiter}` });
+  const c = localCommand(t, fx, {
+    pathPrefix: `bin${path.delimiter}${path.join(fx.dir, "node_modules", ".bin")}${path.delimiter}${wrappers}${path.delimiter}`,
+    env: { ANTHROPIC_AUTH_TOKEN: "user-auth-token", CLAUDE_CODE_OAUTH_TOKEN: "user-oauth-token" },
+  });
+  // Each records its PATH, and the names of the keys and tokens it gets.
+  const KEYS = "^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_|GH_TOKEN=|GITHUB_TOKEN=)";
   for (const [name, real] of [["git", local.which("git")], ["gh", path.join(c.ghStub.bin, "gh")]])
-    fs.writeFileSync(path.join(wrappers, name), `#!/bin/sh\nprintf '%s\\n' "${name} $PATH" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(wrappers, name),
+      `#!/bin/sh\nprintf '%s\\n' "${name} $PATH" >> ${JSON.stringify(log)}\n{ echo "${name} ran"; env | grep -E '${KEYS}' | sed 's/=.*//; s/^/${name} /'; } >> ${JSON.stringify(keys)}\nexec ${JSON.stringify(real)} "$@"\n`,
+      { mode: 0o755 },
+    );
   const r = spawnSync(process.execPath, c.argv, c.options);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const lines = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
@@ -2503,6 +2519,88 @@ test("git and gh get a PATH without relative entries or ones in the repository",
     assert.ok(entries.includes(wrappers) || entries.includes(fs.realpathSync(wrappers)), l);
     for (const e of entries) assert.ok(path.isAbsolute(e) && !e.startsWith(fx.dir) && !e.startsWith(top), l);
   }
+  // No model key reaches git or gh; the GitHub tokens do, for gh and a
+  // credential helper. The model still gets its key.
+  const given = fs.readFileSync(keys, "utf8").split("\n").filter(Boolean);
+  for (const name of ["git", "gh"]) {
+    assert.ok(given.includes(`${name} ran`), `${name} did not run`);
+    assert.ok(given.includes(`${name} GH_TOKEN`) && given.includes(`${name} GITHUB_TOKEN`), given.join("\n"));
+  }
+  assert.deepEqual(given.filter((l) => /^(git|gh) (ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/.test(l)), []);
+  assert.equal(fx.claude.calls()[0].env.ANTHROPIC_API_KEY, "ak");
+});
+
+test("git runs no hook or file-system monitor from the working tree, wherever the repository's configuration points them", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // A head that carries hooks and a monitor, each of which, run, records
+  // its environment; the repository's configuration points git at them, as
+  // a hook manager does. origin/main is one commit behind, so the fetch
+  // moves it.
+  const marker = path.join(tempDir(t), "hook-ran");
+  fs.mkdirSync(path.join(fx.dir, ".githooks"));
+  for (const f of ["reference-transaction", "post-checkout", "pre-auto-gc", "fsmonitor"])
+    fs.writeFileSync(path.join(fx.dir, ".githooks", f), `#!/bin/sh\nenv >> ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  fx.git("add", ".githooks");
+  fx.git("commit", "-q", "-m", "head hooks");
+  fx.git("update-ref", "refs/remotes/origin/main", "main~1");
+  fx.git("config", "core.hooksPath", ".githooks");
+  fx.git("config", "core.fsmonitor", path.join(fx.dir, ".githooks", "fsmonitor"));
+  fx.git("config", "gc.auto", "1");
+  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: fx.git("rev-parse", "HEAD") } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fx.git("rev-parse", "refs/remotes/origin/main"), fx.base, "the fetch did not run");
+  assert.ok(!fs.existsSync(marker), fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").slice(0, 300) : "");
+  assert.equal(r.result.eligible, true, JSON.stringify(r.result.ineligible));
+});
+
+test("a git configuration that includes a file in the working tree stops the command before it fetches", (t) => {
+  const fx = fixture(t);
+  const outside = tempDir(t);
+  const inside = path.join(fx.dir, "cfg", "git.conf");
+  fs.mkdirSync(path.dirname(inside));
+  for (const f of [inside, path.join(outside, "git.conf"), path.join(fx.dir, ".git", "own.conf")]) fs.writeFileSync(f, "[x]\n\ty = 1\n");
+  fs.writeFileSync(path.join(outside, "nested.conf"), `[include]\n\tpath = ${inside}\n`);
+  // The user's own files, in .git or outside the repository: the scan runs.
+  fx.git("config", "--add", "include.path", "own.conf");
+  fx.git("config", "--add", "include.path", path.join(outside, "git.conf"));
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const ok = localScan(t, fx);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  // The error names each file by its real path.
+  const real = (f) => path.join(fs.realpathSync(fx.dir), "cfg", f);
+  for (const [name, key, value, named] of [
+    ["a relative include", "include.path", "../cfg/git.conf", real("git.conf")],
+    ["a conditional include, by its absolute path", "includeIf.gitdir:/.path", inside, real("git.conf")],
+    ["an include of a file not there yet", "include.path", "../cfg/later.conf", real("later.conf")],
+    ["an include outside that includes one inside", "include.path", path.join(outside, "nested.conf"), real("git.conf")],
+  ]) {
+    fx.git("config", "--add", key, value);
+    fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+    const r = localScan(t, fx);
+    assert.equal(r.status, local.EXIT.INCOMPLETE, `${name}: ${r.stdout}${r.stderr}`);
+    assert.ok(r.stderr.includes(`error: this repository's git configuration includes ${named}`), `${name}: ${r.stderr}`);
+    assert.match(r.stderr, /in the working tree, which a pull request's head can change/);
+    assert.equal(r.result.completed, false, name);
+    assert.deepEqual(r.gh, [], name);
+    assert.equal(fx.claude.calls().length, 0, name);
+    const p = runPost(t, fx, completed(fx), { args: ["--dry-run"] });
+    assert.equal(p.status, local.EXIT.INCOMPLETE, `${name}: post`);
+    assert.equal(p.calls.length, 0, `${name}: post`);
+    fx.git("config", "--unset", "--fixed-value", key, value);
+  }
+});
+
+test("the CLI's version check runs in the scan's own home, not in the checkout", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const r = localScan(t, fx);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const cwds = fx.claude.versionCwds();
+  assert.equal(cwds.length, 1, cwds.join("\n"));
+  const top = fs.realpathSync(fx.dir);
+  assert.ok(!cwds[0].startsWith(top) && !cwds[0].startsWith(fx.dir), cwds[0]);
+  assert.match(cwds[0], /security-scan-local-[^/]+\/home$/);
 });
 
 test("an interrupt stops the CLI, removes the working files and says the scan did not complete", async (t) => {
