@@ -8,6 +8,19 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Hardening the local scan's git calls (2026-12-08)
+
+The local scan command (`.github/scripts/security-scan-local.mjs`) now
+runs every `git` with hooks and the file-system monitor turned off, gives
+`git` and `gh` no model key, stops when the repository's git
+configuration includes a file in the working tree, and checks the CLI's
+version outside the checkout. The launch lines in `docs/setup.md` (*The
+local security scan*), the command's `--help` and the `github-issue-e2e`
+skill fetch with hooks turned off and stop at the first failed line.
+Targets get this with their next kit update; until then, launch the scan
+as the updated guide says. Programs the user's own git configuration
+names (`core.sshCommand`, a credential helper) are not checked.
+
 ### Skipping OpenCode's plugin install (2026-12-07)
 
 [#153](https://github.com/bydradev/gh-agent-kit/issues/153): every

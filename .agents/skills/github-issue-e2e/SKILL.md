@@ -264,10 +264,13 @@ head because of a time limit, a stall or a provider error, you may run the
 local scan on that head and post its result, as the kit's setup guide says
 under *The local security scan*: launch the command as the base's copy,
 written outside the checkout, never the head's, which the pull request
-may have changed (`git fetch origin <base>`, then
+may have changed (`git -c core.hooksPath=/dev/null fetch origin <base>`,
+which runs no hooks from the working tree, then
 `git show origin/<base>:.github/scripts/security-scan-local.mjs` into a
 file in a new temporary directory, then `node` that file with
-`--pr <pr>`, then its `post` step with the result file). The `git` and
+`--pr <pr>`, each step only when the one before it succeeded, as the
+guide chains them, then its `post` step with the result file). Without
+the command on the base branch there is no local scan to stand in. The `git` and
 `node` that launch it are your shell's, so check them first
 (`command -v git node`) or launch from a checkout of the base with
 `--head <sha>`, as the guide says. Re-running the failed hosted scan once to get

@@ -1077,12 +1077,21 @@ and `gh`'s login. From the checkout, with `main` standing for the pull
 request's base branch:
 
 ```sh
-git fetch origin main
-scan=$(mktemp -d)/security-scan-local.mjs
-git show origin/main:.github/scripts/security-scan-local.mjs > "$scan"
-node "$scan" --pr 42
+git -c core.hooksPath=/dev/null fetch origin main &&
+  scan=$(mktemp -d)/security-scan-local.mjs &&
+  git show origin/main:.github/scripts/security-scan-local.mjs > "$scan" &&
+  test -s "$scan" &&
+  node "$scan" --pr 42
 node "$scan" post --result <the result file it names>
 ```
+
+The fetch runs with hooks turned off: a repository whose configuration
+points `core.hooksPath` at a folder in the working tree (as hook managers
+do) would otherwise run the hooks the checked-out head holds. The lines
+are chained so that when one fails the rest do not run: `node` on an empty
+file exits 0, which reads as no findings. The command must be on the base
+branch: when `git show` cannot find it there, there is no local scan of
+that pull request, and nothing to stand in for its hosted scan.
 
 The command needs no other file of the kit. It compares itself with the
 base's copy and stops (exit 3), saying how to launch it, when it is not
@@ -1128,7 +1137,21 @@ path, and never in the repository (a `node_modules/.bin` or a direnv `bin`
 there) or through a symlink into it; `--claude` or `--opencode` naming a
 file in the repository is refused. `git` and `gh` themselves get that
 filtered `PATH`, for the programs they start (`ssh`, a credential
-helper). Before it runs any program, the command rules out the directory
+helper), and the user's environment without the model's keys (every
+`ANTHROPIC_`, `OPENCODE_` and `CLAUDE_CODE_` variable); the GitHub tokens
+stay, as `gh` and a credential helper for the fetch may need them. Every
+`git` the command runs, in the user's repository or its own, runs with
+hooks and the file-system monitor turned off (`-c core.hooksPath=` the
+null device, `-c core.fsmonitor=false`), so neither a hooks folder nor a
+monitor program in the working tree runs. Before `git` fetches or reads
+anything else, the command stops (exit 3), naming the file, when the
+repository's git configuration includes a file in the working tree
+(`include.path` or `includeIf.<condition>.path`, whatever the condition),
+outside its `.git` directory: the head's checkout writes that file, and it
+could set what the fetch runs. Other programs the user's own configuration
+names, such as `core.sshCommand` or a credential helper, run as on any
+fetch of the user's: the command does not check where they are. The CLI's
+version check runs in the scan's own home, not in the checkout. Before it runs any program, the command rules out the directory
 it runs in and the checkout around it, found on the disk alone: the
 nearest directory above holding `.git` and, when that `.git` is a file (a
 linked worktree or a submodule), the main worktree or superproject its

@@ -10,14 +10,20 @@
 // key, files and gh login. From the checkout, with <base> the pull
 // request's base branch:
 //
-//   git fetch origin <base>
-//   scan=$(mktemp -d)/security-scan-local.mjs
-//   git show origin/<base>:.github/scripts/security-scan-local.mjs > "$scan"
-//   node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
-//     [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
-//     [--max-turns <n>] [--claude <path>] [--opencode <path>] [--allow-unpinned]
-//     [--no-fetch] [--out <file>]
+//   git -c core.hooksPath=/dev/null fetch origin <base> &&
+//     scan=$(mktemp -d)/security-scan-local.mjs &&
+//     git show origin/<base>:.github/scripts/security-scan-local.mjs > "$scan" &&
+//     test -s "$scan" &&
+//     node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
+//       [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
+//       [--max-turns <n>] [--claude <path>] [--opencode <path>] [--allow-unpinned]
+//       [--no-fetch] [--out <file>]
 //   node "$scan" post --result <file> [--dry-run]
+//
+// The fetch runs no hooks (core.hooksPath may name a folder in the working
+// tree), and the lines are chained so that node never runs an empty file,
+// which would exit 0. The command must be on the base branch: without it
+// there is no local scan, and nothing to stand in for the hosted one.
 //
 // It stops when it is not the base's copy; that check runs after the file
 // has been read, so it cannot undo what a changed copy already did. The git
@@ -2190,7 +2196,7 @@ const isSelf = (run, rev) => {
   );
 };
 const notBaseCopy = (baseName) =>
-  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout: git fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
+  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout: git -c core.hooksPath=/dev/null fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
 
 // git --attr-source, which the inputs need, came in Git 2.41.0 ("git
 // --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses
