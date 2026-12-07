@@ -45,7 +45,8 @@ Security issues go through private reporting instead; see
    last step after changing one.
    On macOS, whose bash is 3.2, the workflow step tests that need bash 4
    are skipped, saying so; `STEP_BASH=/path/to/bash4` runs them (the
-   tests also find Homebrew's bash).
+   tests also find Homebrew's bash). The local scan's tests need `perl`
+   too, which macOS and the usual Linux systems have.
 6. If an AI tool helped write a commit, add the `Co-Authored-By:` trailer
    that [AGENTS.md](AGENTS.md) describes. You are still responsible for the
    change.

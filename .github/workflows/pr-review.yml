@@ -1418,6 +1418,11 @@ jobs:
       # defer_loading fields those models do not take (code.claude.com
       # docs, "Tool search through an LLM gateway"). The scrub below also
       # removes ANTHROPIC_AUTH_TOKEN from the server's environment.
+      #
+      # A run that ends without posting its report is not asked for it
+      # again here, as the OpenCode run is: --no-session-persistence keeps
+      # no session to resume, so such a run fails at "Fail when no review
+      # report was posted".
       - name: Run the review
         if: env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'claude-code'
         env:
@@ -1606,7 +1611,10 @@ jobs:
           echo "$config" | jq '{model, permission, agent, mcp_command: .mcp["agent-kit"].command[0:6]}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home"
-          # The CLI with the configuration in $1 and the empty home.
+          # The CLI with the configuration in $1 and the empty home; bound,
+          # when set, is a command it runs under (the review's second ask
+          # for its report runs under timeout).
+          bound=()
           oc() {
             local config=$1
             shift
@@ -1617,7 +1625,7 @@ jobs:
               OPENCODE_DISABLE_EXTERNAL_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
               OPENCODE_DISABLE_LSP_DOWNLOAD=1 OPENCODE_DISABLE_MODELS_FETCH=1 \
               GH_TOKEN="" GITHUB_TOKEN="" \
-              /opt/agent-kit/opencode "$@"
+              "${bound[@]}" /opt/agent-kit/opencode "$@"
           }
           # The model's entry in the pinned CLI's own model list (no newer
           # list is fetched), and the effort level as one of its variants:
@@ -1807,6 +1815,107 @@ jobs:
           if [ "$(jq -r '.steps' <<<"$summary")" -ge "$KIT_REVIEW_MAX_TURNS" ]; then
             echo "::error::OpenCode's run reached the turn limit (KIT_REVIEW_MAX_TURNS=$KIT_REVIEW_MAX_TURNS); cause: turn limit"
             exit 1
+          fi
+          # The review's own, after the loop and the checks it shares with
+          # triage: a run that ended cleanly without posting its report is
+          # asked for it once more, in the same session, with the steps it
+          # has left, while the job's time limit less the reserve still has
+          # time left. The turn limit check below fails a run whose steps
+          # reach the limit, so of the left steps the ask may use one fewer:
+          # left - 3 to read, one for the post_report call and one to end
+          # the run. So it is asked only with three steps or more left
+          # (none to read then, only to post). The server's state file says
+          # whether a report was posted. A run whose report the server
+          # refused as stale (stale) is not asked: it ends superseded at the
+          # report check. A run closed on a private repository name failed
+          # above. With no state file (a run that never called pr or a
+          # posting tool, or a server from before the file) nothing is
+          # known, and nothing is asked. The message gives that step budget
+          # and the minutes left, and does not ask for a hurried report: a
+          # complete review is posted, an incomplete one is finished first,
+          # and only when the steps or time left do not allow that is a
+          # report posted that names what was not read, with the verdict
+          # Changes required when a blocking finding is open and Operator
+          # decision needed otherwise (the operator accepts the unread part
+          # or not). The ask runs under timeout for the time that is left;
+          # only timeout's 10 s kill grace and the CLI's shutdown come out
+          # of the reserve. An attempt that ends in error, runs out of that
+          # time, is closed or reaches the turn limit fails here as the run
+          # above would; a clean one still without a report fails at "Fail
+          # when no review report was posted". Claude Code keeps no session
+          # (--no-session-persistence), so its runner is not asked again.
+          state="$RUNNER_TEMP/agent-kit-state.json"
+          unreported=$(jq -r '.report == false and (.stale // "") == ""' "$state" 2>/dev/null || echo false)
+          if [ "$unreported" = true ] && [ -n "$session" ]; then
+            remaining=$(( KIT_REVIEW_TIMEOUT_MINUTES * 60 - reserve - ($(date +%s) - started) ))
+            if [ "$left" -lt 3 ]; then
+              echo "::warning::the reviewer's run ended without posting its report, and with $left of KIT_REVIEW_MAX_TURNS=$KIT_REVIEW_MAX_TURNS steps left it cannot post one, so it is not asked again"
+            elif [ "$remaining" -le 0 ]; then
+              echo "::warning::the reviewer's run ended without posting its report, and KIT_REVIEW_TIMEOUT_MINUTES leaves no time to ask it again"
+            else
+              echo "::warning::the reviewer's run ended without posting its report, so it is asked once more in the same session, with $left steps and $remaining s left"
+              budget="about $((remaining / 60)) minutes"
+              [ "$remaining" -ge 120 ] || budget="about a minute"
+              [ "$remaining" -ge 60 ] || budget="less than a minute"
+              reads="$((left - 3)) steps"
+              [ "$left" -ne 4 ] || reads="one step"
+              [ "$left" -ne 3 ] || reads="no steps"
+              ask="Your run ended without posting this review's report with post_report, and the review owes one. You have $reads to read, then one step to post the report and one to end the run: a run that uses all $left steps it has left fails on the step limit. You have $budget before the run is stopped. Do not hurry a report to end the run. If your review is complete, post the report now, as the github-pr-review skill says. Otherwise, finish the review first: read what the skill says to read before the report, then post it. Only if the steps or the time you have left do not allow that, post a report that lists under Limits everything you did not read, with the verdict Changes required if a blocking finding is open, and otherwise Operator decision needed, since the operator has to accept what was not read: a review that did not read everything never gets the verdict that finds nothing blocking."
+              status=0
+              asked_at=$(date +%s)
+              bound=(timeout -k 10 "$remaining")
+              oc "$(jq -c --argjson steps "$left" '.agent.build.steps = $steps' <<<"$config")" \
+                run --print-logs --format json -m "opencode-go/$KIT_REVIEW_MODEL" "${variant[@]}" --session "$session" "$ask" \
+                > "$RUNNER_TEMP/opencode-attempt.jsonl" 2> "$RUNNER_TEMP/opencode-stderr" || status=$?
+              jq -cR 'fromjson? | objects' "$RUNNER_TEMP/opencode-attempt.jsonl" > "$RUNNER_TEMP/opencode-attempt-events.jsonl"
+              cat "$RUNNER_TEMP/opencode-attempt-events.jsonl" >> "$RESULT"
+              cause=$(jq -cs 'map(select(.type == "error")) | last // {} | .error // {}' \
+                "$RUNNER_TEMP/opencode-attempt-events.jsonl" | model_error_class)
+              # timeout's status when it stopped the ask (124), or killed it
+              # when it did not stop (137, which a kill for another reason,
+              # such as memory, also gives: only once the time had run out).
+              if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - asked_at)) -ge "$remaining" ]; }; then
+                cause="time budget"
+              fi
+              asked=$(jq -s '{
+                steps: map(select(.type == "step_start")) | length,
+                reason: (map(select(.type == "step_finish")) | last | .part.reason // ""),
+                cost: (map(select(.type == "step_finish") | .part.cost // 0) | add // 0),
+                input: (map(select(.type == "step_finish") | .part.tokens.input // 0) | add // 0),
+                cache_read: (map(select(.type == "step_finish") | .part.tokens.cache.read // 0) | add // 0),
+                cache_write: (map(select(.type == "step_finish") | .part.tokens.cache.write // 0) | add // 0),
+                output: (map(select(.type == "step_finish") | .part.tokens.output // 0) | add // 0),
+                reasoning: (map(select(.type == "step_finish") | .part.tokens.reasoning // 0) | add // 0),
+                errors: (map(select(.type == "error") | .error.data.message // .error.name // "error") | join("; ")),
+                result: (map(select(.type == "text") | .part.text // "") | last // "")
+              }' "$RUNNER_TEMP/opencode-attempt-events.jsonl")
+              closed=$(jq -r '.closed // false' "$state" 2>/dev/null || echo false)
+              [ "$closed" != true ] || asked=$(jq -c --arg w "$withheld" '.result = $w | if .errors == "" then . else .errors = $w end' <<<"$asked")
+              # Its last message, with workflow commands stopped as above,
+              # and its own steps, cost and tokens (the lines above are the
+              # run's before it).
+              stop=$(openssl rand -hex 16)
+              echo "::stop-commands::$stop"
+              jq -r '"asked again: steps: \(.steps)\nlast step: \(.reason)\ncost_usd (Go prices): \(.cost)\ntokens: input \(.input), cache read \(.cache_read), cache write \(.cache_write), output \(.output), reasoning \(.reasoning)\nerrors: \(.errors)\nresult: \(.result | .[0:2000])"' <<<"$asked"
+              echo "::$stop::"
+              if [ "$closed" = true ]; then
+                echo "::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld"
+                exit 1
+              fi
+              if [ "$status" -ne 0 ] || [ -n "$(jq -r '.errors' <<<"$asked")" ] || [ "$(jq -r '.reason' <<<"$asked")" != "stop" ]; then
+                stop=$(openssl rand -hex 16)
+                echo "::stop-commands::$stop"
+                echo "OpenCode's log (its stderr), the last 50 lines:"
+                tail -n 50 "$RUNNER_TEMP/opencode-stderr" | awk 1
+                echo "::$stop::"
+                echo "::error::OpenCode's run ended in error when asked again for its report (exit status $status); cause: $cause"
+                exit 1
+              fi
+              if [ "$(jq -s 'map(select(.type == "step_start")) | length' "$RESULT")" -ge "$KIT_REVIEW_MAX_TURNS" ]; then
+                echo "::error::OpenCode's run reached the turn limit (KIT_REVIEW_MAX_TURNS=$KIT_REVIEW_MAX_TURNS) when asked again for its report; cause: turn limit"
+                exit 1
+              fi
+            fi
           fi
       # Back where actions/checkout's post step cleans its configuration,
       # whether or not the run succeeded.
