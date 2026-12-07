@@ -25,6 +25,28 @@ established; compare the OpenCode step times after this change is
 installed with the hosted times the issue records. Check the seed again
 when the OpenCode pin moves.
 
+### Reading a timed-out scan's progress lines (2026-12-07)
+
+[#127](https://github.com/bydradev/gh-agent-kit/issues/127): the security
+scan's model runs print a `progress:` line a minute (`docs/setup.md`, *The
+security scan*). For [#135](https://github.com/bydradev/gh-agent-kit/issues/135)'s
+decision on a no-progress timeout or a retry limit, take each scan that
+reaches its time limit once this is installed, and read the last
+`progress:` line in the cancelled step's log. `model_progress=no` with a
+`since_event` of many minutes and a steady `turns` is a run that stopped
+storing parts; `model_progress=yes` with rising `turns` is a slow run.
+`since_event` moves only when OpenCode stores a part, so a gap shorter than
+one model step is not a stall. On OpenCode, lines that turn `unknown` after
+earlier lines had values mean its server did not answer within the reads'
+time limit, a third case. `cli_state=retry` on line after line points at
+OpenCode's own retries: its attempt never goes above 5 and starts again
+with each request, so a long wait the provider names shows as the same
+attempt repeated, not a large number, and `cli_attempt_max=0` does not
+rule out a retry between two lines. `wrapper=running cli_state=idle` is
+OpenCode with no run for the session while the workflow still waits.
+`retries` and `retry_wait` are the workflow's own retries. Count the runs
+of each kind, with their `total`, before choosing a limit.
+
 ### Asking the reviewer again for its report (2026-12-07)
 
 [#134](https://github.com/bydradev/gh-agent-kit/issues/134): on the
