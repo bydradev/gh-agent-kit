@@ -1,7 +1,7 @@
 // A workflow step's script, read from the workflow file and run with bash as
 // the job runs it, so a test exercises the committed script itself.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -76,6 +76,20 @@ export function runStep(dir, script, env) {
   });
 }
 
+// runStep's step started in the background, in a process group of its
+// own, so that a test can kill it and everything it started at once, as
+// a job's time limit does: the child process, its output still to read.
+export function spawnStep(dir, script, env) {
+  const file = path.join(dir, "step.sh");
+  fs.writeFileSync(file, script);
+  return spawn(stepBash, ["--noprofile", "--norc", "-eo", "pipefail", file], {
+    cwd: dir,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: process.env.PATH, HOME: dir, ...env },
+  });
+}
+
 // The security scan's "Find the base's public-content check", run for a
 // base whose files are baseFiles (none: a base with no check) and whose
 // symlinks are baseLinks (path: target), so that RUNNER_TEMP (temp) holds
@@ -107,6 +121,21 @@ export function publicContentGuard(t, temp, baseFiles = {}, baseLinks = {}, exec
   );
   assert.equal(r.status, 0, r.stdout + r.stderr);
   return r;
+}
+
+// The security scan's "Write the progress reporter", run so that
+// RUNNER_TEMP (temp) holds the reporter its run steps source. Its result
+// is the step's.
+export function progressReporter(temp) {
+  fs.mkdirSync(temp, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "progress-reporter-"));
+  try {
+    const r = runStep(dir, stepScript("security-scan.yml", "Write the progress reporter"), { RUNNER_TEMP: temp });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // The workflow's "Write the model-error classifier", run so that RUNNER_TEMP

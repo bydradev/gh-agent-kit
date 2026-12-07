@@ -412,6 +412,10 @@ Each run's log ends with the result: subtype, turns, cost in dollars (the
 review's and the scan's also token counts: input, cache read, cache write,
 output), any errors and the model's last message, so a failed run says why.
 
+While the security scan's model runs, its step also prints a progress line
+a minute, so that a run its time limit cancels still shows how far it got
+([The security scan](#the-security-scan)).
+
 ### When a model run fails
 
 A run that reached the model and failed ends its step with one annotation,
@@ -964,6 +968,74 @@ with the base's attributes (a binary, for one), passes unread, and the
 record names it as not inspected, with a warning in the run's log, so a
 green `security-scan` check covers the text diff and the record says what it
 left out.
+
+While the scan or its verification runs, its step prints one progress line
+a minute to the job's log, as it goes, so the lines are there even when the
+job's time limit (`KIT_SECURITY_TIMEOUT_MINUTES`) cancels the run:
+
+```text
+progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s turns=14 since_event=0s model_progress=yes retries=0 retry_wait=0s cli_state=busy cli_attempt=0 cli_attempt_max=0
+```
+
+- `phase` is `scan` or `verification`; `elapsed` counts from the start of
+  that step's run and `total` from the start of the job's first model run.
+  Between the two, *Collect the scan's candidate findings* prints
+  `progress: phase=verification transition=from-scan candidates=<n>
+  total=<s>s`, or `phase=complete` when there is nothing to verify.
+- `wrapper` is `running` while the model runs and `waiting` while the
+  workflow waits to retry; a line at all says the step is still running.
+- `turns` is the steps the model has finished, `since_event` the seconds
+  since the server last stored a part of the model's messages, and
+  `model_progress` whether it stored one since the line before. OpenCode
+  1.19.3 stores a text or reasoning part when it starts and when it ends,
+  and a tool call at each change of its state, but only publishes the text
+  it streams in between (`packages/opencode/src/session/processor.ts` and
+  `session.ts`, whose `updatePartDelta` stores nothing, and
+  `packages/core/src/session/projector.ts`, read 2026-12-07). So one long
+  block of text or reasoning, a trickle of tokens and a stream that hangs
+  all show `model_progress=no` and a growing `since_event`: a gap shorter
+  than one model step is not a stall.
+- `retries` and `retry_wait` are the workflow's own retries and their
+  waits in all (a carry-on on OpenCode, the rerun on Claude Code).
+- `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
+  retry loop for the session, from its server's `GET /session/status`:
+  `busy` while it works, `retry` while it waits to retry a request, with
+  that retry's attempt, or `idle`, and the highest attempt seen at a line
+  in the step's run. Only the state's type and attempt are read, never
+  the retry's message (`packages/opencode/src/session/status.ts` at
+  1.19.3, and a 1.19.3 server's own answer, 2026-12-07). The state is
+  sampled once a line, so `cli_attempt_max=0` does not mean OpenCode never
+  retried: a retry that came and went between two lines is not seen.
+  OpenCode 1.19.3 retries a model request at most 5 times, waiting about
+  2, 4, 8, 16 and then 30 s unless the provider names a wait, and counts
+  again from the first attempt for each request
+  (`packages/opencode/src/session/retry.ts` and `processor.ts`, read
+  2026-12-07). So the attempt is never above 5, and a long wait the
+  provider names shows as `cli_state=retry` with the same attempt on
+  line after line, not as a large number.
+- `wrapper=running cli_state=idle` means OpenCode has no run for the
+  session (its run ended or stopped) while the workflow still waits for
+  its answer or is between two messages.
+- On Claude Code, which shows nothing until its run is over, `turns`,
+  `since_event`, `model_progress` and the three `cli_` fields are
+  `unknown`, as they are on OpenCode when its server cannot be read; a
+  state OpenCode reports that is not one of the three above is `unknown`
+  too.
+- When OpenCode's server stops answering, both of its reads time out, so
+  every OpenCode field on the line (`turns`, `since_event`,
+  `model_progress`, `cli_state`, `cli_attempt`) reads `unknown`, and the
+  lines come further apart: the minute plus up to 20 s for each of the
+  two reads (seen with a 1.19.3 server on macOS, 2026-12-07).
+
+The lines hold only these labels and numbers, never the prompt, the
+model's text, a tool call, the server's address or password, or the
+repository's content. A last line before a time-out with `model_progress=no`
+and a `since_event` of many minutes is a run that stopped storing parts;
+one with `model_progress=yes` and rising `turns` is a slow run still
+working. On OpenCode, lines that turn `unknown` after earlier lines had
+values are a third case: the server did not answer within the reads' time
+limit. The kit sets no limit on any of these: what to do about a run that
+stalls, such as a shorter time limit, is the operator's decision.
 
 ### The local security scan
 

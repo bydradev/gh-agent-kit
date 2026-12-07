@@ -293,6 +293,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
       "Remove the checkout's symlinks",
       "Write the scan's inputs and the model's settings",
       "Write the model-error classifier",
+      "Write the progress reporter",
     ]) {
       const failed = step(name, { GH_TOKEN: "x" });
       if (failed) return failed;
