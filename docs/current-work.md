@@ -16,7 +16,12 @@ is asked for it once more in the same session (`docs/setup.md`, *OpenCode
 CLI*). The issue records 10 review runs that failed with "the reviewer
 posted no report" in the installed repositories over the 30 days to
 2026-12-04; compare that count over the 30 days after this change is
-installed in them. The Claude Code runner keeps no session and is not
+installed in them. A run that is asked again and then fails in its run
+step (an error, the time budget or the turn limit) no longer ends with
+that message, so that count alone overstates the effect: also count the
+review runs whose log has the "asked once more" warning, by how they
+ended (a report posted, a run-step failure by its class, or "the reviewer
+posted no report"). The Claude Code runner keeps no session and is not
 covered.
 
 ### Outcome baseline, 2026-10-21 to 2026-12-04 (2026-12-07)
