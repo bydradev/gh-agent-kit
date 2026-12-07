@@ -52,8 +52,7 @@ export const LOG_LINE =
 // with `exit`; `runs`, a list of {events, exit}, gives each run in turn
 // its own (the last again once they run out). A run that also gives
 // `state` writes it to `stateFile`, as the MCP server would during that
-// run; one that gives `delay` first waits that many seconds (with the
-// real sleep), so a bound on its time can stop it. Every run's arguments and configuration are kept in calls.jsonl,
+// run. Every run's arguments and configuration are kept in calls.jsonl,
 // the last run's environment and arguments in seen-env and seen-args.
 export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, modelsExit = 0, stateFile }) {
   const stub = path.join(dir, "opencode");
@@ -95,13 +94,11 @@ n=$(cat "${count}" 2>/dev/null || echo 0)
 echo $((n + 1)) > "${count}"
 i=$(( n < ${all.length - 1} ? n : ${all.length - 1} ))
 exits=(${all.map((run) => run.exit ?? 0).join(" ")})
-delays=(${all.map((run) => run.delay ?? 0).join(" ")})
 env > "${files.seen}"
 printf '%s\\n' "$@" > "${files.argv}"
 for arg in "$@"; do jq -cn --arg a "$arg" '$a'; done \\
   | jq -cs --arg config "$OPENCODE_CONFIG_CONTENT" '{config: ($config | fromjson), args: .}' >> "${files.calls}"
 case " $* " in *" --print-logs "*) cat "${logLine}" >&2 ;; esac
-[ "\${delays[$i]}" = 0 ] || "${realSleep}" "\${delays[$i]}"
 if [ -f "${dir}/state-$i.json" ]; then cp "${dir}/state-$i.json" "${stateFile}"; fi
 cat "${dir}/events-$i.jsonl"
 exit \${exits[$i]}

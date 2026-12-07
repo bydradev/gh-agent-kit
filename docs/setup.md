@@ -777,22 +777,27 @@ allows (all read 2026-10-26 unless a date is given):
   own, within the step limit) without having posted its report is asked
   for it once more, in the same session, with the steps it has left. The
   MCP server's state file (`STATE_FILE`) says whether a report was posted.
-  The message gives the steps left (posting takes one and ending the run
-  another) and about how many minutes, and does not ask for a hurried
-  report: it says to post the report if the review is complete; otherwise
-  to finish the review first; and, only if the steps or time left do not
-  allow that, to post a report that lists what was not read under
-  *Limits*, with the verdict *Operator decision needed* (the operator has
-  to accept the part that was not read; the verdict check records it as
-  `action_required`), never *No blocking findings*. No skill names a
-  verdict for an incomplete review; the message names that one. It is
-  asked only once; only with three steps or more left, since posting
-  takes two and a run whose steps reach `KIT_REVIEW_MAX_TURNS` fails; and
-  only while the job's time limit less the same five-minute reserve as the
-  carry-on has time left (a warning says when either is short). The ask
-  runs under `timeout` for that time, so it cannot use the reserve: one
-  still running then is stopped and fails the step on the *time budget*
-  class. A run whose report the server refused as stale (the pull request
+  A run whose steps reach `KIT_REVIEW_MAX_TURNS` fails, so of the N steps
+  left the ask may use N - 1: the message says it has N - 3 steps to read,
+  then one to post the report and one to end the run, and that a run
+  using all N fails; it also gives about how many minutes are left. It
+  does not ask for a hurried report: it says to post the report if the
+  review is complete; otherwise to finish the review first; and, only if
+  the steps or time left do not allow that, to post a report that lists
+  what was not read under *Limits*, with the verdict *Changes required*
+  if a blocking finding is open, and otherwise *Operator decision needed*
+  (the operator has to accept the part that was not read; the verdict
+  check records it as `action_required`), never *No blocking findings*.
+  No skill names a verdict for an incomplete review; the message names
+  those, as `review-guidelines` defines them. It is asked only once; only
+  with three steps or more left (with three, it has none to read and can
+  only post); and only while the job's time limit less the same
+  five-minute reserve as the carry-on has time left (a warning says when
+  either is short). The ask runs under `timeout` for that time, so it
+  uses little of the reserve: only `timeout`'s 10-second grace before it
+  kills the CLI, and the CLI's shutdown. An ask stopped there fails the
+  step on the *time budget* class; one killed before its time ran out
+  (out of memory, say) fails on the classifier's class. A run whose report the server refused as stale (the pull request
   changed during the review; the run ends superseded), a run closed on a
   private repository name, and a run without a state file (a run that
   never called `pr` or a posting tool, or a server from before the file)

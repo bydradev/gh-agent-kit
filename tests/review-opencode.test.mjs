@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
+import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -238,6 +238,7 @@ function run(
     serverEnv = {},
     state,
     noGithubEnv = false,
+    timeoutStub,
   } = {},
 ) {
   const dir = tempDir(t);
@@ -248,6 +249,8 @@ function run(
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
   const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, stateFile });
   const sleep = sleepStub(dir);
+  const timeoutArgs = path.join(dir, "timeout-args");
+  if (timeoutStub) writeTimeoutStub(dir, timeoutStub, timeoutArgs);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
   const mcp = {
@@ -287,7 +290,50 @@ function run(
     GH_TOKEN: "job-token",
     PATH: sleep.path,
   });
-  return { ...r, ...recorded(files), slept: sleep.slept(), githubEnv: fs.readFileSync(githubEnv, "utf8"), temp, dir };
+  return {
+    ...r,
+    ...recorded(files),
+    slept: sleep.slept(),
+    githubEnv: fs.readFileSync(githubEnv, "utf8"),
+    timeoutArgs: fs.existsSync(timeoutArgs) ? fs.readFileSync(timeoutArgs, "utf8").split("\n").slice(0, -1) : null,
+    temp,
+    dir,
+  };
+}
+
+// A timeout for dir/bin (ahead of the real one on PATH, beside the stub
+// sleep) that records its arguments in `args` and, by `mode`: runs the
+// command (run); exits 124 as when it stopped the command at the limit;
+// exits 137 at once, as for a command killed for another reason before
+// the limit (137); or moves a stub clock on by the seconds it was given
+// and exits 137, as when it had to kill the command at the limit
+// (137-late). The stub date reads that clock once it is set, so no test
+// waits on a real one.
+const realDate = spawnSync("bash", ["-c", "command -v date"], { encoding: "utf8" }).stdout.trim();
+function writeTimeoutStub(dir, mode, args) {
+  const bin = path.join(dir, "bin");
+  const clock = path.join(dir, "clock");
+  fs.writeFileSync(
+    path.join(bin, "timeout"),
+    `#!/bin/bash
+printf '%s\\n' "$@" > "${args}"
+case ${mode} in
+  run) shift 3; exec "$@" ;;
+  124) exit 124 ;;
+  137) exit 137 ;;
+  137-late) echo $(( $("${realDate}" +%s) + $3 )) > "${clock}"; exit 137 ;;
+esac
+exit 99
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(bin, "date"),
+    `#!/bin/bash
+if [ "$1" = +%s ] && [ -f "${clock}" ]; then cat "${clock}"; else exec "${realDate}" "$@"; fi
+`,
+    { mode: 0o755 },
+  );
 }
 
 test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and an isolated configuration", (t) => {
@@ -862,17 +908,47 @@ test("pr-review.yml, Run the review on OpenCode: the message asking again is not
   assert.deepEqual([...branches].sort((a, b) => a - b), branches, ask);
   assert.match(ask, /Do not hurry a report/);
   assert.match(ask, /lists under Limits everything you did not read/);
-  assert.match(ask, /with the verdict Operator decision needed, since the operator has to accept what was not read/);
-  assert.doesNotMatch(ask, /no blocking findings/i);
-  // The budget it has: the steps left, what posting takes, and the minutes
-  // before the run is stopped (30 less the 5 kept in reserve).
+  // The verdict review-guidelines gives: Changes required with a blocking
+  // finding open, Operator decision needed for the unread part otherwise.
   assert.match(
     ask,
-    /You have 118 steps left, of which posting the report takes one and ending the run another, and about 2[45] minutes before the run is stopped\./,
+    /with the verdict Changes required if a blocking finding is open, and otherwise Operator decision needed, since the operator has to accept what was not read/,
   );
-  // Under a minute left.
+  assert.doesNotMatch(ask, /no blocking findings/i);
+  // The budget it has: the steps it may read in (one fewer than it has
+  // left, less one to post and one to end), and the minutes before the run
+  // is stopped (30 less the 5 kept in reserve).
+  assert.match(
+    ask,
+    /You have 115 steps to read, then one step to post the report and one to end the run: a run that uses all 118 steps it has left fails on the step limit\. You have about 2[45] minutes before the run is stopped\./,
+  );
+  // Three steps left, under a minute; four, a minute or more but under two.
   const short = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns: "5", timeout: "10", startedAgo: 280 });
-  assert.match(short.calls[1].args.at(-1), /You have 3 steps left, .* and about less than a minute before the run is stopped\./);
+  assert.match(short.calls[1].args.at(-1), / You have no steps to read, then .* all 3 steps .* You have less than a minute before the run is stopped\./);
+  const minute = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns: "6", timeout: "10", startedAgo: 200 });
+  assert.match(minute.calls[1].args.at(-1), / You have one step to read, then .* all 4 steps .* You have about a minute before the run is stopped\./);
+});
+
+test("pr-review.yml, Run the review on OpenCode: a run that spends exactly the steps the message gives posts and passes", (t) => {
+  // reads steps that read, then the post_report call and the stop.
+  const spend = (reads) =>
+    sess([...Array(reads).fill([{ type: "step_start", part: {} }, { type: "step_finish", part: { reason: "tool-calls" } }]).flat(), ...SUCCESS]);
+  for (const maxTurns of ["5", "6", "8", "40"]) {
+    // The message as the first attempt sends it, for the stated budget.
+    const probe = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns });
+    const stated = probe.calls[1].args.at(-1).match(/ You have (no|one|[0-9]+) steps? to read,/);
+    assert.ok(stated, probe.calls[1].args.at(-1));
+    const reads = { no: 0, one: 1 }[stated[1]] ?? Number(stated[1]);
+    assert.equal(reads, Number(maxTurns) - 2 - 3, maxTurns);
+    const r = run(t, { runs: [{ events: DONE }, { events: spend(reads), state: POSTED }], state: UNREPORTED, maxTurns });
+    assert.equal(r.status, 0, maxTurns + r.stdout + r.stderr);
+    assert.match(r.stdout, new RegExp(`^asked again: steps: ${reads + 2}$`, "m"), maxTurns);
+    assert.equal(reportCheck(t, r.temp, [REPORT]).status, 0, maxTurns);
+    // One step more fails on the step limit.
+    const over = run(t, { runs: [{ events: DONE }, { events: spend(reads + 1), state: POSTED }], state: UNREPORTED, maxTurns });
+    assert.equal(over.status, 1, maxTurns + over.stdout);
+    annotated(over.stdout, "turn limit");
+  }
 });
 
 test("pr-review.yml, Run the review on OpenCode: a run still without its report after the message fails at the report check", (t) => {
@@ -1002,19 +1078,34 @@ test("pr-review.yml, Run the review on OpenCode: asked again, a run that fails, 
   assert.equal(turns.calls.length, 2);
   assert.deepEqual(turns.calls[1].config.agent, { build: { steps: 3 } });
   annotated(turns.stdout, "turn limit");
-  // Bound by the time left (here about 2 s): an ask still running then is
-  // stopped on the time budget, with its log shown.
-  const slow = run(t, {
-    runs: [{ events: DONE }, { events: DONE, state: POSTED, delay: 8 }],
-    state: UNREPORTED,
-    timeout: "10",
-    startedAgo: 298,
-  });
-  assert.equal(slow.status, 1, slow.stdout + slow.stderr);
-  assert.equal(slow.calls.length, 2);
-  assert.ok(slow.stdout.includes(LOG_LINE), slow.stdout);
-  assert.match(slow.stdout, /^::error::OpenCode's run ended in error when asked again for its report \(exit status 124\); cause: time budget$/m);
-  oneError(slow.stdout);
+});
+
+test("pr-review.yml, Run the review on OpenCode: the ask runs under timeout for the time left, and only a stop at the limit is the time budget", (t) => {
+  // Under timeout -k 10 for the seconds left before the reserve, the CLI
+  // and its arguments after them.
+  const bounded = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, timeoutStub: "run" });
+  assert.equal(bounded.status, 0, bounded.stdout + bounded.stderr);
+  assert.equal(bounded.calls.length, 2);
+  assert.deepEqual(bounded.timeoutArgs.slice(0, 2), ["-k", "10"]);
+  assert.match(bounded.timeoutArgs[2], /^1[45][0-9]{2}$/);
+  assert.equal(bounded.timeoutArgs[4], "run");
+  assert.deepEqual(bounded.timeoutArgs.slice(4), bounded.calls[1].args);
+  // The first run is not bounded: timeout ran only the ask.
+  assert.notEqual(bounded.timeoutArgs.at(-1), "Read the skill.");
+  for (const [mode, status, cause] of [
+    // Stopped at the limit.
+    ["124", 124, "time budget"],
+    // Killed once the time had run out (it did not stop on TERM).
+    ["137-late", 137, "time budget"],
+    // Killed before the limit, for another reason: the classifier's class.
+    ["137", 137, "other"],
+  ]) {
+    const r = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, timeoutStub: mode });
+    assert.equal(r.status, 1, mode + r.stdout + r.stderr);
+    assert.match(r.stdout, /^OpenCode's log \(its stderr\), the last 50 lines:$/m, mode);
+    hasLine(r.stdout, `::error::OpenCode's run ended in error when asked again for its report (exit status ${status}); cause: ${cause}`, mode);
+    oneError(r.stdout);
+  }
 });
 
 test("pr-review.yml, Run the review on OpenCode: the model's text when asked again cannot run workflow commands", (t) => {
