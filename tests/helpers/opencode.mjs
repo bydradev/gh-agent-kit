@@ -188,6 +188,28 @@ function listHome(home) {
 }
 `;
 
+// How OpenCode 1.19.3 writes a long output: it exits before a pipe, or
+// the socket pair Node's spawnSync gives a child as stdout, has taken all
+// of it (on 2026-12-07, on macOS, an export of 205,008 bytes came through a
+// shell pipe as 131,072), and a file it writes to gets all of it. This
+// Perl program writes the file it is given to stdout the same way, and the
+// same on any system: it makes stdout non-blocking and writes once, so a
+// pipe or socket pair gets no more than it can hold at once, and a file
+// gets everything. A pipe holds 65,536 bytes by default on Linux, and at
+// most 1,048,576 without privileges (pipe(7), read 2026-12-07); measured
+// on 2026-12-07, this program got 65,536 bytes through a shell pipe on
+// macOS and Linux, and through spawnSync's socket pair 65,536 on macOS and
+// 146,176 on Linux. Node cannot make stdout non-blocking itself, and
+// whether its own writes to a pipe block differs between systems. The
+// stand-in needs perl for this, and says so when it cannot start it.
+export const EARLY_EXIT = `
+open(my $in, "<:raw", $ARGV[0]) or die "$!";
+my $text = do { local $/; <$in> };
+fcntl(STDOUT, F_SETFL, fcntl(STDOUT, F_GETFL, 0) | O_NONBLOCK) or die "$!";
+syswrite(STDOUT, $text);
+exit 0;
+`;
+
 // A stub of OpenCode's CLI that serves the routes the security scan's
 // OpenCode steps call, written to dir/opencode, for tests that run those
 // steps and the local scan command alike. spec: `models` (null fails the
@@ -195,14 +217,17 @@ function listHome(home) {
 // again once they run out: { status, body } or { status, raw }, either with
 // a `delay` in seconds before the response starts), `session`
 // (what export prints; null fails it), `version`, `modelsError` (what a
-// failing listing prints on stderr) and `log` (a line the server logs
-// first). Every call is recorded
+// failing listing prints on stderr), `exportError` (what export prints on
+// stderr, failing or not), `exportSignal` (a signal export kills itself
+// with, after that), `log` (a line the server logs first) and `early`
+// (the listing and the export are written as 1.19.3 writes them: see
+// EARLY_EXIT). Every call is recorded
 // in dir/opencode-calls.jsonl with its arguments, environment, working
 // directory, home and, for serve, the working tree; every request to the
 // server too.
-export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3", modelsError = "Error: no provider\n", log: logLine = "" }) {
+export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3", modelsError = "Error: no provider\n", exportError = "", exportSignal = null, log: logLine = "", early = false }) {
   const spec = path.join(dir, "opencode-spec.json");
-  fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version, modelsError, logLine }));
+  fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version, modelsError, exportError, exportSignal, logLine, early }));
   const log = path.join(dir, "opencode-calls.jsonl");
   const stub = path.join(dir, "opencode");
   fs.writeFileSync(
@@ -221,6 +246,19 @@ const nextAnswer = () => {
   fs.writeFileSync(counter, String(n + 1));
   return spec.answers[Math.min(n, spec.answers.length - 1)];
 };
+// The listing and the export: with spec.early, written once to a
+// non-blocking stdout, then the process exits (EARLY_EXIT).
+const print = (text) => {
+  if (!spec.early) return process.stdout.write(text);
+  const file = ${JSON.stringify(path.join(dir, "opencode-out"))};
+  fs.writeFileSync(file, text);
+  const r = require("node:child_process").spawnSync("perl", ["-MFcntl", "-e", ${JSON.stringify(EARLY_EXIT)}, file], { stdio: ["ignore", "inherit", "inherit"] });
+  if (r.error) {
+    process.stderr.write("the OpenCode stand-in could not start perl (" + r.error.code + "), which it needs to write its output as 1.19.3 does (early: true)\\n");
+    process.exit(1);
+  }
+  process.exit(r.status ?? 1);
+};
 const [command, ...rest] = process.argv.slice(2);
 record({ command, args: rest, env: process.env, cwd: process.cwd(), pid: process.pid,
   tree: command === "serve" ? snapshot(process.cwd()) : undefined, home: listHome(process.env.HOME) });
@@ -231,10 +269,13 @@ if (command === "--version") {
     process.stderr.write(spec.modelsError);
     process.exit(1);
   }
-  process.stdout.write(spec.models);
+  print(spec.models);
 } else if (command === "export") {
+  // Written whole before anything else happens, however long it is.
+  for (let b = Buffer.from(spec.exportError); b.length; ) b = b.subarray(fs.writeSync(2, b));
+  if (spec.exportSignal) process.kill(process.pid, spec.exportSignal);
   if (spec.session === null) process.exit(1);
-  process.stdout.write(JSON.stringify(spec.session, null, 2));
+  print(JSON.stringify(spec.session, null, 2));
 } else if (command === "serve") {
   const auth = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_SERVER_PASSWORD).toString("base64");
   const server = http.createServer((req, res) => {
