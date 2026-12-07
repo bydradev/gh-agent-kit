@@ -1000,24 +1000,41 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
 - `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
   retry loop for the session, from its server's `GET /session/status`:
   `busy` while it works, `retry` while it waits to retry a request, with
-  that retry's attempt, or `idle`, and the highest attempt seen in the
-  step's run. Only the state's type and attempt are read, never the
-  retry's message (`packages/opencode/src/session/status.ts` at 1.19.3,
-  and a 1.19.3 server's own answer, 2026-12-07). The issue's plan left the
-  CLI's own retries `unknown`; OpenCode's server does report them, so the
-  lines show them.
+  that retry's attempt, or `idle`, and the highest attempt seen at a line
+  in the step's run. Only the state's type and attempt are read, never
+  the retry's message (`packages/opencode/src/session/status.ts` at
+  1.19.3, and a 1.19.3 server's own answer, 2026-12-07). The state is
+  sampled once a line, so `cli_attempt_max=0` does not mean OpenCode never
+  retried: a retry that came and went between two lines is not seen.
+  OpenCode 1.19.3 retries a model request at most 5 times, waiting about
+  2, 4, 8, 16 and then 30 s unless the provider names a wait, and counts
+  again from the first attempt for each request
+  (`packages/opencode/src/session/retry.ts` and `processor.ts`, read
+  2026-12-07). So the attempt is never above 5, and a long wait the
+  provider names shows as `cli_state=retry` with the same attempt on
+  line after line, not as a large number.
+- `wrapper=running cli_state=idle` means OpenCode has no run for the
+  session (its run ended or stopped) while the workflow still waits for
+  its answer or is between two messages.
 - On Claude Code, which shows nothing until its run is over, `turns`,
   `since_event`, `model_progress` and the three `cli_` fields are
   `unknown`, as they are on OpenCode when its server cannot be read; a
   state OpenCode reports that is not one of the three above is `unknown`
   too.
+- When OpenCode's server stops answering, both of its reads time out, so
+  every OpenCode field on the line (`turns`, `since_event`,
+  `model_progress`, `cli_state`, `cli_attempt`) reads `unknown`, and the
+  lines come further apart: the minute plus up to 20 s for each of the
+  two reads (seen with a 1.19.3 server on macOS, 2026-12-07).
 
 The lines hold only these labels and numbers, never the prompt, the
 model's text, a tool call, the server's address or password, or the
 repository's content. A last line before a time-out with `model_progress=no`
 and a `since_event` of many minutes is a run that stopped storing parts;
 one with `model_progress=yes` and rising `turns` is a slow run still
-working. The kit sets no limit on either: what to do about a run that
+working. On OpenCode, lines that turn `unknown` after earlier lines had
+values are a third case: the server did not answer within the reads' time
+limit. The kit sets no limit on any of these: what to do about a run that
 stalls, such as a shorter time limit, is the operator's decision.
 
 ### The local security scan

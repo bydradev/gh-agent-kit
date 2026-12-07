@@ -1099,8 +1099,11 @@ jobs:
       # the server: the steps the model has finished, the seconds since a
       # part was last stored (since_event) and whether one was since the
       # line before (model_progress), and the server's own retry state
-      # (cli_state, cli_attempt, and the highest attempt seen in the run,
-      # cli_attempt_max). Claude Code shows nothing until its run is over,
+      # (cli_state, cli_attempt, and the highest attempt seen at a line in
+      # the run, cli_attempt_max: sampled once a line, so 0 does not rule
+      # out a retry between two lines; OpenCode 1.19.3 retries a request
+      # at most 5 times, see docs/setup.md). Claude Code shows nothing
+      # until its run is over,
       # so there these are unknown, as they are when the server cannot be
       # read. Constant labels and numbers only: nothing the model, the
       # pull request or the server says. The loop waits on a read from a
