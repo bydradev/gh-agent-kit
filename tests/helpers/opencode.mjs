@@ -302,9 +302,10 @@ if (command === "--version") {
         }, (answer.delay ?? 0) * 1000);
       }
       // The session's messages, with as many served steps as the next
-      // number in dir/opencode-served.json gives, the last again once they
-      // run out; without that file the route answers 404.
-      const served = ${JSON.stringify(path.join(dir, "opencode-served.json"))};
+      // number in dir/opencode-served.json (beside the stub) gives, the
+      // last again once they run out; without that file the route answers
+      // 404.
+      const served = path.join(__dirname, "opencode-served.json");
       if (req.method === "GET" && req.url === "/session/ses_1/message" && fs.existsSync(served)) {
         const listed = served + ".listed";
         const n = fs.existsSync(listed) ? Number(fs.readFileSync(listed, "utf8")) : 0;

@@ -27,7 +27,16 @@ const SCRIPT = path.join(root, ".github/scripts/security-scan-local.mjs");
 const SELF = ".github/scripts/security-scan-local.mjs";
 const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-const REAL_SLEEP = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+// A sleep for a step's PATH: it records the seconds asked for in slept,
+// beside its bin directory, and sleeps a twentieth of a second, but for the
+// one-second polls for OpenCode's server, which it sleeps whole. The real
+// sleep is /bin/sleep, as on macOS and Ubuntu. A constant: no value is
+// written into the script.
+const SLEEP_STUB = `#!/bin/bash
+if [ "$1" = 1 ]; then exec /bin/sleep 1; fi
+echo "$1" >> "\${BASH_SOURCE%/*}/../slept"
+exec /bin/sleep 0.05
+`;
 
 // ---------------------------------------------------------------------------
 // Stubs and fixtures.
@@ -226,11 +235,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
   const bin = path.join(dir, "bin");
   const slept = path.join(dir, "slept");
   fs.mkdirSync(bin);
-  fs.writeFileSync(
-    path.join(bin, "sleep"),
-    `#!/bin/bash\nif [ "$1" = 1 ]; then exec ${JSON.stringify(REAL_SLEEP)} 1; fi\necho "$1" >> ${JSON.stringify(slept)}\nexec ${JSON.stringify(REAL_SLEEP)} 0.05\n`,
-    { mode: 0o755 },
-  );
+  fs.writeFileSync(path.join(bin, "sleep"), SLEEP_STUB, { mode: 0o755 });
   const outs = {};
   const checkout = path.join(dir, "checkout");
   spawnSync("git", ["clone", "-q", fx.dir, checkout]);
@@ -1360,7 +1365,9 @@ test("the command's classifier names every error as the workflow's does", (t) =>
     assert.ok(classes.includes(cause), cause);
   // A wait fixes only these, in both.
   const causes = ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "time budget", "other", ""];
-  const carries = guardBash(t, causes.map((c) => `if model_error_carries "${c}"; then echo yes; else echo no; fi`).join("\n"));
+  const carries = guardBash(t, 'while IFS= read -r c; do if model_error_carries "$c"; then echo yes; else echo no; fi; done < "$RUNNER_TEMP/causes"', {
+    causes: causes.map((c) => `${c}\n`).join(""),
+  });
   assert.deepEqual(causes.map((c) => (local.modelErrorCarries(c) ? "yes" : "no")), carries);
 });
 
@@ -1382,7 +1389,13 @@ test("the command reruns a Claude Code run where the workflow's claude_retry_cla
   );
   const cases = answers.flatMap((answer) => [0, 1].map((status) => [answer, status]));
   const files = Object.fromEntries(cases.map(([answer], i) => [`answer-${i}.json`, answer]));
-  const hostedRetries = guardBash(t, cases.map(([, status], i) => `printf '%s\\n' "$(claude_retry_class "$RUNNER_TEMP/answer-${i}.json" ${status})"`).join("\n"), files);
+  // One line a case: the answer's file and the exit status.
+  files.cases = cases.map(([, status], i) => `answer-${i}.json ${status}\n`).join("");
+  const hostedRetries = guardBash(
+    t,
+    'while read -r f status; do printf \'%s\\n\' "$(claude_retry_class "$RUNNER_TEMP/$f" "$status")"; done < "$RUNNER_TEMP/cases"',
+    files,
+  );
   assert.equal(hostedRetries.length, cases.length);
   cases.forEach(([answer, status], i) => assert.equal(local.claudeRetryClass(answer, status) ?? "", hostedRetries[i], `${status} ${answer}`));
   // Both rerun on each class a wait can fix, and the capacity refusal.
@@ -1409,15 +1422,26 @@ test("the command reads a capacity refusal's wait as the workflow's refusal_paus
     { info: "x" },
     [],
   ];
-  const files = Object.fromEntries(replies.map((reply, i) => [`reply-${i}.json`, JSON.stringify(reply)]));
+  // The function in a file of its own, sourced; the replies one a line.
   const hostedPauses = guardBash(
     t,
-    `${fn}\n${replies.map((_, i) => `cp "$RUNNER_TEMP/reply-${i}.json" "$RUNNER_TEMP/opencode-answer.json"; printf '%s\\n' "$(refusal_pause)"`).join("\n")}`,
-    files,
+    '. "$RUNNER_TEMP/refusal-pause.sh"\nwhile IFS= read -r reply; do printf \'%s\\n\' "$reply" > "$RUNNER_TEMP/opencode-answer.json"; printf \'%s\\n\' "$(refusal_pause)"; done < "$RUNNER_TEMP/replies"',
+    { "refusal-pause.sh": `${fn}\n`, replies: replies.map((reply) => `${JSON.stringify(reply)}\n`).join("") },
   );
   assert.deepEqual(replies.map((reply) => String(local.refusalPause(reply) ?? "")), hostedPauses);
   assert.deepEqual(hostedPauses.slice(0, 3), ["16", "3600", "0"]);
 });
+
+// The driver localScanWaits runs: the command's scan() with its waits
+// recorded. Its first two arguments are the command's URL and the file the
+// waits go to, and it passes the rest, the command's own, to scan()
+// untouched. A constant: no value is written into its source.
+const WAITS_DRIVER = `import fs from "node:fs";
+const [script, slept, ...argv] = process.argv.slice(2);
+const { scan } = await import(script);
+const sleep = async (s) => fs.appendFileSync(slept, s + "\\n");
+scan(argv, { sleep }).then((code) => process.exit(code));
+`;
 
 // The command as localScan runs it, but through scan() with its waits
 // recorded and cut short. Only a test passes scan() a sleep: the command
@@ -1427,17 +1451,8 @@ function localScanWaits(t, fx, opts = {}) {
   const dir = tempDir(t);
   const slept = path.join(dir, "slept");
   const driver = path.join(dir, "driver.mjs");
-  fs.writeFileSync(
-    driver,
-    [
-      'import fs from "node:fs";',
-      `const { scan } = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});`,
-      `const sleep = async (s) => fs.appendFileSync(${JSON.stringify(slept)}, s + "\\n");`,
-      "scan(process.argv.slice(2), { sleep }).then((code) => process.exit(code));",
-      "",
-    ].join("\n"),
-  );
-  const r = spawnSync(process.execPath, [driver, ...c.argv.slice(1)], c.options);
+  fs.writeFileSync(driver, WAITS_DRIVER);
+  const r = spawnSync(process.execPath, [driver, pathToFileURL(SCRIPT).href, slept, ...c.argv.slice(1)], c.options);
   return {
     ...r,
     result: c.out && fs.existsSync(c.out) ? readJson(c.out) : null,
