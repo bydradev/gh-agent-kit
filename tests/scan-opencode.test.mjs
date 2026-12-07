@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { LOG_LINE, MODELS, readEnv, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
+import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const workflow = () => fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
@@ -212,32 +212,48 @@ function stepPhase(name) {
 function scanKilled(t, options, lines) {
   return scanKilledWith(scanSetup(t, options), lines);
 }
-async function scanKilledWith(s, lines) {
+// With `shell`, only the step's shell is killed, not what it started,
+// and the result also gives `held`, the milliseconds stdout stayed open
+// after the kill. A step that ends first ends on its own; `times` are the
+// moments (Date.now()) each progress line arrived.
+async function scanKilledWith(s, lines, { shell = false } = {}) {
   const child = spawnStep(s.dir, s.script, s.env);
   let stdout = "";
   let stderr = "";
-  let killed = false;
-  const kill = () => {
-    if (killed) return;
-    killed = true;
+  let killedAt = null;
+  const times = [];
+  const kill = (target = shell ? child.pid : -child.pid) => {
+    if (killedAt !== null && target !== -child.pid) return;
+    killedAt ??= Date.now();
     try {
-      process.kill(-child.pid, "SIGKILL");
+      process.kill(target, "SIGKILL");
     } catch {
       // Already gone.
     }
   };
   const closed = new Promise((resolve) => child.on("close", (code, sig) => resolve([code, sig])));
+  const ended = new Promise((resolve) => child.stdout.on("end", () => resolve(Date.now())));
   child.stdout.on("data", (d) => {
     stdout += d;
-    if ((stdout.match(/^progress: .*\n/gm) ?? []).length >= lines) kill();
+    const count = (stdout.match(/^progress: .*\n/gm) ?? []).length;
+    while (times.length < count) times.push(Date.now());
+    if (count >= lines) kill();
   });
   child.stderr.on("data", (d) => (stderr += d));
-  // A step that prints too few progress lines fails its test instead of
-  // holding the run.
-  const guard = setTimeout(kill, 30000);
+  // A step that prints too few progress lines, or a reporter that outlives
+  // its shell, fails its test instead of holding the run.
+  const guard = setTimeout(() => kill(-child.pid), 30000);
+  const stdoutEnd = await ended;
+  // What the shell started is ended once its output is closed.
+  if (shell) kill(-child.pid);
   const [status, signal] = await closed;
   clearTimeout(guard);
-  return { ...s.finish({ status, signal, stdout, stderr }), progress: stdout.match(/^progress: .*$/gm) ?? [] };
+  return {
+    ...s.finish({ status, signal, stdout, stderr }),
+    progress: stdout.match(/^progress: .*$/gm) ?? [],
+    times,
+    held: killedAt === null ? null : stdoutEnd - killedAt,
+  };
 }
 
 function scanSetup(
@@ -258,6 +274,8 @@ function scanSetup(
     startedAgo,
     baseFiles = {},
     progress,
+    status,
+    exportDelay,
   } = {},
 ) {
   const dir = tempDir(t);
@@ -266,10 +284,11 @@ function scanSetup(
   fs.mkdirSync(input, { recursive: true });
   publicContentGuard(t, temp, baseFiles);
   modelErrorGuard(temp, FILE);
+  progressReporter(temp);
   const schema = path.join(temp, "scan-schema.json");
   fs.writeFileSync(schema, JSON.stringify(SCAN_SCHEMA));
   const spec = path.join(dir, "spec.json");
-  fs.writeFileSync(spec, JSON.stringify({ models, answer, session, serveFails, served }));
+  fs.writeFileSync(spec, JSON.stringify({ models, answer, session, serveFails, served, status, exportDelay }));
   const log = path.join(dir, "calls.jsonl");
   const stub = path.join(dir, "opencode");
   fs.writeFileSync(
@@ -282,8 +301,9 @@ const record = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringi
 const answers = [spec.answer].flat();
 let asked = 0;
 let listed = 0;
+let statused = 0;
 const [command, ...rest] = process.argv.slice(2);
-record({ command, args: rest, env: process.env, pid: process.pid });
+record({ command, args: rest, env: process.env, pid: process.pid, at: Date.now() });
 if (command === "models") {
   if (spec.models === null) {
     process.stderr.write("Error: no provider\\n");
@@ -292,7 +312,8 @@ if (command === "models") {
   process.stdout.write(spec.models);
 } else if (command === "export") {
   if (spec.session === null) process.exit(1);
-  process.stdout.write(JSON.stringify(spec.session, null, 2));
+  // exportDelay: an export that takes that many seconds.
+  setTimeout(() => process.stdout.write(JSON.stringify(spec.session, null, 2)), (spec.exportDelay ?? 0) * 1000);
 } else if (command === "serve" && spec.serveFails) {
   process.stderr.write(${JSON.stringify(LOG_LINE)});
   process.exit(1);
@@ -302,7 +323,7 @@ if (command === "models") {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      record({ request: req.method + " " + req.url, authorised: req.headers.authorization === auth, body: body ? JSON.parse(body) : null });
+      record({ request: req.method + " " + req.url, authorised: req.headers.authorization === auth, body: body ? JSON.parse(body) : null, at: Date.now() });
       const send = (status, value) => {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
@@ -321,6 +342,13 @@ if (command === "models") {
           }
           send(answer.status, answer.body);
         }, (answer.delay ?? 0) * 1000);
+      }
+      // The sessions' states, spec.status in turn (the last again once
+      // they run out): an object answered as it is, or null for a 404;
+      // none listed answers 404.
+      if (req.method === "GET" && req.url === "/session/status" && spec.status) {
+        const at = spec.status[Math.min(statused++, spec.status.length - 1)];
+        return at === null ? send(404, { name: "NotFound" }) : send(200, at);
       }
       // The session's messages, with as many served steps as spec.served
       // gives for this listing; none listed answers 404.
@@ -379,7 +407,13 @@ if (command === "models") {
     const serve = calls.find((c) => c.command === "serve");
     // The server must be gone once the step has ended.
     const alive = serve ? spawnSync("kill", ["-0", String(serve.pid)]).status === 0 : false;
-    if (alive) process.kill(serve.pid);
+    // One already dying from a kill of the step's group may be gone by now.
+    if (alive)
+      try {
+        process.kill(serve.pid);
+      } catch (e) {
+        if (e.code !== "ESRCH") throw e;
+      }
     return {
       ...r,
       temp,
@@ -1145,17 +1179,21 @@ for (const [step, candidates] of [
 // The progress lines (issue 127): one fixed format, constant labels and
 // numbers only.
 const PROGRESS =
-  /^progress: phase=(scan|verification) source=opencode wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=(\d+|unknown) since_event=(\d+s|unknown) model_progress=(yes|no|unknown) retries=\d+ retry_wait=\d+s cli_retries=unknown$/;
+  /^progress: phase=(scan|verification) source=opencode wrapper=(running|waiting) elapsed=\d+s total=(\d+s|unknown) turns=(\d+|unknown) since_event=(\d+s|unknown) model_progress=(yes|no|unknown) retries=\d+ retry_wait=\d+s cli_state=(idle|busy|retry|unknown) cli_attempt=(\d+|unknown) cli_attempt_max=(\d+|unknown)$/;
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
 const seconds = (value) => Number(value.replace(/s$/, ""));
 // An answer the model does not finish before the step is killed.
 const SLOW = { ...ANSWER, delay: 120 };
+// OpenCode's own state for the session: working, with no retry.
+const BUSY = { ses_1: { type: "busy" } };
+// Text a retry state carries, which must never reach the log.
+const SAID = "server-said-this";
 
 test("security-scan.yml, Run the scan on OpenCode: the last progress line before a kill tells a slow pass from a stalled one", async (t) => {
   // A slow pass: each listing of the session shows one more finished step.
-  const slow = await scanKilled(t, { answer: SLOW, served: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], progress: 1 }, 4);
+  const slow = await scanKilled(t, { answer: SLOW, served: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], status: [BUSY], progress: 1 }, 4);
   // A stalled pass: two steps, then nothing more.
-  const stalled = await scanKilled(t, { answer: SLOW, served: [2], progress: 1 }, 4);
+  const stalled = await scanKilled(t, { answer: SLOW, served: [2], status: [BUSY], progress: 1 }, 4);
   for (const [label, r] of [
     ["slow", slow],
     ["stalled", stalled],
@@ -1167,10 +1205,14 @@ test("security-scan.yml, Run the scan on OpenCode: the last progress line before
     const fields = r.progress.map(fieldsOf);
     for (const f of fields) {
       assert.equal(f.phase, "scan", label);
-      // The wrapper is running the model, and has not retried.
+      // The wrapper is running the model, OpenCode is working on it, and
+      // neither has retried.
       assert.equal(f.wrapper, "running", label);
       assert.equal(f.retries, "0", label);
       assert.equal(f.retry_wait, "0s", label);
+      assert.equal(f.cli_state, "busy", label);
+      assert.equal(f.cli_attempt, "0", label);
+      assert.equal(f.cli_attempt_max, "0", label);
     }
     // Each line is later than the one before.
     for (let i = 1; i < fields.length; i++) assert.ok(seconds(fields[i].elapsed) > seconds(fields[i - 1].elapsed), label);
@@ -1188,11 +1230,14 @@ test("security-scan.yml, Run the scan on OpenCode: the last progress line before
     assert.equal(f.model_progress, "yes", slow.stdout);
     assert.equal(f.since_event, "0s", slow.stdout);
   }
-  // The stalled pass: the same two steps, and the time since they changed
-  // grows on every line after the first.
+  // The stalled pass: the same two steps, seen first and then unchanged,
+  // the time since they changed growing.
   for (const f of stalledFields) assert.equal(f.turns, "2", stalled.stdout);
-  assert.equal(stalledFields[0].model_progress, "yes", stalled.stdout);
-  for (const f of stalledFields.slice(1)) assert.equal(f.model_progress, "no", stalled.stdout);
+  assert.deepEqual(
+    stalledFields.map((f) => f.model_progress),
+    ["yes", ...stalledFields.slice(1).map(() => "no")],
+    stalled.stdout,
+  );
   for (let i = 2; i < stalledFields.length; i++)
     assert.ok(seconds(stalledFields[i].since_event) > seconds(stalledFields[i - 1].since_event), stalled.stdout);
   // The last line before the kill tells them apart.
@@ -1205,19 +1250,60 @@ test("security-scan.yml, Run the scan on OpenCode: the last progress line before
   assert.equal(lastStalled.wrapper, "running");
 });
 
-test("security-scan.yml, Run the scan on OpenCode: messages that cannot be read are unknown in the progress lines", async (t) => {
-  // No served steps: the message route answers 404.
+test("security-scan.yml, Run the scan on OpenCode: a session that cannot be read is unknown in the progress lines", async (t) => {
+  // No served steps and no states: both routes answer 404.
   const r = await scanKilled(t, { answer: SLOW, progress: 1 }, 2);
   assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
   assert.ok(r.progress.length >= 2, r.stdout);
   for (const line of r.progress) {
     assert.match(line, PROGRESS);
     const f = fieldsOf(line);
-    assert.equal(f.turns, "unknown");
-    assert.equal(f.since_event, "unknown");
-    assert.equal(f.model_progress, "unknown");
+    for (const name of ["turns", "since_event", "model_progress", "cli_state", "cli_attempt", "cli_attempt_max"]) assert.equal(f[name], "unknown", line);
     assert.equal(f.wrapper, "running");
   }
+});
+
+test("security-scan.yml, Run the scan on OpenCode: OpenCode's own retry state is shown by constant labels, its attempt and the highest seen", async (t) => {
+  const retry = (attempt) => ({ ses_1: { type: "retry", attempt, message: `${SAID} 127.0.0.1`, next: 1767225600000, action: { note: SAID } } });
+  const states = [
+    BUSY,
+    retry(2),
+    retry(3),
+    {},
+    null,
+    { ses_1: { type: SAID } },
+    retry("3; rm"),
+    retry(-1),
+    retry(1.5),
+    { ses_1: SAID },
+    retry(1),
+    { other: { type: "busy" } },
+  ];
+  const r = await scanKilled(t, { answer: SLOW, served: [1], status: states, progress: 1 }, states.length);
+  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
+  assert.ok(!(r.stdout + r.stderr).includes(SAID), r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout + r.stderr, /127\.0\.0\.1/);
+  const seen = r.progress.slice(0, states.length).map((line) => {
+    assert.match(line, PROGRESS);
+    const f = fieldsOf(line);
+    return [f.cli_state, f.cli_attempt, f.cli_attempt_max];
+  });
+  assert.deepEqual(seen, [
+    ["busy", "0", "0"],
+    ["retry", "2", "2"],
+    ["retry", "3", "3"],
+    // A session left out is idle.
+    ["idle", "0", "3"],
+    // A route that cannot be read, and states not on the list.
+    ["unknown", "unknown", "3"],
+    ["unknown", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["unknown", "unknown", "3"],
+    ["retry", "1", "3"],
+    ["idle", "0", "3"],
+  ]);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the wrapper's own retries are counted, and its wait shows", async (t) => {
@@ -1235,14 +1321,15 @@ test("security-scan.yml, Run the scan on OpenCode: the wrapper's own retries are
     assert.match(line, PROGRESS);
     return fieldsOf(line);
   });
-  // During the wait, the wrapper is waiting on its first retry; after it,
-  // running again, the retry and its wait counted.
-  assert.equal(fields[0].wrapper, "waiting", r.stdout);
-  assert.equal(fields[0].retries, "1", r.stdout);
-  assert.equal(fields[0].retry_wait, "60s", r.stdout);
+  // Before the retry nothing is counted; once it is, it stays counted
+  // with its wait.
+  const first = fields.findIndex((f) => f.retries !== "0");
+  assert.notEqual(first, -1, r.stdout);
+  for (const f of fields.slice(0, first)) assert.deepEqual([f.wrapper, f.retry_wait], ["running", "0s"], r.stdout);
+  for (const f of fields.slice(first)) assert.deepEqual([f.retries, f.retry_wait], ["1", "60s"], r.stdout);
+  // A line falls in the wait, and the last is after it.
+  assert.ok(fields.slice(first).some((f) => f.wrapper === "waiting"), r.stdout);
   assert.equal(fields.at(-1).wrapper, "running", r.stdout);
-  assert.equal(fields.at(-1).retries, "1", r.stdout);
-  assert.equal(fields.at(-1).retry_wait, "60s", r.stdout);
 });
 
 test("security-scan.yml, Verify the candidate findings on OpenCode: its progress lines have their own phase and elapsed time, and the job's total", async (t) => {
@@ -1264,44 +1351,122 @@ test("security-scan.yml, Verify the candidate findings on OpenCode: its progress
   assert.equal(stepPhase("Verify the candidate findings on OpenCode"), "verification");
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the progress lines change no result and stop before the export", (t) => {
+test("security-scan.yml, Run the scan on OpenCode: the progress lines change no result, and none is printed and no session read once the export begins", async (t) => {
   const quiet = scan(t, { served: [1] });
-  // An answer two seconds late, with a line each second.
-  const r = scan(t, { answer: { ...ANSWER, delay: 2 }, served: [1], progress: 1 });
+  // An answer two seconds late and an export that takes three, with a
+  // line each second.
+  const r = await scanKilledWith(scanSetup(t, { answer: { ...ANSWER, delay: 2 }, served: [1], status: [BUSY], exportDelay: 3, progress: 1 }), Infinity);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const lines = r.stdout.split("\n");
-  const progress = lines.filter((l) => l.startsWith("progress: "));
-  assert.ok(progress.length >= 1, r.stdout);
-  for (const line of progress) assert.match(line, PROGRESS);
+  assert.ok(r.progress.length >= 1, r.stdout);
+  for (const line of r.progress) assert.match(line, PROGRESS);
   // The same result and the same text held for the model's log.
   assert.deepEqual(r.result, quiet.result);
   const summary = (x) => fs.readFileSync(path.join(x.temp, "run-log.summary"), "utf8");
   assert.equal(summary(r), summary(quiet));
-  // No line after the export: the summary comes after every line.
-  const lastProgress = lines.findLastIndex((l) => l.startsWith("progress: "));
-  assert.ok(lastProgress < lines.findIndex((l) => l.startsWith("subtype: ")), r.stdout);
-  // The reporter read the messages while the run went on.
-  assert.ok(r.requests.some((q) => q.request === "GET /session/ses_1/message"));
+  // Every line came before the export began, and so did every read of
+  // the session.
+  const exported = r.calls.find((c) => c.command === "export").at;
+  for (const at of r.times) assert.ok(at < exported, `${at} ${exported}\n${r.stdout}`);
+  const reads = r.requests.filter((q) => q.request.startsWith("GET "));
+  assert.ok(reads.length >= 2, JSON.stringify(reads));
+  for (const q of reads) assert.ok(q.at < exported, q.request);
   assert.equal(r.alive, false);
   assert.deepEqual(r.slept, []);
 });
 
-test("security-scan.yml: the four model runs share one progress reporter", () => {
-  const block = (name) => {
-    const script = stepScript(FILE, name);
-    const start = script.indexOf("# A line of progress a minute");
-    const end = script.indexOf("\n}\n", script.indexOf("progress_stop() {"));
-    assert.ok(start !== -1 && end !== -1, name);
-    return script.slice(start, end);
-  };
-  const steps = ["Run the scan", "Run the scan on OpenCode", "Verify the candidate findings", "Verify the candidate findings on OpenCode"];
-  for (const name of steps.slice(1)) assert.equal(block(name), block(steps[0]), name);
+test("security-scan.yml, Run the scan on OpenCode: the progress lines end when the step's shell is gone", async (t) => {
+  // Only the shell is killed: the loop finds it gone at its next line
+  // and ends, closing the log.
+  const r = await scanKilledWith(scanSetup(t, { answer: SLOW, served: [1], progress: 1 }), 1, { shell: true });
+  assert.ok(r.progress.length >= 1, r.stdout);
+  assert.ok(r.held !== null && r.held < 5000, `the log stayed open ${r.held} ms`);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a step that fails while the model runs stops its progress lines", (t) => {
+  // A refusal, then a wait that fails: the step ends there, the loop
+  // still running, a line due only every 10 s.
+  const s = scanSetup(t, { answer: [refused("after 4 s"), SLOW], progress: 10 });
+  // The server's start-up polls (sleep 1) still pass.
+  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(path.join(s.env.PATH.split(":")[0], "sleep"), `#!/bin/bash\n[ "$1" != 1 ] || exec "${realSleep}" 0.05\nexit 1\n`, { mode: 0o755 });
+  const begun = Date.now();
+  const r = s.finish(runStep(s.dir, s.script, s.env));
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // The trap stopped the loop: the step's output closed at once.
+  assert.ok(Date.now() - begun < 5000, `${Date.now() - begun} ms`);
+  assert.doesNotMatch(r.stdout, /^progress: /m);
+});
+
+test("security-scan.yml: the reporter is written once and sourced by each model run before it runs and before any EXIT trap", () => {
+  const text = workflow();
+  const writer = stepScript(FILE, "Write the progress reporter");
+  // Written from the workflow itself, never read from the checkout: the
+  // step's script is the heredoc and nothing else.
+  assert.match(writer, /^cat > "\$RUNNER_TEMP\/progress-reporter\.sh" <<'REPORTER'\n/);
+  assert.match(writer, /\nREPORTER\n$/);
+  assert.equal(writer.split("\nREPORTER\n").length, 2);
+  assert.equal(stepIf("Write the progress reporter"), stepIf("Write the model-error classifier"));
   // The format has constant labels only.
   assert.ok(
-    block(steps[0]).includes(
-      "printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\\n'",
+    writer.includes(
+      "printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_state=%s cli_attempt=%s cli_attempt_max=%s\\n'",
     ),
   );
-  assert.equal(stepPhase("Run the scan"), "scan");
-  assert.equal(stepPhase("Verify the candidate findings"), "verification");
+  for (const [step, phase, source] of [
+    ["Run the scan", "scan", "claude-code"],
+    ["Run the scan on OpenCode", "scan", "opencode"],
+    ["Verify the candidate findings", "verification", "claude-code"],
+    ["Verify the candidate findings on OpenCode", "verification", "opencode"],
+  ]) {
+    const script = stepScript(FILE, step);
+    const source_ = '. "$RUNNER_TEMP/progress-reporter.sh"';
+    assert.equal(script.split(`\n${source_}\n`).length, 2, step);
+    const at = script.indexOf(source_);
+    // Before the first model run (the CLI, or the first message) and
+    // before the lines start.
+    const model = ["/opt/agent-kit/claude -p", 'send_through "'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
+    assert.equal(model.length, 1, step);
+    assert.ok(at < model[0], step);
+    assert.ok(at < script.indexOf("\nprogress_start\n"), step);
+    const trap = script.search(/^trap /m);
+    assert.ok(trap !== -1 && at < trap, step);
+    assert.ok(script.includes(`\nprogress_source=${source}\n`), step);
+    assert.equal(stepPhase(step), phase);
+    assert.ok(text.indexOf("name: Write the progress reporter\n") < text.indexOf(`name: ${step}\n`), step);
+  }
+});
+
+test("security-scan.yml: the reporter's retry file, missing or written, puts nothing on stderr", (t) => {
+  const dir = tempDir(t);
+  const temp = path.join(dir, "runner-temp");
+  progressReporter(temp);
+  const r = runStep(
+    dir,
+    `. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source=claude-code
+started=$(date +%s)
+progress_retry 60
+progress_read
+echo "read: $progress_count $progress_waited $progress_waiting"
+rm -f "$progress_retries"
+progress_read
+echo "missing: $progress_count $progress_waited $progress_waiting"
+progress_running
+progress_read
+echo "again: $progress_count $progress_waited $progress_waiting"
+rm -f "$progress_retries"
+progress_start
+sleep 2
+progress_stop
+ls "$RUNNER_TEMP" | grep -c '\\.new$' || true
+`,
+    { RUNNER_TEMP: temp, PROGRESS_PHASE: "scan", AGENT_KIT_PROGRESS_INTERVAL: "1" },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stderr, "");
+  assert.match(r.stdout, /^read: 1 60 1$/m);
+  assert.match(r.stdout, /^missing: 0 0 0$/m);
+  assert.match(r.stdout, /^again: 0 0 0$/m);
+  assert.match(r.stdout, /^progress: phase=scan source=claude-code wrapper=running elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=0 retry_wait=0s cli_state=unknown cli_attempt=unknown cli_attempt_max=unknown$/m);
+  assert.match(r.stdout, /^0$/m);
 });

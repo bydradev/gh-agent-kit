@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { ghCalls, gitRepo, stubGh, tempDir } from "./helpers/server.mjs";
-import { modelErrorGuard, oneError, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
+import { modelErrorGuard, oneError, progressReporter, publicContentGuard, runStep, stepScript } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const settingsScript = stepScript(FILE, "Read the scan settings");
@@ -1133,15 +1133,17 @@ test("the notice counts the findings in the singular and plural, and says what w
 // The progress lines (issue 127) of the Claude Code runs, and the move from
 // the scan to the verification.
 const CLAUDE_PROGRESS =
-  /^progress: phase=(scan|verification) source=claude-code wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=\d+ retry_wait=\d+s cli_retries=unknown$/;
+  /^progress: phase=(scan|verification) source=claude-code wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=\d+ retry_wait=\d+s cli_state=unknown cli_attempt=unknown cli_attempt_max=unknown$/;
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
 
 // A Claude Code run step with the CLI a stub that answers each call in
 // turn, `delay` seconds late, and the step's sleep a stub that waits each
-// wait out for `wait` seconds; a line each second.
-function claudeRun(t, name, phase, replies, { wait = 0, startedAgo } = {}) {
+// wait out for `wait` seconds ("fail": fails at once); a line each
+// `interval` seconds.
+function claudeRun(t, name, phase, replies, { wait = 0, startedAgo, interval = 1 } = {}) {
   const r = runner(t);
   modelErrorGuard(r.temp, FILE);
+  progressReporter(r.temp);
   for (const f of ["scan-schema.json", "verify-schema.json", "claude-settings.json"]) r.write(f, "{}");
   const answers = path.join(r.dir, "answers.json");
   fs.writeFileSync(answers, JSON.stringify(replies));
@@ -1166,7 +1168,9 @@ setTimeout(() => {
   const slept = path.join(r.dir, "slept");
   fs.mkdirSync(bin);
   const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/bash\necho "$1" >> "${slept}"\nexec "${realSleep}" ${wait}\n`, { mode: 0o755 });
+  const waits = wait === "fail" ? "exit 1" : `exec "${realSleep}" ${wait}`;
+  fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/bash\necho "$1" >> "${slept}"\n${waits}\n`, { mode: 0o755 });
+  const begun = Date.now();
   const step = r.run(stepScript(FILE, name).replaceAll("/opt/agent-kit/claude", stub), {
     RESULT: path.join(r.temp, "result.json"),
     HELD: path.join(r.temp, "run-log"),
@@ -1177,12 +1181,14 @@ setTimeout(() => {
     KIT_SECURITY_EFFORT: "",
     KIT_SECURITY_MAX_TURNS: "80",
     PROGRESS_PHASE: phase,
-    AGENT_KIT_PROGRESS_INTERVAL: "1",
+    AGENT_KIT_PROGRESS_INTERVAL: String(interval),
     ...(startedAgo === undefined ? {} : { AGENT_KIT_STARTED: String(Math.floor(Date.now() / 1000) - startedAgo) }),
     PATH: `${bin}:${process.env.PATH}`,
   });
   return {
     ...step,
+    // The milliseconds from the step's start until its output closed.
+    took: Date.now() - begun,
     temp: r.temp,
     progress: step.stdout.split("\n").filter((l) => l.startsWith("progress: ")),
     slept: fs.existsSync(slept) ? fs.readFileSync(slept, "utf8").split("\n").filter(Boolean) : [],
@@ -1233,12 +1239,26 @@ for (const [name, phase] of [
       assert.match(line, CLAUDE_PROGRESS);
       return fieldsOf(line);
     });
-    assert.equal(fields[0].wrapper, "waiting", r.stdout);
+    // Before the rerun nothing is counted; once it is, it stays counted
+    // with its wait, a line falls in the wait, and the last is after it.
+    const first = fields.findIndex((f) => f.retries !== "0");
+    assert.notEqual(first, -1, r.stdout);
+    for (const f of fields.slice(0, first)) assert.deepEqual([f.wrapper, f.retry_wait], ["running", "0s"], r.stdout);
+    for (const f of fields.slice(first)) assert.deepEqual([f.retries, f.retry_wait], ["1", "60s"], r.stdout);
+    assert.ok(fields.slice(first).some((f) => f.wrapper === "waiting"), r.stdout);
     assert.equal(fields.at(-1).wrapper, "running", r.stdout);
-    for (const f of fields) {
-      assert.equal(f.retries, "1", r.stdout);
-      assert.equal(f.retry_wait, "60s", r.stdout);
-    }
+  });
+
+  test(`${name} (Claude Code): a step that fails while the CLI runs stops its progress lines`, (t) => {
+    // A first-turn overload, then a wait that fails: the step ends there,
+    // the loop still running, a line due only every 10 s.
+    const failed = { reply: { ...SUCCESS, subtype: "error_during_execution", is_error: true, num_turns: 1, result: "API Error: 529 Overloaded" }, exit: 1, delay: 0 };
+    const r = claudeRun(t, name, phase, [failed], { wait: "fail", interval: 10 });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.deepEqual(r.slept, ["60"]);
+    // The trap stopped the loop: the step's output closed at once.
+    assert.ok(r.took < 5000, `${r.took} ms`);
+    assert.equal(r.progress.length, 0, r.stdout);
   });
 }
 

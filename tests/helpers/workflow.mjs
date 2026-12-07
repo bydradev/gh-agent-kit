@@ -123,6 +123,21 @@ export function publicContentGuard(t, temp, baseFiles = {}, baseLinks = {}, exec
   return r;
 }
 
+// The security scan's "Write the progress reporter", run so that
+// RUNNER_TEMP (temp) holds the reporter its run steps source. Its result
+// is the step's.
+export function progressReporter(temp) {
+  fs.mkdirSync(temp, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "progress-reporter-"));
+  try {
+    const r = runStep(dir, stepScript("security-scan.yml", "Write the progress reporter"), { RUNNER_TEMP: temp });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // The workflow's "Write the model-error classifier", run so that RUNNER_TEMP
 // (temp) holds the classifier the run steps source. Its result is the step's.
 export function modelErrorGuard(temp, file = "pr-review.yml") {

@@ -1080,6 +1080,178 @@ jobs:
             printf '%s\n' "$class"
           }
           GUARD
+      # The progress lines of the scan's model runs, written into the
+      # run's temporary directory, never read from the checkout, and
+      # sourced by "Run the scan", "Verify the candidate findings" and
+      # their OpenCode steps, before the model runs and before any EXIT
+      # trap is set: with an EXIT trap set, bash 3.2.57 ends a step whose
+      # `.` of a missing file failed with status 0 (seen 2026-12-07).
+      #
+      # While the model runs, progress_start prints one line a minute
+      # straight to the job's log, so that a run the job's time limit
+      # cancels still shows how far it got: the phase (PROGRESS_PHASE, set
+      # in each step's env), the seconds since that step's run began
+      # (elapsed) and since the job's first model step began (total, from
+      # the step's started), whether the wrapper is running the model or
+      # waiting out a retry of its own, and that wrapper's retries and
+      # their waits in all. On OpenCode (progress_source=opencode, with
+      # the step's api, url and session) it also reads the session from
+      # the server: the steps the model has finished, the seconds since a
+      # part was last stored (since_event) and whether one was since the
+      # line before (model_progress), and the server's own retry state
+      # (cli_state, cli_attempt, and the highest attempt seen in the run,
+      # cli_attempt_max). Claude Code shows nothing until its run is over,
+      # so there these are unknown, as they are when the server cannot be
+      # read. Constant labels and numbers only: nothing the model, the
+      # pull request or the server says. The loop waits on a read from a
+      # FIFO nothing writes to, not on sleep, so that stopping it leaves no
+      # process holding the log open; progress_stop ends it once the
+      # model's run is over (on OpenCode, before the session export), the
+      # step's EXIT trap when the step ends first, and the loop itself when
+      # the step's shell is gone. It never fails the step: without its
+      # FIFO there are no lines. AGENT_KIT_PROGRESS_INTERVAL, the seconds
+      # between lines, is for the tests.
+      - name: Write the progress reporter
+        if: env.RUN != 'false'
+        run: |
+          cat > "$RUNNER_TEMP/progress-reporter.sh" <<'REPORTER'
+          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
+          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
+          progress_phase=${PROGRESS_PHASE:-unknown}
+          case $progress_phase in scan | verification) ;; *) progress_phase=unknown ;; esac
+          progress_source=unknown
+          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
+          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
+          reporter=""
+          # The wrapper's own retries, "count waits waiting": the count,
+          # their waits in all in s and 1 while one is waited out. Written
+          # whole and moved into place, so that the loop never reads half a
+          # file; read as zeros when it cannot be read.
+          progress_write() {
+            { printf '%s %s %s\n' "$1" "$2" "$3" > "$progress_retries.new" && mv -f "$progress_retries.new" "$progress_retries"; } 2>/dev/null || true
+          }
+          progress_read() {
+            progress_count=0 progress_waited=0 progress_waiting=0
+            read -r progress_count progress_waited progress_waiting 2>/dev/null < "$progress_retries" || true
+            case $progress_count in '' | *[!0-9]*) progress_count=0 ;; esac
+            case $progress_waited in '' | *[!0-9]*) progress_waited=0 ;; esac
+            [ "$progress_waiting" = 1 ] || progress_waiting=0
+          }
+          progress_write 0 0 0
+          # progress_retry with the wait in s before a retry's wait, and
+          # progress_running after it.
+          progress_retry() {
+            progress_read
+            progress_write "$((progress_count + 1))" "$((progress_waited + $1))" 1
+          }
+          progress_running() {
+            progress_read
+            progress_write "$progress_count" "$progress_waited" 0
+          }
+          # OpenCode: the steps finished in the session (step-finish parts)
+          # and a checksum of the assistant messages, "none" before the
+          # first; nothing when they cannot be read. The checksum moves
+          # when the server stores a part: 1.19.3 stores a text or
+          # reasoning part when it starts and when it ends and a tool part
+          # at each change of its state, and only publishes the text it
+          # streams in between (packages/opencode/src/session/processor.ts
+          # and session.ts, updatePartDelta, and
+          # packages/core/src/session/projector.ts, which stores
+          # PartUpdated only; read 2026-12-07).
+          progress_messages() {
+            local messages assistant
+            # A failed request is nothing, whatever body it came with.
+            messages=$(api --max-time 20 "$url/session/$session/message" 2>/dev/null) || return 1
+            assistant=$(jq -c 'if type == "array" then [.[] | select(.info?.role? == "assistant")] else error("not a list") end' \
+              <<<"$messages" 2>/dev/null) || return 1
+            [ -n "$assistant" ] || return 1
+            printf '%s ' "$(jq '[.[].parts[]? | select(.type? == "step-finish")] | length' <<<"$assistant")"
+            if [ "$assistant" = "[]" ]; then echo none; else printf '%s' "$assistant" | cksum; fi
+          }
+          # OpenCode: the session's state in the server's own retry loop,
+          # from GET /session/status (1.19.3: an object by session id, a
+          # session that is idle left out, and a state that is
+          # {"type":"idle"}, {"type":"busy"} or {"type":"retry",
+          # "attempt", "message", "next"}: packages/opencode/src/session/
+          # status.ts, read 2026-12-07, and a server's own answer the same
+          # day), as "idle 0", "busy 0" or "retry <attempt>"; any other
+          # state is "unknown". Only the type and the attempt are read,
+          # never the retry's message; nothing when it cannot be read.
+          progress_cli() {
+            local states
+            # A failed request is nothing, whatever body it came with.
+            states=$(api --max-time 20 "$url/session/status" 2>/dev/null) || return 1
+            jq -r --arg s "$session" '
+              if type != "object" then error("not an object") else
+                (.[$s] // {type: "idle"}) as $st
+                | if ($st | type) != "object" then "unknown unknown"
+                  elif $st.type == "idle" then "idle 0"
+                  elif $st.type == "busy" then "busy 0"
+                  elif $st.type == "retry" then
+                    "retry " + (($st.attempt | select(type == "number" and . >= 0 and . == floor and . < 1000000) | tostring) // "unknown")
+                  else "unknown unknown" end
+              end' <<<"$states" 2>/dev/null
+          }
+          progress_start() {
+            rm -f "$progress_wait" 2>/dev/null || true
+            mkfifo "$progress_wait" 2>/dev/null || return 0
+            (
+              set +e +o pipefail
+              exec 7<> "$progress_wait"
+              rm -f "$progress_wait"
+              begun=$(date +%s)
+              last_event=$begun
+              last_seen=none
+              attempt_max=unknown
+              while :; do
+                read -r -t "$progress_every" -u 7 _
+                kill -0 $$ 2>/dev/null || exit 0
+                now=$(date +%s)
+                case $progress_source in opencode | claude-code) ;; *) progress_source=unknown ;; esac
+                progress_read
+                wrapper=running
+                [ "$progress_waiting" != 1 ] || wrapper=waiting
+                total=unknown
+                case ${started:-} in '' | *[!0-9]*) ;; *) total="$((now - started))s" ;; esac
+                turns=unknown since=unknown moved=unknown state=unknown attempt=unknown
+                if [ "$progress_source" = opencode ]; then
+                  seen=""
+                  if polled=$(progress_messages) && [ -n "$polled" ]; then
+                    read -r turns seen <<<"$polled"
+                  fi
+                  case $turns in '' | *[!0-9]*) turns=unknown ;; esac
+                  if [ "$turns" != unknown ] && [ -n "$seen" ]; then
+                    moved=no
+                    if [ "$seen" != "$last_seen" ]; then
+                      moved=yes
+                      last_event=$now
+                      last_seen=$seen
+                    fi
+                    since="$((now - last_event))s"
+                  fi
+                  read -r state attempt <<<"$(progress_cli)"
+                  case $state in idle | busy | retry) ;; *) state=unknown ;; esac
+                  case $attempt in '' | *[!0-9]*) attempt=unknown ;; esac
+                  [ "$state" != unknown ] || attempt=unknown
+                  if [ "$state" != unknown ] && [ "$attempt_max" = unknown ]; then attempt_max=0; fi
+                  if [ "$attempt" != unknown ] && [ "$attempt" -gt "$attempt_max" ]; then attempt_max=$attempt; fi
+                fi
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$total" \
+                  "$turns" "$since" "$moved" "$progress_count" "$progress_waited" "$state" "$attempt" "$attempt_max"
+              done
+            ) &
+            reporter=$!
+          }
+          # The loop stopped and waited for; nothing when it is not running.
+          progress_stop() {
+            if [ -n "$reporter" ]; then
+              kill "$reporter" 2>/dev/null || true
+              wait "$reporter" 2>/dev/null || true
+              reporter=""
+            fi
+          }
+          REPORTER
       # The CLI the review and triage workflows pin, run directly as
       # pr-review.yml's "Install Claude Code" step says. Same pinned
       # release, checked against the same signed manifest's checksum;
@@ -1210,98 +1382,15 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          # The progress lines (see "Write the progress reporter"): Claude
+          # Code's --output-format json gives nothing until the run is over,
+          # so they show the phase, the times and the wrapper's own retries.
+          . "$RUNNER_TEMP/progress-reporter.sh"
+          progress_source=claude-code
           # The start of the job's first model step, as the OpenCode steps
           # keep it, for the progress lines' total.
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
-          # The CLI's --output-format json gives nothing until the run is
-          # over, so the progress lines' turns and the time since the model's
-          # last event are unknown.
-          progress_source=claude-code
-          progress_poll() { return 1; }
-          # A line of progress a minute while the model runs, straight to the
-          # job's log, so that a run the job's time limit cancels still shows
-          # how far it got: the phase, the seconds since this step's run
-          # began (elapsed) and since the job's first model step began
-          # (total), whether the wrapper is running the model or waiting to
-          # retry, the steps the model has finished and the seconds since
-          # its messages last changed (unknown where the runner cannot be
-          # asked), whether they changed since the line before
-          # (model_progress), and the wrapper's own retries and their waits
-          # so far. The CLI's own retries are not seen (cli_retries=unknown).
-          # Constant labels and numbers only: nothing the model, the pull
-          # request or the server says. The loop waits on a read from a FIFO
-          # nothing writes to, not on sleep, so that stopping it leaves no
-          # process holding the log open; it stops once the model's run is
-          # over (on OpenCode, before the session export), when the step
-          # ends and when the step's shell is gone. It never
-          # fails the step: without its FIFO there are no lines.
-          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
-          # the tests.
-          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
-          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
-          progress_phase=${PROGRESS_PHASE:-unknown}
-          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
-          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
-          reporter=""
-          echo "0 0 0" > "$progress_retries" || true
-          # The wrapper's own retries: the count, their waits in all and
-          # whether one is being waited out. progress_retry is called with
-          # the wait in s before it, and progress_running after it.
-          progress_retry() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
-          }
-          progress_running() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$count $waited 0" > "$progress_retries" || true
-          }
-          progress_start() {
-            rm -f "$progress_wait"
-            mkfifo "$progress_wait" 2>/dev/null || return 0
-            (
-              set +e +o pipefail
-              exec 7<> "$progress_wait"
-              rm -f "$progress_wait"
-              begun=$(date +%s)
-              last_event=$begun
-              last_seen=none
-              while :; do
-                read -r -t "$progress_every" -u 7 _
-                kill -0 $$ 2>/dev/null || exit 0
-                now=$(date +%s)
-                count=0 waited=0 waiting=0
-                read -r count waited waiting < "$progress_retries"
-                wrapper=running
-                [ "$waiting" != 1 ] || wrapper=waiting
-                turns=unknown since=unknown moved=unknown
-                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
-                  read -r turns seen <<<"$polled"
-                  moved=no
-                  if [ "$seen" != "$last_seen" ]; then
-                    moved=yes
-                    last_event=$now
-                    last_seen=$seen
-                  fi
-                  since="$((now - last_event))s"
-                fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
-                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
-                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
-              done
-            ) &
-            reporter=$!
-          }
-          # The loop stopped and waited for; nothing when it is not running.
-          progress_stop() {
-            if [ -n "$reporter" ]; then
-              kill "$reporter" 2>/dev/null || true
-              wait "$reporter" 2>/dev/null || true
-              reporter=""
-            fi
-          }
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -1453,103 +1542,11 @@ jobs:
             exit 1
           fi
           echo "variant: ${KIT_SECURITY_EFFORT:-none, so the model default applies}"
-          # The progress lines' view of the run: the steps finished in the
-          # session (step-finish parts) and a checksum of the assistant
-          # messages, which changes with each part, tool state or streamed
-          # text the server records; "none" before the first. Nothing when
-          # the messages cannot be read. Neither is printed but as a count.
+          # The progress lines (see "Write the progress reporter"), sourced
+          # before the EXIT trap below is set; on OpenCode they also read
+          # the session from the server.
+          . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=opencode
-          progress_poll() {
-            local assistant
-            assistant=$(api --max-time 20 "$url/session/$session/message" \
-              | jq -c 'if type == "array" then [.[] | select(.info?.role? == "assistant")] else error("not a list") end') || return 1
-            [ -n "$assistant" ] || return 1
-            printf '%s ' "$(jq '[.[].parts[]? | select(.type? == "step-finish")] | length' <<<"$assistant")"
-            if [ "$assistant" = "[]" ]; then echo none; else printf '%s' "$assistant" | cksum; fi
-          }
-          # A line of progress a minute while the model runs, straight to the
-          # job's log, so that a run the job's time limit cancels still shows
-          # how far it got: the phase, the seconds since this step's run
-          # began (elapsed) and since the job's first model step began
-          # (total), whether the wrapper is running the model or waiting to
-          # retry, the steps the model has finished and the seconds since
-          # its messages last changed (unknown where the runner cannot be
-          # asked), whether they changed since the line before
-          # (model_progress), and the wrapper's own retries and their waits
-          # so far. The CLI's own retries are not seen (cli_retries=unknown).
-          # Constant labels and numbers only: nothing the model, the pull
-          # request or the server says. The loop waits on a read from a FIFO
-          # nothing writes to, not on sleep, so that stopping it leaves no
-          # process holding the log open; it stops once the model's run is
-          # over (on OpenCode, before the session export), when the step
-          # ends and when the step's shell is gone. It never
-          # fails the step: without its FIFO there are no lines.
-          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
-          # the tests.
-          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
-          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
-          progress_phase=${PROGRESS_PHASE:-unknown}
-          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
-          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
-          reporter=""
-          echo "0 0 0" > "$progress_retries" || true
-          # The wrapper's own retries: the count, their waits in all and
-          # whether one is being waited out. progress_retry is called with
-          # the wait in s before it, and progress_running after it.
-          progress_retry() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
-          }
-          progress_running() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$count $waited 0" > "$progress_retries" || true
-          }
-          progress_start() {
-            rm -f "$progress_wait"
-            mkfifo "$progress_wait" 2>/dev/null || return 0
-            (
-              set +e +o pipefail
-              exec 7<> "$progress_wait"
-              rm -f "$progress_wait"
-              begun=$(date +%s)
-              last_event=$begun
-              last_seen=none
-              while :; do
-                read -r -t "$progress_every" -u 7 _
-                kill -0 $$ 2>/dev/null || exit 0
-                now=$(date +%s)
-                count=0 waited=0 waiting=0
-                read -r count waited waiting < "$progress_retries"
-                wrapper=running
-                [ "$waiting" != 1 ] || wrapper=waiting
-                turns=unknown since=unknown moved=unknown
-                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
-                  read -r turns seen <<<"$polled"
-                  moved=no
-                  if [ "$seen" != "$last_seen" ]; then
-                    moved=yes
-                    last_event=$now
-                    last_seen=$seen
-                  fi
-                  since="$((now - last_event))s"
-                fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
-                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
-                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
-              done
-            ) &
-            reporter=$!
-          }
-          # The loop stopped and waited for; nothing when it is not running.
-          progress_stop() {
-            if [ -n "$reporter" ]; then
-              kill "$reporter" 2>/dev/null || true
-              wait "$reporter" 2>/dev/null || true
-              reporter=""
-            fi
-          }
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.
@@ -1929,98 +1926,15 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          # The progress lines (see "Write the progress reporter"): Claude
+          # Code's --output-format json gives nothing until the run is over,
+          # so they show the phase, the times and the wrapper's own retries.
+          . "$RUNNER_TEMP/progress-reporter.sh"
+          progress_source=claude-code
           # The start of the job's first model step, as the OpenCode steps
           # keep it, for the progress lines' total.
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
-          # The CLI's --output-format json gives nothing until the run is
-          # over, so the progress lines' turns and the time since the model's
-          # last event are unknown.
-          progress_source=claude-code
-          progress_poll() { return 1; }
-          # A line of progress a minute while the model runs, straight to the
-          # job's log, so that a run the job's time limit cancels still shows
-          # how far it got: the phase, the seconds since this step's run
-          # began (elapsed) and since the job's first model step began
-          # (total), whether the wrapper is running the model or waiting to
-          # retry, the steps the model has finished and the seconds since
-          # its messages last changed (unknown where the runner cannot be
-          # asked), whether they changed since the line before
-          # (model_progress), and the wrapper's own retries and their waits
-          # so far. The CLI's own retries are not seen (cli_retries=unknown).
-          # Constant labels and numbers only: nothing the model, the pull
-          # request or the server says. The loop waits on a read from a FIFO
-          # nothing writes to, not on sleep, so that stopping it leaves no
-          # process holding the log open; it stops once the model's run is
-          # over (on OpenCode, before the session export), when the step
-          # ends and when the step's shell is gone. It never
-          # fails the step: without its FIFO there are no lines.
-          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
-          # the tests.
-          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
-          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
-          progress_phase=${PROGRESS_PHASE:-unknown}
-          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
-          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
-          reporter=""
-          echo "0 0 0" > "$progress_retries" || true
-          # The wrapper's own retries: the count, their waits in all and
-          # whether one is being waited out. progress_retry is called with
-          # the wait in s before it, and progress_running after it.
-          progress_retry() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
-          }
-          progress_running() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$count $waited 0" > "$progress_retries" || true
-          }
-          progress_start() {
-            rm -f "$progress_wait"
-            mkfifo "$progress_wait" 2>/dev/null || return 0
-            (
-              set +e +o pipefail
-              exec 7<> "$progress_wait"
-              rm -f "$progress_wait"
-              begun=$(date +%s)
-              last_event=$begun
-              last_seen=none
-              while :; do
-                read -r -t "$progress_every" -u 7 _
-                kill -0 $$ 2>/dev/null || exit 0
-                now=$(date +%s)
-                count=0 waited=0 waiting=0
-                read -r count waited waiting < "$progress_retries"
-                wrapper=running
-                [ "$waiting" != 1 ] || wrapper=waiting
-                turns=unknown since=unknown moved=unknown
-                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
-                  read -r turns seen <<<"$polled"
-                  moved=no
-                  if [ "$seen" != "$last_seen" ]; then
-                    moved=yes
-                    last_event=$now
-                    last_seen=$seen
-                  fi
-                  since="$((now - last_event))s"
-                fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
-                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
-                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
-              done
-            ) &
-            reporter=$!
-          }
-          # The loop stopped and waited for; nothing when it is not running.
-          progress_stop() {
-            if [ -n "$reporter" ]; then
-              kill "$reporter" 2>/dev/null || true
-              wait "$reporter" 2>/dev/null || true
-              reporter=""
-            fi
-          }
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
@@ -2153,103 +2067,11 @@ jobs:
             exit 1
           fi
           echo "variant: ${KIT_SECURITY_EFFORT:-none, so the model default applies}"
-          # The progress lines' view of the run: the steps finished in the
-          # session (step-finish parts) and a checksum of the assistant
-          # messages, which changes with each part, tool state or streamed
-          # text the server records; "none" before the first. Nothing when
-          # the messages cannot be read. Neither is printed but as a count.
+          # The progress lines (see "Write the progress reporter"), sourced
+          # before the EXIT trap below is set; on OpenCode they also read
+          # the session from the server.
+          . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=opencode
-          progress_poll() {
-            local assistant
-            assistant=$(api --max-time 20 "$url/session/$session/message" \
-              | jq -c 'if type == "array" then [.[] | select(.info?.role? == "assistant")] else error("not a list") end') || return 1
-            [ -n "$assistant" ] || return 1
-            printf '%s ' "$(jq '[.[].parts[]? | select(.type? == "step-finish")] | length' <<<"$assistant")"
-            if [ "$assistant" = "[]" ]; then echo none; else printf '%s' "$assistant" | cksum; fi
-          }
-          # A line of progress a minute while the model runs, straight to the
-          # job's log, so that a run the job's time limit cancels still shows
-          # how far it got: the phase, the seconds since this step's run
-          # began (elapsed) and since the job's first model step began
-          # (total), whether the wrapper is running the model or waiting to
-          # retry, the steps the model has finished and the seconds since
-          # its messages last changed (unknown where the runner cannot be
-          # asked), whether they changed since the line before
-          # (model_progress), and the wrapper's own retries and their waits
-          # so far. The CLI's own retries are not seen (cli_retries=unknown).
-          # Constant labels and numbers only: nothing the model, the pull
-          # request or the server says. The loop waits on a read from a FIFO
-          # nothing writes to, not on sleep, so that stopping it leaves no
-          # process holding the log open; it stops once the model's run is
-          # over (on OpenCode, before the session export), when the step
-          # ends and when the step's shell is gone. It never
-          # fails the step: without its FIFO there are no lines.
-          # AGENT_KIT_PROGRESS_INTERVAL, the seconds between lines, is for
-          # the tests.
-          progress_every=${AGENT_KIT_PROGRESS_INTERVAL:-60}
-          case $progress_every in '' | *[!0-9]* | 0) progress_every=60 ;; esac
-          progress_phase=${PROGRESS_PHASE:-unknown}
-          progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
-          progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
-          reporter=""
-          echo "0 0 0" > "$progress_retries" || true
-          # The wrapper's own retries: the count, their waits in all and
-          # whether one is being waited out. progress_retry is called with
-          # the wait in s before it, and progress_running after it.
-          progress_retry() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$((count + 1)) $((waited + $1)) 1" > "$progress_retries" || true
-          }
-          progress_running() {
-            local count=0 waited=0 waiting=0
-            read -r count waited waiting < "$progress_retries" || true
-            echo "$count $waited 0" > "$progress_retries" || true
-          }
-          progress_start() {
-            rm -f "$progress_wait"
-            mkfifo "$progress_wait" 2>/dev/null || return 0
-            (
-              set +e +o pipefail
-              exec 7<> "$progress_wait"
-              rm -f "$progress_wait"
-              begun=$(date +%s)
-              last_event=$begun
-              last_seen=none
-              while :; do
-                read -r -t "$progress_every" -u 7 _
-                kill -0 $$ 2>/dev/null || exit 0
-                now=$(date +%s)
-                count=0 waited=0 waiting=0
-                read -r count waited waiting < "$progress_retries"
-                wrapper=running
-                [ "$waiting" != 1 ] || wrapper=waiting
-                turns=unknown since=unknown moved=unknown
-                if polled=$(progress_poll 2>/dev/null) && [ -n "$polled" ]; then
-                  read -r turns seen <<<"$polled"
-                  moved=no
-                  if [ "$seen" != "$last_seen" ]; then
-                    moved=yes
-                    last_event=$now
-                    last_seen=$seen
-                  fi
-                  since="$((now - last_event))s"
-                fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%ss turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_retries=unknown\n' \
-                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$((now - started))" \
-                  "$turns" "$since" "$moved" "${count:-0}" "${waited:-0}"
-              done
-            ) &
-            reporter=$!
-          }
-          # The loop stopped and waited for; nothing when it is not running.
-          progress_stop() {
-            if [ -n "$reporter" ]; then
-              kill "$reporter" 2>/dev/null || true
-              wait "$reporter" 2>/dev/null || true
-              reporter=""
-            fi
-          }
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.

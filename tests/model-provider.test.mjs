@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { MARK, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
+import { oneError, progressReporter, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const JOBS = [
   {
@@ -130,6 +130,7 @@ for (const job of JOBS) {
       fs.mkdirSync(path.join(temp, "scan-input"), { recursive: true });
       if (job.file === "security-scan.yml") publicContentGuard(t, temp);
       modelErrorGuard(temp, job.file);
+      if (job.file === "security-scan.yml") progressReporter(temp);
       // state: the server's state file, a string as it is.
       if (state) fs.writeFileSync(path.join(temp, "agent-kit-state.json"), typeof state === "string" ? state : JSON.stringify(state));
       for (const f of ["scan-schema.json", "verify-schema.json", "claude-settings.json"]) {
