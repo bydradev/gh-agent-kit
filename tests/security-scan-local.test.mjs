@@ -1031,6 +1031,45 @@ test("a capacity refusal waits as the workflow waits, and stops when the wait wo
   assert.deepEqual(slept, [60, 120]);
 });
 
+test("a passing error's carry-on stops on the time budget once the time gone leaves no room for the wait, as the workflow's does", async (t) => {
+  // The carry-on flow, through the module, with the waits recorded and the
+  // warnings caught: 15 minutes less the 300 s reserve leaves 600 s from
+  // the start; 450 s gone leaves 150, enough for 60 and 120 s but not 180
+  // (the workflow's `late` case in tests/helpers/model-errors.mjs).
+  const dir = tempDir(t);
+  const failing = { status: 200, body: { info: { role: "assistant", error: PASSING[0][1] }, parts: [] } };
+  const oc = opencodeServerStub(dir, { answers: [failing], session: SESSION });
+  const work = path.join(dir, "work");
+  fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
+  const slept = [];
+  const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 15 };
+  const args = { cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA };
+  let stderr = "";
+  const write = process.stderr.write;
+  process.stderr.write = (chunk, ...rest) => {
+    stderr += String(chunk);
+    return write.call(process.stderr, chunk, ...rest);
+  };
+  try {
+    await assert.rejects(
+      local.runOpencode({ ...args, started: Math.floor(Date.now() / 1000) - 450, sleep: async (s) => slept.push(s) }),
+      (e) => e instanceof local.Incomplete && e.message.endsWith("; cause: time budget"),
+    );
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.deepEqual(slept, [60, 120]);
+  assert.ok(
+    stderr
+      .split("\n")
+      .includes(
+        "warning: OpenCode Go's request failed (provider overload or server error), and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error",
+      ),
+    stderr,
+  );
+  assert.ok(!stderr.split("\n").some((l) => l.startsWith("warning:") && l.includes(MARK)), stderr);
+});
+
 test("a message request waits for the answer however late it comes, without fetch's 300 s limit", async (t) => {
   // Node's fetch() gives up when response headers take over 300 s (Undici's
   // headersTimeout), and OpenCode answers a message only when the model's
@@ -1111,8 +1150,11 @@ function classesAlike(t, inputs) {
 // expressions (Oniguruma) read otherwise than JavaScript's would: \b by
 // Unicode word characters, . across \r and U+2028 but not \n, a character
 // beyond the BMP, a lookahead, and ascii_downcase, which leaves the Kelvin
-// sign and a dotted capital I as they are.
+// sign and a dotted capital I as they are. Oniguruma's word characters are
+// not JavaScript's \p{N}: an other number (⁴, ①) is not one, an
+// Alphabetic symbol (Ⓐ, ⓐ) and ² ³ ¹ ¼ ½ ¾ are.
 const ERROR_TEXTS = [
+  "Error 503\u2460", "\u24d0429 slow", "HTTP 429\u2074", "API Error: 401\u2075 bad", "429\u24b6", "503\u00bd", "\u00b9429", "rate limit \u2463",
   MARK, "", "Service Unavailable", "API Error: 529 Overloaded", "API Error: Request rejected (429)", "Too many requests", "Rate-Limit", "RATE LIMIT",
   "rate\rlimit", "rate limit", "rate\u{1F600}limit", "rate\nlimit", "429é", "é429", "x429", "429²", "429‍", "429_", "error 429.", "429́",
   "Invalid API key", "api Key", "İnvalid credential", "API Error: 401 x", "API Error 4011", "api error: 4291", "api error: 429 x", "API Error: 408",
@@ -1219,6 +1261,9 @@ test("the command reads a capacity refusal's wait as the workflow's refusal_paus
     { info: { error: "at capacity (after 16 sé)" } },
     { info: { error: "at capacity (after 16 s_)" } },
     { info: { error: "at capacity (after 16 s·)" } },
+    { info: { error: "at capacity (after 16 s\u2460)" } },
+    { info: { error: "at capacity (after 16 s\u24b6)" } },
+    { info: { error: "at capacity (after 16 s\u00b2)" } },
     { info: { error: "AT CAPACITY (after 16 s)" } },
     { info: { error: { name: "APIError" } } },
     { info: { error: false } },

@@ -1180,9 +1180,15 @@ function printSummary(result, costLabel, reasoning = false) {
 // the provider's or the model's text. Tests run both on the same errors.
 
 // The classifier's patterns, as the workflow writes them in jq. Oniguruma,
-// jq's regular expressions, takes \b by Unicode word characters (letters,
-// marks, numbers and connector punctuation) and . for any character but a
-// newline; JavaScript's \b and . do neither, so each is rewritten.
+// jq's regular expressions, takes \b by its Unicode word characters and .
+// for any character but a newline; JavaScript's \b and . do neither, so each
+// is rewritten. Its word characters are Alphabetic, marks, decimal digits
+// and connector punctuation, and ² ³ ¹ ¼ ½ ¾: not the other numbers (⁴,
+// ①), and the Alphabetic symbols (Ⓐ) included. Measured on every code
+// point through jq 1.7.1's match("\\w") on macOS and on Ubuntu 24.04
+// (libonig5 6.9.9), 2026-12-07; the two differ from this class only in
+// characters Unicode added after 15.0, which Node knows and Oniguruma 6.9.9
+// does not.
 export const MODEL_ERROR_PATTERNS = {
   capacity: "ttft_admission_refused|at capacity",
   apiKey: "api error:? 40[123]\\b",
@@ -1194,7 +1200,7 @@ export const MODEL_ERROR_PATTERNS = {
     "\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error",
   turns: "max(imum)?.?turns|turn limit",
 };
-const ONIG_WORD = "[\\p{L}\\p{M}\\p{N}\\p{Pc}]";
+const ONIG_WORD = "[\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\u00b2\\u00b3\\u00b9\\u00bc-\\u00be]";
 export const onigRegExp = (pattern) =>
   new RegExp(
     pattern
