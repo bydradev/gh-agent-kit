@@ -1116,12 +1116,13 @@ export function coverage({ run, base, head }) {
 }
 
 // ---------------------------------------------------------------------------
-// The model's environment: an empty home and configuration of its own, no
-// GitHub token, nothing else of the user's but PATH, and of PATH only its
-// absolute directories outside the work directory (which holds the
-// checkout) and the user's repository: a relative entry would resolve in
-// the checkout the head wrote, and one in the repository holds files the
-// head may have written.
+// The model's environment: a new home and configuration of its own (empty
+// but for OpenCode's seed, which skips its plugin install: see
+// seedOpencodeHome), no GitHub token, nothing else of the user's but PATH,
+// and of PATH only its absolute directories outside the work directory
+// (which holds the checkout) and the user's repository: a relative entry
+// would resolve in the checkout the head wrote, and one in the repository
+// holds files the head may have written.
 
 // Entries are compared as the disk names them (canon), so a link to a
 // directory, or another case of its name on a disk that folds case, is the
@@ -1150,6 +1151,21 @@ export function modelEnv(work, extra = {}) {
     CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
     ...extra,
   };
+}
+
+// The seed the workflow's OpenCode steps write into the home, before the
+// CLI first loads its configuration there (the model listing). It exists
+// only to skip OpenCode's install of @opencode-ai/plugin (unused here),
+// which blocks its server for a minute or more (#153): 1.19.3 skips it
+// when the configuration folder has a node_modules and a lock whose root
+// names the package, by name only, so the version does not matter
+// (packages/core/src/npm.ts, read 2026-12-07).
+export const OPENCODE_LOCK = '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}\n';
+export function seedOpencodeHome(env) {
+  const dir = path.join(env.XDG_CONFIG_HOME, "opencode");
+  fs.mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "package-lock.json"), OPENCODE_LOCK);
+  return env;
 }
 
 const prompt = ({ repo, pr, input, verify, candidates, opencode }) =>
@@ -1640,6 +1656,7 @@ export async function runOpencode({
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_API_KEY: keys.OPENCODE_API_KEY,
   });
+  seedOpencodeHome(isolated);
   const list = JSON.stringify({
     provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });

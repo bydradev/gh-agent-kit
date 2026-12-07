@@ -63,6 +63,7 @@ export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, mod
     calls: path.join(dir, "calls.jsonl"),
     modelsSeen: path.join(dir, "models-env"),
     modelsArgv: path.join(dir, "models-args"),
+    seeds: path.join(dir, "seeds.jsonl"),
   };
   const all = runs ?? [{ events, exit }];
   all.forEach((run, i) => {
@@ -83,6 +84,20 @@ export function opencodeStub(dir, { events, exit = 0, runs, models = MODELS, mod
   fs.writeFileSync(
     stub,
     `#!/bin/bash
+# What the configuration folder holds as the call starts (SEEDED).
+seed="$XDG_CONFIG_HOME/opencode"
+if [ -n "$XDG_CONFIG_HOME" ] && [ -d "$seed/node_modules" ]; then
+  entries=$(ls -A "$seed/node_modules" | jq -Rcs 'split("\\n") | map(select(. != ""))')
+else
+  entries=null
+fi
+if [ -n "$XDG_CONFIG_HOME" ] && [ -f "$seed/package-lock.json" ]; then
+  lock=$(jq -Rs . < "$seed/package-lock.json")
+else
+  lock=null
+fi
+jq -cn --arg command "$1" --argjson node_modules "$entries" --argjson lock "$lock" \\
+  '{command: $command, seed: {node_modules: $node_modules, lock: $lock}}' >> "${files.seeds}"
 if [ "$1" = models ]; then
   env > "${files.modelsSeen}"
   printf '%s\\n' "$@" > "${files.modelsArgv}"
@@ -122,6 +137,8 @@ export function recorded(files) {
     modelsEnv,
     modelsArgs: lines(files.modelsArgv),
     modelsConfig: modelsEnv ? JSON.parse(modelsEnv.OPENCODE_CONFIG_CONTENT) : null,
+    // Each call's command and what its configuration folder held then.
+    seeds: (lines(files.seeds) ?? []).map((l) => JSON.parse(l)),
   };
 }
 
@@ -153,6 +170,26 @@ export function ownEnvNames(env) {
     .filter((name) => !PLATFORM_ENV.has(name))
     .sort();
 }
+
+// What an OpenCode run of the kit finds in its configuration folder when
+// the CLI starts (#153): an empty node_modules and this lock, which skip
+// 1.19.3's install of @opencode-ai/plugin. Held here as written, apart
+// from the workflows and the command that write it.
+export const SEED_LOCK = '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}\n';
+export const SEEDED = { node_modules: [], lock: SEED_LOCK };
+
+// Source for a stub CLI: seedState(env), what $XDG_CONFIG_HOME/opencode
+// holds as it starts (node_modules' entries and the lock's text, each null
+// when missing), to compare with SEEDED.
+export const SEED_STATE = `
+function seedState(env) {
+  const dir = path.join(env.XDG_CONFIG_HOME || "/nonexistent", "opencode");
+  let node_modules = null, lock = null;
+  try { node_modules = fs.readdirSync(path.join(dir, "node_modules")); } catch {}
+  try { lock = fs.readFileSync(path.join(dir, "package-lock.json"), "utf8"); } catch {}
+  return { node_modules, lock };
+}
+`;
 
 // Source for a stub CLI: snapshot(dir), the tree a model would read there
 // (each path to its content, "symlink -> target" or "dir", .git marked
@@ -239,6 +276,7 @@ const path = require("node:path");
 const spec = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
 const record = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
 ${SNAPSHOT}
+${SEED_STATE}
 // Answers count across runs (the scan's server, then the verification's).
 const counter = ${JSON.stringify(path.join(dir, "opencode-asked"))};
 const nextAnswer = () => {
@@ -261,7 +299,7 @@ const print = (text) => {
 };
 const [command, ...rest] = process.argv.slice(2);
 record({ command, args: rest, env: process.env, cwd: process.cwd(), pid: process.pid,
-  tree: command === "serve" ? snapshot(process.cwd()) : undefined, home: listHome(process.env.HOME) });
+  tree: command === "serve" ? snapshot(process.cwd()) : undefined, home: listHome(process.env.HOME), seed: seedState(process.env) });
 if (command === "--version") {
   process.stdout.write(spec.version + "\\n");
 } else if (command === "models") {

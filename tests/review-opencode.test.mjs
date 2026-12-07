@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, SEEDED, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -380,6 +380,16 @@ test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and a
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_MODELS_FETCH, "1");
   assert.equal(r.modelsEnv.GH_TOKEN, "");
+});
+
+// #153: the listing and the run start with the configuration folder
+// seeded, so OpenCode does not install @opencode-ai/plugin and block its
+// server.
+test("pr-review.yml, Run the review on OpenCode: the CLI starts with the plugin install's state seeded", (t) => {
+  const r = run(t);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.seeds.map((s) => s.command), ["models", "run"]);
+  for (const s of r.seeds) assert.deepEqual(s.seed, SEEDED, s.command);
 });
 
 test("pr-review.yml, Run the review on OpenCode: an effort level is a variant the model offers", (t) => {

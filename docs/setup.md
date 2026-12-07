@@ -651,8 +651,9 @@ allows (all read 2026-10-26 unless a date is given):
 - Its configuration is given inline, which outranks a project's own
   ([config](https://opencode.ai/docs/config/)); the checkout's settings,
   `.claude` directory and instruction files are not loaded; its home and
-  data directories are an empty directory under the runner's temp
-  directory. The checkout's `.opencode` directory, `opencode.json` and
+  data directories are a new directory under the runner's temp
+  directory, empty but for the seed that skips the plugin install (below).
+  The checkout's `.opencode` directory, `opencode.json` and
   `opencode.jsonc` are removed before the CLI runs: 1.19.3 imports the
   plugins they name even when told to ignore the project's configuration,
   which would run the checkout's code beside the Go key (tried on
@@ -818,9 +819,30 @@ allows (all read 2026-10-26 unless a date is given):
   either runner.
 - The run log's `cost_usd (Go prices)` and `tokens` lines are OpenCode's
   own figures at Go's prices.
-- OpenCode installs its plugin package from npm into its own config
-  directory in the background on each run; no setting was found to turn
-  that off. It loads no plugin from there, so none of it runs.
+- Left to itself, OpenCode installs its plugin package,
+  `@opencode-ai/plugin`, from npm into its own config directory in the
+  background on each run, inside its server, which answers nothing while
+  the install runs: 90 seconds to
+  7 minutes on macOS (arm64) and about 70 seconds in a Linux (arm64)
+  container with 2 CPUs, measured on 2026-12-07
+  ([#153](https://github.com/bydradev/gh-agent-kit/issues/153)). No
+  setting turns it off (`OPENCODE_PURE` does not). The kit uses none of
+  the package, so each run (the scan's two steps, the review, triage and
+  the local scan command) writes, before the CLI first loads its
+  configuration, an empty `config/opencode/node_modules` and a
+  `config/opencode/package-lock.json` whose root names the package as a
+  dependency. These exist only to skip
+  the install: 1.19.3 installs only when `node_modules` is missing or a
+  dependency it declares is missing from the lock's root, comparing names
+  only, so the version written (`*`) does not matter
+  (`packages/opencode/src/config/config.ts` and `packages/core/src/npm.ts`
+  at OpenCode's tag v1.19.3, read 2026-12-07). The seed as written, with
+  `*`, was run against the real 1.19.3 CLI on 2026-12-07 on macOS (arm64)
+  and in a Linux (arm64) container: the server answered every status
+  request for two minutes, nothing was downloaded or installed, and a
+  real model task completed in 9 seconds.
+  It loads no plugin from there, so nothing runs from the seed. Check the
+  seed again when the pin moves.
 
 Measured on 2026-10-28, in Go's peak hours, on DeepSeek V4.1 Flash with no
 effort setting and the pinned releases, for kit pull request 23 (two
@@ -1097,7 +1119,8 @@ attributes apply as they do on a runner. The user's repository is only
 read as an object store and fetched into; its worktree and index are
 untouched. The model gets the workflow's prompt, schemas, turn limit and
 tools (`Read`, `Grep` and `Glob` only), in an empty home and configuration
-of its own, with no GitHub token and nothing of the user's environment but
+of its own (on OpenCode, empty but for the seed that skips its plugin
+install, as on a runner: see *OpenCode CLI*), with no GitHub token and nothing of the user's environment but
 the absolute `PATH` directories outside the scan's working directory and
 the user's repository. The command finds the CLI, `git`, `gh` and
 `python3` the same way: only in absolute `PATH` directories, by their real

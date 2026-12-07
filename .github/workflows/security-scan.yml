@@ -1460,9 +1460,11 @@ jobs:
           fi
       # The same scan on OpenCode's CLI (the opencode runner), held to
       # what the Claude Code run allows as pr-review.yml's "Run the
-      # review on OpenCode" sets out: an inline configuration, an empty
-      # home, every permission denied but read, grep and glob in the
-      # checkout and the input directory, and the step limit. The run
+      # review on OpenCode" sets out: an inline configuration, a new
+      # home holding only the seed that skips OpenCode's plugin install
+      # (see the step's seed comment), every permission denied but read,
+      # grep and glob in the checkout and the input directory, and the
+      # step limit. The run
       # goes through OpenCode's own server rather than `opencode run`,
       # so that each message comes back with its parts and any error and
       # the answer can be asked for again, on loopback behind a password
@@ -1510,8 +1512,17 @@ jobs:
           echo "$config" | jq '{model, permission, agent}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home"
+          # The home is empty but for this, which exists only to skip
+          # OpenCode's install of @opencode-ai/plugin (unused here), which
+          # blocks its server for a minute or more (#153): 1.19.3 skips it
+          # when the configuration folder has a node_modules and a lock
+          # whose root names the package, by name only, so the version
+          # does not matter (packages/core/src/npm.ts, read 2026-12-07).
+          mkdir -p "$home/config/opencode/node_modules"
+          printf '%s\n' '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}' \
+            > "$home/config/opencode/package-lock.json"
           # The CLI's environment beside its configuration, as in
-          # pr-review.yml: the empty home, and the switches.
+          # pr-review.yml: the home above, and the switches.
           isolated=(HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_PURE=1 OPENCODE_DISABLE_CLAUDE_CODE=1
@@ -2035,8 +2046,17 @@ jobs:
           echo "$config" | jq '{model, permission, agent}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home"
+          # The home is empty but for this, which exists only to skip
+          # OpenCode's install of @opencode-ai/plugin (unused here), which
+          # blocks its server for a minute or more (#153): 1.19.3 skips it
+          # when the configuration folder has a node_modules and a lock
+          # whose root names the package, by name only, so the version
+          # does not matter (packages/core/src/npm.ts, read 2026-12-07).
+          mkdir -p "$home/config/opencode/node_modules"
+          printf '%s\n' '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}' \
+            > "$home/config/opencode/package-lock.json"
           # The CLI's environment beside its configuration, as in
-          # pr-review.yml: the empty home, and the switches.
+          # pr-review.yml: the home above, and the switches.
           isolated=(HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_PURE=1 OPENCODE_DISABLE_CLAUDE_CODE=1

@@ -17,7 +17,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { FATAL, MARK, PASSING } from "./helpers/model-errors.mjs";
-import { MODELS, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
+import { MODELS, SEEDED, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
 import * as local from "../.github/scripts/security-scan-local.mjs";
@@ -621,6 +621,8 @@ test("on OpenCode the command gives the model what the workflow gives it, and tr
     assert.deepEqual(ls.args, hs.args);
     assert.deepEqual(cliVars(ls.env), cliVars(hs.env));
     assert.deepEqual(withoutTool(ls.tree), withoutTool(hs.tree));
+    // The same seed in the home (#153).
+    assert.deepEqual(ls.seed, hs.seed);
   }
   // The messages: the same prompts, schema and ask-again, in order.
   const messages = (calls) => {
@@ -712,7 +714,7 @@ test("the model reads a stripped checkout of the head with the base's rules, and
   assert.equal(fx.git("worktree", "list").split("\n").length, 1);
 });
 
-test("on OpenCode the model gets no token and an empty home either", (t) => {
+test("on OpenCode the model gets no token and a home of its own either", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
   opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
   fx.opencode.reset();
@@ -720,8 +722,18 @@ test("on OpenCode the model gets no token and an empty home either", (t) => {
   assert.equal(l.status, 0, l.stdout + l.stderr);
   for (const c of fx.opencode.calls().filter((c) => c.command)) {
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"]) assert.ok(!(name in c.env), `${c.command} ${name}`);
-    assert.deepEqual(c.home, [], c.command);
+    // Empty but for what skips OpenCode's install of @opencode-ai/plugin
+    // (#153), there before the listing and the server: no npm cache, no
+    // installed package. The version check, which loads no configuration
+    // (packages/opencode/src/index.ts at v1.19.3), comes before the seed.
+    if (c.command === "--version") continue;
+    assert.deepEqual(c.home, ["config/opencode/package-lock.json"], c.command);
+    assert.deepEqual(c.seed, SEEDED, c.command);
   }
+  assert.deepEqual(
+    fx.opencode.calls().filter((c) => c.command).map((c) => c.command).slice(0, 3),
+    ["--version", "models", "serve"],
+  );
   const serve = fx.opencode.calls().find((c) => c.command === "serve");
   const config = JSON.parse(serve.env.OPENCODE_CONFIG_CONTENT);
   assert.equal(config.permission["*"], "deny");
@@ -1012,6 +1024,19 @@ test("an OpenCode answer is read as the workflow reads it", () => {
     max: { reasoningEffort: "max" },
   });
   assert.equal(local.modelInfo(MODELS, "deepseek-v4"), null);
+});
+
+test("an OpenCode run through the module seeds its own home before the listing (#153)", async (t) => {
+  const dir = tempDir(t);
+  const oc = opencodeServerStub(dir, { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
+  const work = path.join(dir, "work");
+  fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
+  const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };
+  const r = await local.runOpencode({ cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA, started: Math.floor(Date.now() / 1000), sleep: async () => {} });
+  assert.equal(r.subtype, "success");
+  const started = oc.calls().filter((c) => c.command);
+  assert.deepEqual(started.map((c) => c.command).slice(0, 2), ["models", "serve"]);
+  for (const c of started) assert.deepEqual(c.seed, SEEDED, c.command);
 });
 
 test("a capacity refusal waits as the workflow waits, and stops when the wait would not fit", async (t) => {
