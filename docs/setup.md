@@ -1270,7 +1270,9 @@ user's own, when that is set, and otherwise in the system's temporary
 directory (`TMPDIR`). `XDG_RUNTIME_DIR` takes precedence, so `TMPDIR` has
 no effect while it is set, and it is often a small `tmpfs`: a large
 checkout can run out of space there. The error then says so; set
-`XDG_RUNTIME_DIR` to a directory with room, or unset it.
+`XDG_RUNTIME_DIR` to a directory with room, or unset it. When the home
+folder itself holds agent instructions, the advice says to choose a
+directory outside it, since a directory under home has them above.
 
 Where a Mac differs from a runner, the command is stricter, and says so:
 
@@ -1309,7 +1311,8 @@ Where a Mac differs from a runner, the command is stricter, and says so:
   or a folded one, and checks again after each CLI run: one that appeared
   while the CLI ran (another user, in a shared `/tmp`) means the scan did
   not complete. Set `XDG_RUNTIME_DIR` or `TMPDIR` to a directory of your
-  own with none above it. The check after the run cannot see a file put
+  own with none above it, and outside the home folder when the home
+  folder itself holds one. The check after the run cannot see a file put
   above the checkout and removed again while the CLI ran; only a directory
   of your own rules that out. Whether Claude Code itself matches those names
   in another case is not documented, so the command assumes it may.
@@ -1351,7 +1354,10 @@ reaches the terminal with each control character replaced by a space, and
 the comment's JSON escapes them. The result is
 **eligible to stand in** only when nothing set it apart from the hosted
 scan: a pull request given with `--pr`, open, whose head and base are the
-ones scanned; the base fetched, and either the pull request's base commit
+ones scanned, and one the hosted scan would run for (not a draft, its head
+in this repository, not a dependabot or release-please pull request, and
+its author with write access); the base fetched, and either the pull
+request's base commit
 or one with the same merge base with the head; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
 the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
@@ -1370,7 +1376,10 @@ again from the repository, must be the result's. Those are all it can
 verify: the rest of the result (the reasons it is or is not eligible, the
 settings, the CLI and the findings) is reported by the person who ran it,
 and the comment says so. It works eligibility out from the reasons the
-result records, not from its `eligible` field. It
+result records, not from its `eligible` field. When the base's copy has
+changed since the scan and the running copy is the current base's, it says
+to scan again with the current base's copy, not only that this is not the
+scan's. It
 posts one comment marked as a local scan, saying whether it is eligible (if
 the hosted scan twice failed to complete on this head) and carrying the
 head and base commits, the SHA-256 of the scanned diff, the kit's lock ref

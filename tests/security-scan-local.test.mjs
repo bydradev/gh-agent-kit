@@ -221,6 +221,11 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
     baseRefName: "main",
     baseRefOid: repo.git("rev-parse", "main"),
     headRefOid: head,
+    isDraft: false,
+    headRefName: "feature",
+    headRepository: { name: "widgets", nameWithOwner: "acme/widgets" },
+    headRepositoryOwner: { login: "acme" },
+    author: { login: "dev", is_bot: false },
     changedFiles: numstat.length,
     additions: numstat.reduce((n, l) => n + (Number(l.split("\t")[0]) || 0), 0),
     deletions: numstat.reduce((n, l) => n + (Number(l.split("\t")[1]) || 0), 0),
@@ -368,6 +373,7 @@ function localCommand(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.
   const ghStub = stubGh(dir, [
     ...gh,
     { match: "^pr view 7 ", stdout: pr },
+    { match: "collaborators/", stdout: "write" },
     { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main", ...repository } },
     { match: "actions/organization-variables", stdout: "" },
     { match: "actions/variables", stdout: vars.map((v) => JSON.stringify(v)).join("\n") },
@@ -404,7 +410,7 @@ function localScan(t, fx, opts = {}) {
     ...r,
     home: c.home,
     out: c.out,
-    result: c.out && fs.existsSync(c.out) ? readJson(c.out) : null,
+    result: c.out && fs.existsSync(c.out) && fs.statSync(c.out).isFile() ? readJson(c.out) : null,
     gh: ghCalls(c.ghStub),
   };
 }
@@ -886,6 +892,15 @@ test("an override, an unpinned CLI or a head that is not the pull request's cann
     [["--no-fetch"], {}, /--no-fetch/],
     [[], { pr: { ...fx.pr, headRefOid: "c".repeat(40) } }, /is not the pull request's head/],
     [[], { pr: { ...fx.pr, state: "MERGED" } }, /is merged, not open/],
+    [[], { pr: { ...fx.pr, isDraft: true } }, /is a draft, which the hosted scan skips/],
+    [[], { pr: { ...fx.pr, headRepositoryOwner: { login: "someone" } } }, /head is in someone\/widgets/],
+    [[], { pr: { ...fx.pr, author: { login: "app/dependabot", is_bot: true } } }, /author is dependabot/],
+    [
+      [],
+      { pr: { ...fx.pr, author: { login: "app/bydraio-release-please", is_bot: true }, headRefName: "release-please--branches--main" } },
+      /is a release-please one/,
+    ],
+    [[], { gh: [{ match: "collaborators/dev/permission", stdout: "read" }] }, /has 'read' access .* not write/],
   ]) {
     clean();
     const r = localScan(t, fx, { args, ...opts });
@@ -2264,6 +2279,18 @@ test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stop
     // The working files went with it.
     assert.deepEqual(fs.readdirSync(tmp), []);
   }
+  // A home folder that itself holds an instruction: the advice to move the
+  // working directory says outside it, since every directory under it has
+  // one above.
+  const home = tempDir(t);
+  fs.writeFileSync(path.join(home, "AGENTS.md"), "");
+  const under = path.join(home, "tmp");
+  fs.mkdirSync(under);
+  const fx3 = fixture(t);
+  fx3.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const l3 = localScan(t, fx3, { env: { HOME: home, TMPDIR: under } });
+  assert.equal(l3.status, local.EXIT.INCOMPLETE, l3.stderr);
+  assert.match(l3.stderr, /outside your home folder/);
   // A .claude that is a file holds no configuration, and the scan runs.
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
@@ -2327,6 +2354,10 @@ test("the working directory is the user's own where it can be, and is checked ag
   assert.match(local.noSpaceHint(full, { XDG_RUNTIME_DIR: runtime }), /under XDG_RUNTIME_DIR .* ran out of space; TMPDIR has no effect while XDG_RUNTIME_DIR is set/);
   assert.match(local.noSpaceHint("ENOSPC: no space left on device, write", {}), /ran out of space: set TMPDIR to a directory with room/);
   assert.equal(local.noSpaceHint("some other failure", { XDG_RUNTIME_DIR: runtime }), "");
+  const home = tempDir(t);
+  fs.writeFileSync(path.join(home, "AGENTS.md"), "");
+  assert.match(local.noSpaceHint(full, { XDG_RUNTIME_DIR: runtime, HOME: home }), /outside your home folder/);
+  assert.doesNotMatch(local.noSpaceHint(full, { XDG_RUNTIME_DIR: runtime, HOME: tempDir(t) }), /outside your home folder/);
   // A CLAUDE.md that turns up above the checkout while the CLI runs (another
   // user, in a shared /tmp): the run does not count.
   const above = tempDir(t);
@@ -2347,7 +2378,7 @@ test("the working directory is the user's own where it can be, and is checked ag
   assert.equal(r.status, local.EXIT.INCOMPLETE, r.stdout + r.stderr);
   assert.equal(fx.claude.calls().length, 1);
   assert.ok(r.stderr.includes(path.join(above, "CLAUDE.md")), r.stderr);
-  assert.match(r.stderr, /added while the CLI ran.*; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own with none above it/);
+  assert.match(r.stderr, /added while the CLI ran.*; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own (?:outside your home folder )?with none above it/);
   assert.match(r.stdout, /^The scan did not complete\.$/m);
   assert.equal(readJson(c.out).completed, false);
   assert.deepEqual(fs.readdirSync(tmp), []);
@@ -2812,6 +2843,29 @@ test("the result file is the user's alone", (t) => {
   assert.deepEqual(fs.readdirSync(tmp), [path.basename(file)]);
 });
 
+test("an unwritable result path stops before the model runs", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const dir = tempDir(t);
+  fs.chmodSync(dir, 0o500);
+  t.after(() => fs.existsSync(dir) && fs.chmodSync(dir, 0o700));
+  const l = localScan(t, fx, { out: path.join(dir, "result.json") });
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(l.stderr, /cannot write the result file in .*; set --out or TMPDIR to a directory you can write/);
+  assert.equal(fx.claude.calls().length, 0);
+});
+
+test("a result file that cannot be written still prints the findings", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result(THREE), result(VERDICTS)]);
+  const out = path.join(tempDir(t), "result.json");
+  fs.mkdirSync(out);
+  const l = localScan(t, fx, { out });
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(l.stdout, /^Local security scan: completed, 2 findings$/m);
+  assert.match(l.stdout, /^- \*\*HIGH\*\* `command_injection`/m);
+});
+
 test("the default branch is the API's, and when gh cannot say the command names the one it used", (t) => {
   const fx = fixture(t);
   fx.git("branch", "trunk", "main");
@@ -3005,6 +3059,19 @@ test("the base's copy is launched, written outside the checkout, and any other c
   assert.equal(other.status, local.EXIT.INCOMPLETE);
   assert.match(other.stderr, /not the base's copy/);
   assert.equal(other.calls.length, 0);
+  // The base advanced and changed the command since the scan: the running
+  // copy is the current base's, not the scan's, and post says to scan again.
+  const fx2 = fixture(t);
+  fx2.git("checkout", "-q", "main");
+  fx2.commit(SELF, `${fs.readFileSync(SCRIPT, "utf8")}\n// a later base's change\n`, "base changes the command");
+  fx2.git("update-ref", "refs/remotes/origin/main", fx2.git("rev-parse", "main"));
+  fx2.git("checkout", "-q", "feature");
+  const current = path.join(tempDir(t), "current-base.mjs");
+  fs.writeFileSync(current, `${fx2.git("show", `origin/main:${SELF}`)}\n`);
+  const stale = completed(fx2, { kit: { ...completed(fx2).kit, command_sha256: sha256(SCRIPT) } });
+  const advanced = runPost(t, fx2, stale, { args: ["--dry-run"], script: current });
+  assert.equal(advanced.status, local.EXIT.INCOMPLETE, advanced.stdout + advanced.stderr);
+  assert.match(advanced.stderr, /the command changed on main since the scan/);
 });
 
 test("the launch the refusal prints passes the base as a field, quoted for the shell whatever the branch name holds", () => {
