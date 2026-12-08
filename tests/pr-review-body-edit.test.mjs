@@ -367,6 +367,22 @@ test("the last report's title is compared without the server's zero-width spaces
   }
 });
 
+test("a title with leading or trailing whitespace matches the last report", (t) => {
+  for (const [title, reported] of [
+    ["  fix: keep the cache warm", undefined],
+    ["fix: keep the cache warm  ", undefined],
+    ["fix: keep the cache warm", "  fix: keep the cache warm  "],
+  ]) {
+    const { out, env } = bodyEdit(t, {
+      title,
+      body: "Fixes #5",
+      reported: reported === undefined ? {} : { title: reported },
+    });
+    assert.match(out, /nothing to review/, JSON.stringify(title));
+    assert.equal(env, "RUN=false\n", JSON.stringify(title));
+  }
+});
+
 // Each rule of the skip, on both copies: the review job's step and the
 // settings job's early one, which the byte-for-byte test above keeps equal.
 const KEPT = { title: "fix: keep the cache warm", body: "Fixes #5" };

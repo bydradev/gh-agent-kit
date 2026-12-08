@@ -30,12 +30,13 @@ const CASES = [
   ["a full stop after it", "fixes #26.", ["#26"]],
   ["a keyword in another case", "RESOLVES #27", ["#27"]],
   ["a number sorted as text", "Closes #9\nCloses #10", ["#10", "#9"]],
-  // grep matches the URL in any case but the sed after it rewrites a
-  // lower-case one only, so an upper-case URL stays as matched, in both.
+  // The URL rewrite is case-insensitive, as the grep before it is, so an
+  // upper-case URL becomes a named reference, in both.
+  ["an upper-case issue URL", "resolves HTTPS://GITHUB.COM/o/r/issues/22", ["o/r#22"]],
   [
-    "an upper-case issue URL",
-    "resolves HTTPS://GITHUB.COM/o/r/issues/22",
-    ["resolves HTTPS://GITHUB.COM/o/r/issues/22"],
+    "an upper-case issue URL of this repository",
+    "Closes HTTPS://GITHUB.COM/ACME/Widgets/issues/23",
+    ["#23"],
   ],
   // A lone CR between the keyword and the reference, which sed's "."
   // matches when it rewrites the match.
@@ -124,6 +125,15 @@ test("the server's closing references and the workflow's refs() agree on every c
   const fromServer = await serverRefs(t);
   CASES.forEach(([name, , want], i) => {
     assert.deepEqual(fromServer[i], want, `server: ${name}`);
+    // The report check compares the Closes reviewed line with this
+    // pattern (a single reference, as `none` or joined with ", "), so a
+    // parser's output has to pass it too, not only agree with the other.
+    for (const ref of want)
+      assert.match(
+        ref,
+        /^(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+$/,
+        `well formed: ${name}: ${ref}`,
+      );
   });
   for (const step of STEPS) {
     const script = refsOf(step);
