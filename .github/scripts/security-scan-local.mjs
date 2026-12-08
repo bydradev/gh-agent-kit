@@ -2201,17 +2201,28 @@ const workRoot = (env) => {
 export function noSpaceHint(reason, env) {
   if (!/ENOSPC|No space left on device/.test(reason)) return "";
   const root = workRoot(env);
+  const outside = homeHoldsInstructions(env) ? " outside your home folder" : "";
   return root === os.tmpdir()
-    ? ` (the working directory, under ${root}, ran out of space: set TMPDIR to a directory with room for the checkout)`
-    : ` (the working directory, under XDG_RUNTIME_DIR ${root}, ran out of space; TMPDIR has no effect while XDG_RUNTIME_DIR is set, so set XDG_RUNTIME_DIR to a directory of your own with room for the checkout, or unset it)`;
+    ? ` (the working directory, under ${root}, ran out of space: set TMPDIR to a directory${outside} with room for the checkout)`
+    : ` (the working directory, under XDG_RUNTIME_DIR ${root}, ran out of space; TMPDIR has no effect while XDG_RUNTIME_DIR is set, so set XDG_RUNTIME_DIR to a directory of your own${outside} with room for the checkout, or unset it)`;
 }
 
-function refuseAbove(work, where) {
+function refuseAbove(work, where, env) {
   const above = instructionsAbove(work);
   if (above.length)
     fail(
-      `${above.join(", ")} ${above.length === 1 ? "is" : "are"} in a directory above the checkout, ${where} ${above.length === 1 ? "it" : "them"}; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own with none above it`,
+      `${above.join(", ")} ${above.length === 1 ? "is" : "are"} in a directory above the checkout, ${where} ${above.length === 1 ? "it" : "them"}; set XDG_RUNTIME_DIR or TMPDIR to a directory of your own${homeHoldsInstructions(env) ? " outside your home folder" : ""} with none above it`,
     );
+}
+
+// Whether the home folder itself holds what Claude Code loads: then every
+// directory under it has one above it, so advice to move the working
+// directory must say outside it.
+function homeHoldsInstructions(env) {
+  const home = env?.HOME;
+  if (!home) return false;
+  const dir = path.resolve(home);
+  return instructionsAbove(dir).some((p) => path.dirname(p) === dir);
 }
 
 // This command must be the base's copy, written outside the checkout,
@@ -2228,6 +2239,13 @@ const isSelf = (run, rev) => {
     sha256(run(["cat-file", "blob", entry.oid], { raw: true })) ===
       sha256(fs.readFileSync(fileURLToPath(import.meta.url)))
   );
+};
+// The SELF blob's SHA-256 at a revision, or null when it holds none.
+const selfAt = (run, rev) => {
+  const entry = lsTree(run, rev, [SELF])[0];
+  return entry?.type === "blob"
+    ? sha256(run(["cat-file", "blob", entry.oid], { raw: true }))
+    : null;
 };
 // A word for a POSIX shell: in single quotes, each ' in it written '\''. A
 // branch name may hold $, `, ", ', #, &, ; and the like (git
@@ -2362,6 +2380,26 @@ function writeResult(out, result) {
   }
 }
 
+// The result file's directory must be writable before the scan spends the
+// model: writeResult creates a temporary file there and renames it over the
+// target, so probing that is what a finished scan would need.
+function probeResultPath(out) {
+  const dir = path.dirname(out);
+  const temp = path.join(dir, `.security-scan-local-${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(temp, "", { mode: 0o600, flag: "wx" });
+  } catch (e) {
+    fail(
+      `cannot write the result file in ${dir}: ${e.message}; set --out or TMPDIR to a directory you can write`,
+    );
+  }
+  try {
+    fs.rmSync(temp, { force: true });
+  } catch {
+    // the probe passed; a file left behind is not a reason to stop
+  }
+}
+
 const isBranch = (b) =>
   typeof b === "string" &&
   b !== "" &&
@@ -2443,17 +2481,58 @@ export async function scan(
         "--repo",
         repo,
         "--json",
-        "number,state,baseRefName,baseRefOid,headRefOid,changedFiles,additions,deletions",
+        "number,state,baseRefName,baseRefOid,headRefOid,changedFiles,additions,deletions,isDraft,headRefName,headRepository,headRepositoryOwner,author",
       ]);
       if (r.status !== 0)
         fail(
           `could not read pull request ${opts.pr} with gh: ${(r.stderr || "").trim().slice(0, 200)}`,
         );
       pr = JSON.parse(r.stdout);
-      if (!isBranch(pr.baseRefName) || !isCommit(pr.headRefOid) || !isCommit(pr.baseRefOid))
+      if (
+        !isBranch(pr.baseRefName) ||
+        !isCommit(pr.headRefOid) ||
+        !isCommit(pr.baseRefOid) ||
+        typeof pr.isDraft !== "boolean" ||
+        !isBranch(pr.headRefName) ||
+        !pr.author?.login ||
+        typeof pr.author.is_bot !== "boolean" ||
+        !pr.headRepositoryOwner?.login ||
+        !pr.headRepository?.name
+      )
         fail(`gh's answer for pull request ${opts.pr} is not one this command can read`);
       if (pr.state !== "OPEN")
         ineligible.push(`pull request ${pr.number} is ${String(pr.state).toLowerCase()}, not open`);
+      // What the hosted scan's job skips (security-scan.yml's if:), and
+      // whose author it refuses for want of write access: a result for one
+      // of those cannot stand in for a scan that would never run.
+      const headRepo = `${pr.headRepositoryOwner.login}/${pr.headRepository.name}`;
+      if (pr.isDraft)
+        ineligible.push(`pull request ${pr.number} is a draft, which the hosted scan skips`);
+      if (headRepo.toLowerCase() !== repo.toLowerCase())
+        ineligible.push(
+          `the pull request's head is in ${headRepo}, not ${repo}, so the hosted scan skips it`,
+        );
+      if (pr.author.is_bot && pr.author.login.includes("dependabot"))
+        ineligible.push(
+          "the pull request's author is dependabot, whose changes the hosted scan skips",
+        );
+      if (pr.author.is_bot && pr.headRefName.startsWith("release-please--"))
+        ineligible.push("the pull request is a release-please one, which the hosted scan skips");
+      if (ineligible.length === 0) {
+        const p = gh([
+          "api",
+          "--method",
+          "GET",
+          `repos/${repo}/collaborators/${pr.author.login}/permission`,
+          "--jq",
+          ".permission",
+        ]);
+        const permission = (p.stdout || "").trim();
+        if (p.status !== 0 || !["admin", "write"].includes(permission))
+          ineligible.push(
+            `the pull request's author ${pr.author.login} has ${permission ? `'${permission}'` : "no readable"} access to ${repo}, not write, so the hosted scan refuses it`,
+          );
+      }
     } else
       ineligible.push(
         "no pull request was given (--pr), so the result can stand in for no hosted scan",
@@ -2524,6 +2603,7 @@ export async function scan(
     result.head = head;
     result.base = { ref: baseName, commit: base };
     if (!out) out = path.join(os.tmpdir(), `security-scan-local-${head.slice(0, 12)}.json`);
+    probeResultPath(out);
     // The settings, from the default branch's file and the variables.
     const defaultCommit = git(
       repoDir,
@@ -2604,7 +2684,7 @@ export async function scan(
     // Nothing above the checkout that Claude Code would load, and no
     // managed configuration it would apply.
     const checkout = path.join(work, "checkout");
-    refuseAbove(work, "where the CLI would load");
+    refuseAbove(work, "where the CLI would load", env);
     if (settings.runner === "claude-code") {
       const managed = managedConfig(process.platform, env.SECURITY_SCAN_MANAGED_DIRS ?? "");
       if (managed.length) {
@@ -2684,7 +2764,7 @@ export async function scan(
     say("the scan:");
     const runChecked = async (options) => {
       const answer = await runCli(options);
-      refuseAbove(work, "added while the CLI ran, where it may have loaded");
+      refuseAbove(work, "added while the CLI ran, where it may have loaded", env);
       return answer;
     };
     const scanned = await runChecked({
@@ -2740,7 +2820,6 @@ export async function scan(
     });
     result.eligible = ineligible.length === 0;
     result.finished = new Date().toISOString();
-    write();
     const n = results.findings.length;
     say();
     say(
@@ -2757,6 +2836,7 @@ export async function scan(
         ? `${ELIGIBLE}.`
         : `Not eligible to stand in: ${ineligible.map((r) => oneLine(r)).join("; ")}.`,
     );
+    write();
     say(`result file: ${out}`);
     return n === 0 ? EXIT.CLEAN : EXIT.FINDINGS;
   } catch (e) {
@@ -3047,7 +3127,29 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     } catch {
       fail("the result's base commit is not in this repository; fetch it and post again");
     }
-    if (!own) fail(notBaseCopy(result.repo, result.base.ref));
+    if (!own) {
+      // The running copy may be the current base's, not the scan's: say so
+      // when the base has changed the command since, rather than only that
+      // this is not the scan's base copy.
+      const selfSha = sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
+      const current = git(
+        repoDir,
+        ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${result.base.ref}^{commit}`],
+        { ok: true },
+      );
+      let currentCopy = null;
+      try {
+        currentCopy = current ? selfAt(run, current) : null;
+      } catch {
+        currentCopy = null;
+      }
+      const recorded = result.kit?.command_sha256;
+      if (recorded && recorded !== selfSha && (currentCopy === selfSha || currentCopy === recorded))
+        fail(
+          `the command changed on ${result.base.ref} since the scan (the scan ran ${String(recorded).slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with a freshly fetched base copy. ${notBaseCopy(result.repo, result.base.ref)}`,
+        );
+      fail(notBaseCopy(result.repo, result.base.ref));
+    }
     const r = gh([
       "pr",
       "view",
