@@ -2843,7 +2843,7 @@ exec /bin/sleep 30
 `,
     { mode: 0o755 },
   );
-  const c = localCommand(t, fx, { args: ["--claude", stub] });
+  const c = localCommand(t, fx, { args: ["--claude", stub, "--allow-unpinned"] });
   const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
