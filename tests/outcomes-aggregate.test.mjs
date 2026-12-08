@@ -604,6 +604,7 @@ test("a 5xx is retried, and only successful responses are cached", async () => {
     await again.get("/missing");
     assert.equal(n, before + 2);
     assert.equal(fs.readdirSync(cacheDir).length, 1);
+    for (const f of fs.readdirSync(cacheDir)) assert.equal(fs.statSync(path.join(cacheDir, f)).mode & 0o777, 0o600);
   } finally {
     fs.rmSync(cacheDir, { recursive: true, force: true });
   }
@@ -622,6 +623,29 @@ test("the cache answers a rerun's successful reads without a request and holds n
     for (const f of fs.readdirSync(cacheDir)) {
       assert.ok(!fs.readFileSync(path.join(cacheDir, f), "utf8").includes("t0ken"));
     }
+  } finally {
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("the cache directory is the user's alone, and a truncated entry is fetched again", async () => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "outcomes-cache-"));
+  fs.chmodSync(cacheDir, 0o755);
+  const argv = [`--repos=${REPO}`, "--since=2026-10-21", "--until=2026-12-04", `--cache=${cacheDir}`];
+  const errors = [];
+  const io = { fetch: fakeFetch(routes(), []), stdout: () => {}, stderr: (s) => errors.push(s), env: {}, token: () => "t0ken", wait: noWait };
+  try {
+    assert.equal(await main(argv, io), 0, errors.join(""));
+    // A directory an earlier run made with the default mode is narrowed too.
+    assert.equal(fs.statSync(cacheDir).mode & 0o777, 0o700);
+    const files = fs.readdirSync(cacheDir);
+    assert.ok(files.length > 0);
+    for (const f of files) assert.equal(fs.statSync(path.join(cacheDir, f)).mode & 0o777, 0o600);
+    // A run killed mid-write leaves a truncated file: it is ignored, not a
+    // parse error, and fetched again.
+    fs.writeFileSync(path.join(cacheDir, files[0]), "{");
+    assert.equal(await main(argv, io), 0, errors.join(""));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cacheDir, files[0]), "utf8")).body !== undefined, true);
   } finally {
     fs.rmSync(cacheDir, { recursive: true, force: true });
   }

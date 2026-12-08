@@ -859,7 +859,7 @@ test("a variable wins over the file, and variables that cannot be read leave the
   const unreadable = localScan(t, fx, { gh: [{ match: "actions/variables", stderr: "HTTP 403", status: 1 }] });
   assert.equal(unreadable.status, 0, unreadable.stderr);
   assert.equal(unreadable.result.eligible, false);
-  assert.match(unreadable.result.ineligible.join("\n"), /the repository's variables could not be read with gh \(HTTP 403\)/);
+  assert.match(unreadable.result.ineligible.join("\n"), /the repository's variables could not be read with gh/);
   assert.equal(unreadable.result.settings.provider, "opencode-go");
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const forbidden = localScan(t, fx, {
@@ -2826,6 +2826,49 @@ test("an interrupt stops the CLI, removes the working files and says the scan di
   }
 });
 
+test("an interrupt waits for a CLI that ignores SIGTERM, then stops it", async (t) => {
+  const fx = fixture(t);
+  const dir = tempDir(t);
+  const pidFile = path.join(dir, "pid");
+  const homeFile = path.join(dir, "home");
+  const stub = path.join(dir, "claude");
+  fs.writeFileSync(
+    stub,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.306 (Claude Code)"; exit 0; fi
+echo $$ > ${JSON.stringify(pidFile)}
+echo "$HOME" > ${JSON.stringify(homeFile)}
+trap '' TERM
+exec /bin/sleep 30
+`,
+    { mode: 0o755 },
+  );
+  const c = localCommand(t, fx, { args: ["--claude", stub] });
+  const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (d) => (output += d));
+  child.stderr.on("data", (d) => (output += d));
+  const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+  for (let i = 0; i < 600 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(fs.existsSync(pidFile), output);
+  const pid = Number(fs.readFileSync(pidFile, "utf8"));
+  child.kill("SIGTERM");
+  assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+  // It was given time to stop, then killed, and the working files are gone.
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((r) => setTimeout(r, 100));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, "the CLI survived the interrupt");
+  const home = fs.readFileSync(homeFile, "utf8").trim();
+  assert.ok(!fs.existsSync(path.dirname(home)), path.dirname(home));
+});
+
 test("the result file is the user's alone", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
@@ -2892,10 +2935,34 @@ test("the default branch is the API's, and when gh cannot say the command names 
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const unread = localScan(t, fx, { gh: [{ match: "^api --method GET repos/acme/widgets$", stderr: "HTTP 502", status: 1 }] });
   assert.equal(unread.status, 0, unread.stdout + unread.stderr);
-  assert.match(unread.stderr, /^warning: gh could not read the repository \(HTTP 502\), so the default branch is origin\/HEAD's, main$/m);
+  assert.match(unread.stderr, /^warning: gh could not read acme\/widgets: HTTP 502$/m);
   assert.equal(unread.result.settings.max_turns, 80);
   assert.equal(unread.result.eligible, false);
   assert.match(unread.result.ineligible.join("\n"), /gh could not read the repository/);
+});
+
+test("gh's error text stays on the terminal, out of the posted result", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const leaked = "/home/you/.config/gh/hosts.yml";
+  const l = localScan(t, fx, {
+    gh: [{ match: "^api --method GET repos/acme/widgets$", stderr: `HTTP 502 reading ${leaked}`, status: 1 }],
+  });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.ok(l.stderr.includes(leaked), l.stderr);
+  assert.ok(!fs.readFileSync(l.out, "utf8").includes(leaked));
+  const posted = runPost(t, fx, l.result, { args: ["--dry-run"] });
+  assert.equal(posted.status, 0, posted.stderr);
+  assert.ok(!posted.stdout.includes(leaked));
+});
+
+test("a local working path is scrubbed from a result, the longest first", () => {
+  const work = path.join(os.tmpdir(), "security-scan-local-abc");
+  assert.deepEqual(local.scrubLocalPaths({ a: [`${work}/scan-input/x`, 1, null], b: work }, [work]), {
+    a: ["<working directory>/scan-input/x", 1, null],
+    b: "<working directory>",
+  });
+  assert.equal(local.scrubLocalPaths(`${work}/scan-input`, [work, `${work}/scan-input`]), "<working directory>");
 });
 
 // ---------------------------------------------------------------------------
@@ -3120,12 +3187,12 @@ test("a user's repository has no organization variables to read, and an organiza
   const org = localScan(t, fx, { gh: [{ match: "actions/organization-variables", stderr: "gh: Forbidden (HTTP 403)", status: 1 }] });
   assert.equal(org.status, 0, org.stderr);
   assert.equal(org.result.eligible, false);
-  assert.match(org.result.ineligible.join("\n"), /organization variables could not be read with gh \(gh: Forbidden \(HTTP 403\)\)/);
+  assert.match(org.result.ineligible.join("\n"), /organization variables could not be read with gh/);
   // gh that can read nothing: a branch scan completes, unable to stand in.
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const noGh = localScan(t, fx, { withPr: false, gh: [{ match: ".", stderr: "gh: not available", status: 1 }] });
   assert.equal(noGh.status, 0, noGh.stdout + noGh.stderr);
-  assert.match(noGh.result.ineligible.join("\n"), /gh could not read the repository \(gh: not available\), so the settings may not be the hosted scan's/);
+  assert.match(noGh.result.ineligible.join("\n"), /gh could not read the repository, so the settings may not be the hosted scan's/);
 });
 
 // ---------------------------------------------------------------------------
