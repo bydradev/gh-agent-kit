@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.11.3](https://github.com/bydradev/gh-agent-kit/compare/v0.11.2...v0.11.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* escape every comment opener so an unclosed one cannot hide the reviewed lines ([779a68a](https://github.com/bydradev/gh-agent-kit/commit/779a68afe09f6ea46bd6025f9e914eb0e206dd55))
+* explain in post when the base changed the command since the scan ([287227c](https://github.com/bydradev/gh-agent-kit/commit/287227c1a5cff458d5a98381e7d1700076efc70a))
+* keep a finished local scan's findings when its result file cannot be written ([287227c](https://github.com/bydradev/gh-agent-kit/commit/287227c1a5cff458d5a98381e7d1700076efc70a))
+* keep a finished local scan's findings when its result file cannot be written ([#174](https://github.com/bydradev/gh-agent-kit/issues/174)) ([287227c](https://github.com/bydradev/gh-agent-kit/commit/287227c1a5cff458d5a98381e7d1700076efc70a))
+* keep gh's error text and local paths out of a posted scan result ([ab407dd](https://github.com/bydradev/gh-agent-kit/commit/ab407dd470d4ffa4673cee405fd74cbad9702054))
+* keep the outcomes cache private and written whole ([ab407dd](https://github.com/bydradev/gh-agent-kit/commit/ab407dd470d4ffa4673cee405fd74cbad9702054))
+* keep the outcomes cache private and written whole ([#175](https://github.com/bydradev/gh-agent-kit/issues/175)) ([ab407dd](https://github.com/bydradev/gh-agent-kit/commit/ab407dd470d4ffa4673cee405fd74cbad9702054))
+* label a local scan eligible only where the hosted scan would run ([287227c](https://github.com/bydradev/gh-agent-kit/commit/287227c1a5cff458d5a98381e7d1700076efc70a))
+* read an upper-case issue URL as a closing reference ([779a68a](https://github.com/bydradev/gh-agent-kit/commit/779a68afe09f6ea46bd6025f9e914eb0e206dd55))
+* read an upper-case issue URL as a closing reference ([#173](https://github.com/bydradev/gh-agent-kit/issues/173)) ([779a68a](https://github.com/bydradev/gh-agent-kit/commit/779a68afe09f6ea46bd6025f9e914eb0e206dd55))
+* route out-of-scope security findings away from public issues ([f8afa26](https://github.com/bydradev/gh-agent-kit/commit/f8afa26ed16bd9ed1e9569c32ca99135018316a8))
+* route out-of-scope security findings away from public issues ([#171](https://github.com/bydradev/gh-agent-kit/issues/171)) ([f8afa26](https://github.com/bydradev/gh-agent-kit/commit/f8afa26ed16bd9ed1e9569c32ca99135018316a8))
+* say outside the home folder when home holds agent instructions ([287227c](https://github.com/bydradev/gh-agent-kit/commit/287227c1a5cff458d5a98381e7d1700076efc70a))
+* trim a title's outer whitespace before the report check compares it ([779a68a](https://github.com/bydradev/gh-agent-kit/commit/779a68afe09f6ea46bd6025f9e914eb0e206dd55))
+* wait for a scan's child processes before removing its working files ([ab407dd](https://github.com/bydradev/gh-agent-kit/commit/ab407dd470d4ffa4673cee405fd74cbad9702054))
+
 ## [0.11.2](https://github.com/bydradev/gh-agent-kit/compare/v0.11.1...v0.11.2) (2026-12-08)
 
 
