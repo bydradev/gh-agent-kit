@@ -42,66 +42,85 @@ export const FATAL = [
 ];
 
 // #158: messages, each with the response body it may come with, that say
-// an allowance or quota is used up: key or credit, which fails at once.
-// Their wordings are the providers' as quoted in the review of #158
-// (2026-12-08), Claude Code's from its error reference
-// (code.claude.com/docs/en/errors, read 2026-12-08) and Go's error type,
-// GoUsageLimitError in the response body, from
-// packages/opencode/src/session/retry.ts at OpenCode v1.19.3 (read
-// 2026-12-08; the body's message is the review's quote); the rest are
-// close variants.
+// unambiguously that a balance or usage allowance is used up: key or
+// credit, with status 429 or none, which fails at once. Sources, read
+// 2026-12-08: Claude Code's error reference (code.claude.com/docs/en/errors)
+// for its own texts; OpenCode's tests on its dev branch at e1ab2c8,
+// packages/ai/test/provider-error.test.ts lines 466-536, for Go's and Z.ai's
+// (and its retry.ts at v1.19.3, lines 99-144, for the GoUsageLimitError and
+// FreeUsageLimitError types). The Anthropic API and OpenAI texts are
+// unverified examples; the rest are close variants.
 export const ALLOWANCE_TEXTS = [
-  ["You exceeded your current quota, please check your plan and billing details"],
-  ["Go usage limit exceeded", '{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}'],
+  ["Go usage limit exceeded", '{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}'],
   ["?", '{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}'],
-  ["Usage limit reached for 5 hours. Your limit will reset at 2026-12-08 18:00:00"],
+  ['{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}'],
+  ["Go usage limit exceeded. Retry after 18000 seconds"],
+  ["Rate limit exceeded. Please try again later.", '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}'],
+  ["Usage limit reached for 5 hours. Your limit will reset at 2026-10-01 00:00:00"],
+  ["Usage limit reached. Please try again in 5s"],
   ["Insufficient balance or no resource package. Please recharge."],
   ["Claude AI usage limit reached|1765000000"],
   ["You've hit your individual usage limit"],
+  ["You've hit your monthly spend limit"],
   ["You've hit your individual spend limit · ask your admin for a higher limit"],
+  ["spend limit reached · resets Dec 1"],
   ["You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."],
   ["Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."],
+  ["Credit balance is too low"],
   ["Credit balance too low · Add funds: https://platform.claude.com/settings/billing"],
+  ["Insufficient Balance"],
+  ["Insufficient credits"],
   ["insufficient_quota"],
   ["Too Many Requests", '{"error":{"code":"insufficient_quota"}}'],
-  ["Monthly quota exhausted"],
-  ["Daily quota exceeded"],
-  ["Quota exceeded"],
-  ["out of credits"],
-  ["Usage limit reached"],
+  ["You are out of credits"],
+  ["credits exhausted"],
   ["usage_limit_exceeded"],
-  ["Insufficient quota"],
-  ["Insufficient credit"],
   ["Rate limit: out of credits"],
   ["Too many requests: allowance exhausted"],
   ["Credits have been used up"],
 ];
 
-// #158: rate limits, the per-minute ones worded as a quota included, and
-// those whose message holds the word "limit" or "usage limit": a wait can
-// fix them. A short window or a short retry decides over the quota's words.
+// #158: messages that stay a rate limit on a 429, as on the base, and the
+// class each has without a status code, as on the base. A quota's words
+// alone do not say an allowance is used up: providers use them for
+// per-minute limits too. Sources, read 2026-12-08: Claude Code's error
+// reference for its throttle; OpenCode's tests on its dev branch at
+// e1ab2c8, packages/core/test/plugin/provider-google-ai-plan.test.ts lines
+// 289-301 (Google's per-minute quota) and packages/ai/test/provider-error.test.ts
+// lines 571-626 (Z.ai's and Cerebras's throttles). The Gemini, Google Cloud,
+// Azure OpenAI and OpenAI texts are unverified examples; the rest are close
+// variants.
 export const RATE_LIMIT_TEXTS = [
-  ["Server is temporarily limiting requests (not your usage limit)"],
-  ["Quota exceeded for requests per minute."],
+  ["API Error: Server is temporarily limiting requests (not your usage limit)", undefined, "rate limit"],
+  ["spend limit unavailable", undefined, "other"],
+  ["Quota exceeded for requests per minute.", undefined, "key or credit"],
   [
     "Quota exceeded for quota metric 'Generate Content API requests per minute' and limit 'GenerateContent request limit per minute for a region' of service 'generativelanguage.googleapis.com' for consumer 'project_number:123'.",
+    undefined,
+    "key or credit",
   ],
-  ["Resource has been exhausted (e.g. check quota)."],
-  ["You exceeded your current quota, please check your plan and billing details. Please retry in 41.6s."],
+  ["Resource has been exhausted (e.g. check quota).", undefined, "key or credit"],
+  ["You exceeded your current quota, please check your plan and billing details", undefined, "key or credit"],
+  ["You exceeded your current quota, please check your plan and billing details. Please retry in 41.6s.", undefined, "key or credit"],
   [
     "Tokens per minute limit exceeded - too many tokens processed.",
     '{"message":"Tokens per minute limit exceeded - too many tokens processed.","type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}',
+    "key or credit",
   ],
-  ["?", '{"type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}'],
+  ["?", '{"type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}', "key or credit"],
   [
     "Requests to the ChatCompletions_Create Operation under Azure OpenAI API version 2024-02-01 have exceeded token rate limit of your current OpenAI S0 pricing tier. Please retry after 6 seconds. Please go here: https://aka.ms/oai/quotaincrease if you would like to further increase the default rate limit.",
+    undefined,
+    "rate limit",
   ],
-  ["Rate limit exceeded"],
-  ["rate_limit_error: Number of request tokens has exceeded your per-minute rate limit"],
-  ["Too many requests"],
-  ["Request limit per minute reached"],
-  ["Concurrency limit reached, try again later"],
-  ["Daily quota exceeded, try again in 20s"],
+  ["Monthly quota exhausted", undefined, "key or credit"],
+  ["Daily quota exceeded", undefined, "key or credit"],
+  ["Rate limit reached for requests", undefined, "rate limit"],
+  ["User 10s request rate limit exhausted (3 of 3).", undefined, "rate limit"],
+  ["Rate limit exceeded", undefined, "rate limit"],
+  ["Too many requests", undefined, "rate limit"],
+  ["Request limit per minute reached", undefined, "other"],
+  ["Concurrency limit reached, try again later", undefined, "other"],
 ];
 
 // `line` is one whole line of stdout, compared as text: no regular

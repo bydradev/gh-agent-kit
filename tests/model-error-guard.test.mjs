@@ -120,10 +120,11 @@ test("the classifier: a transport error marked not retryable is not a passing er
   assert.equal(call(t, `model_error_carries "$(model_error_class)" || echo no`, JSON.stringify({ name: "APIError", data: { message: "?", isRetryable: false, metadata: { code: "ZlibError" } } })), "no\n");
 });
 
-// #158: a used-up allowance or quota is key or credit, with a status 429 or
-// without a status code, and fails at once; any other 429 is still a rate
-// limit, a per-minute quota, a short retry and the words "limit" and "usage
-// limit" included.
+// #158: a message that says a balance or usage allowance is used up is key
+// or credit, with a status 429 or without a status code, and fails at once;
+// any other 429 is still a rate limit, a quota's words, a retry count and
+// the words "limit" and "usage limit" included, and without a status code
+// such a text classes as it did before #158.
 const SHAPES = {
   "status 429": (message, responseBody, isRetryable = true) => ({ name: "APIError", data: { message, responseBody, statusCode: 429, isRetryable } }),
   "no status code": (message, responseBody) => ({ name: "APIError", data: { message, responseBody } }),
@@ -131,31 +132,23 @@ const SHAPES = {
   "Claude Code's text": (message, responseBody) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: `API Error: 429 ${message}${responseBody ? ` ${responseBody}` : ""}` }),
 };
 
-test("the classifier: a 429 that says the allowance or quota is used up is key or credit, an ordinary 429 a rate limit", (t) => {
+test("the classifier: a 429 that says the allowance is used up is key or credit, any other 429 a rate limit", (t) => {
   for (const [message, body] of ALLOWANCE_TEXTS) {
     for (const [shape, make] of Object.entries(SHAPES)) assert.equal(classOf(t, make(message, body)), "key or credit", `${shape}: ${message} ${body ?? ""}`);
     for (const isRetryable of [false, undefined]) assert.equal(classOf(t, SHAPES["status 429"](message, body, isRetryable)), "key or credit", `${message} ${isRetryable}`);
   }
-  for (const [message, body] of RATE_LIMIT_TEXTS) {
-    for (const [shape, make] of Object.entries(SHAPES)) {
-      const cls = classOf(t, make(message, body));
-      // Without a status code a text with no rate-limit word, a short window
-      // or a short retry in it is other; never key or credit.
-      if (shape === "no status code") assert.notEqual(cls, "key or credit", `${shape}: ${message}`);
-      else assert.equal(cls, "rate limit", `${shape}: ${message} ${body ?? ""}`);
-    }
+  for (const [message, body, statusless] of RATE_LIMIT_TEXTS) {
+    for (const [shape, make] of Object.entries(SHAPES))
+      assert.equal(classOf(t, make(message, body)), shape === "no status code" ? statusless : "rate limit", `${shape}: ${message} ${body ?? ""}`);
     assert.equal(classOf(t, SHAPES["status 429"](message, body, false)), "rate limit", message);
   }
-  // The per-minute quotas, the short retries and the throttle are rate
-  // limits without a status code too.
-  for (const [message, body] of RATE_LIMIT_TEXTS.slice(0, 8)) assert.equal(classOf(t, SHAPES["no status code"](message, body)), "rate limit", message);
   // Claude Code's throttle, as its error reference words it, runs once more.
   const throttle = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: Server is temporarily limiting requests (not your usage limit)" });
   assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": throttle }), "rate limit\n");
-  // A per-day window is not short; a full disk's quota is no allowance.
-  assert.equal(classOf(t, SHAPES["status 429"]("Quota exceeded for requests per day")), "key or credit");
-  assert.equal(classOf(t, SHAPES["Claude Code's text"]("Monthly quota exhausted, retry in 3 hours")), "key or credit");
-  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "Disk quota used up: a test write beside this command's output file" }), "other");
+  // Without a status code, a retry count changes nothing.
+  assert.equal(classOf(t, SHAPES["no status code"]("Invalid API key. Please retry in 3s")), "key or credit");
+  assert.equal(classOf(t, SHAPES["no status code"]("Service unavailable, retry after 10 seconds")), "provider overload or server error");
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "Disk quota used up: a test write beside this command's output file" }), "key or credit");
   // In the message's other fields too.
   assert.equal(classOf(t, { name: "APIError", data: { message: "Too Many Requests", responseBody: '{"error":{"code":"insufficient_quota"}}', statusCode: 429 } }), "key or credit");
   // Another status code still decides over the text, and Go's capacity
@@ -176,7 +169,7 @@ test("the classifier: a 429 that says the allowance or quota is used up is key o
 
 // #158: both rules at once.
 test("the classifier: a transport error marked not retryable whose text says the allowance is used up is key or credit", (t) => {
-  assert.equal(classOf(t, { name: "APIError", data: { message: "Quota exceeded", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "key or credit");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Usage limit reached", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "key or credit");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "other");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: true, metadata: { code: "ProviderResponseStreamError" } } }), "provider overload or server error");
 });

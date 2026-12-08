@@ -16,25 +16,26 @@ port of it, no longer name an OpenCode transport error (by
 `metadata.code`, with no status code) a passing error when it is marked
 not retryable, as its comment and `docs/setup.md` already said; 1.19.3
 marks all four retryable (`message-v2.ts` lines 641-691, read
-2026-12-08), so this guards a later pin. A message that says an allowance
-or quota is used up (a usage or spend limit, a quota exceeded, exhausted,
-daily or monthly, `insufficient` quota, credit, balance or funds, a
-credit balance, out of credits) is now *key or credit*, with status 429
-or with no status code, so the run fails at once instead of carrying on
-or running again: no wait the job can afford refills it. A text that
-names a short window or a short retry (per minute or second, `rpm`,
-`tpm`, `rps`, a retry in seconds, `token_quota_exceeded`) stays a rate
-limit even in a quota's words, as does Claude Code's throttle, "not your
-usage limit"; without a status code such a text, and Gemini's
-`Resource has been exhausted`, is now a rate limit too. Trade-off:
-Gemini's `You exceeded your current quota` with no retry hint is *key or
-credit*, so a per-minute limit worded that way fails at once
-(`docs/setup.md`, *When a model run fails*). OpenCode 1.19.3 recognises
-Go's used-up allowance by `GoUsageLimitError` in the response body
-(`retry.ts` lines 112-144, read 2026-12-08); the status Go answers with
-it is not verified. OpenCode itself may retry that error, waiting its
-`retry-after` up to 5 times (`retry.ts` lines 85-145 and 183-206), before
-the kit's classifier sees it; not addressed here.
+2026-12-08), so this guards a later pin. A message that says plainly that
+a balance or usage allowance is used up (a usage limit, a spend limit
+reached or hit, `insufficient` quota, credit, balance or funds, a credit
+balance, out of credits, credits exhausted or used up) is now *key or
+credit*, with status 429 or with no status code, so the run fails at once
+instead of carrying on or running again: no wait the job can afford
+refills it. Claude Code's throttle, "not your usage limit", is not one. A
+quota's words alone are not one: on a 429 they stay a rate limit, as
+before, since providers use them for per-minute limits too, and without a
+status code they class as before. Trade-off: an allowance worded only as
+a quota waits through the carry-ons before it fails (`docs/setup.md`,
+*When a model run fails*, which cites the sources of the wordings).
+Without a status code the only changes are that an allowance text once
+*other* or *rate limit* (one that also holds a rate-limit word) is now
+*key or credit*. OpenCode 1.19.3 recognises Go's used-up allowance by
+`GoUsageLimitError` in the response body (`retry.ts` lines 112-144, read
+2026-12-08); the status Go answers with it to 1.19.3 is not verified.
+OpenCode itself may retry that error, waiting a `retry-after` header up to
+5 times (`retry.ts` lines 85-145 and 183-206), before the kit's classifier
+sees it; not addressed here.
 
 ### Hardening the local scan's git calls (2026-12-08)
 
