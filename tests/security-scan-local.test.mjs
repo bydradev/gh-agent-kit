@@ -1339,7 +1339,7 @@ const ERROR_TEXTS = [
   "Usage limit reached", "usage_limit", "usage\rlimit", "usage\nlimit", "Quota exceeded", "Insufficient balance", "out of credits", "Allowance exhausted",
   "Credits have been used up", "Rate limit exceeded: quota", "Rate limit exceeded", "Request limit per minute", "Tokens per minute limit", "API Error: 429 usage limit",
   // The lookbehind and the spend-limit forms at their edges, and retry counts and per-minute figures, which decide nothing.
-  "spend limit reached", "spend_limit reached", "spend limit unavailable", "hit your spend limit", "hit your monthly spend limit", "hit your 2nd spend limit", "insufficient account funds",
+  "spend limit reached", "spend_limit reached", "spend limit unavailable", "hit your spend limit", "hit your monthly spend limit", "hit your 2nd spend limit", "hit your org's spend limit", "hit your \nspend limit", "hit your \u2028spend limit", `hit your ${"x".repeat(40)}spend limit`, `hit your ${"x".repeat(41)}spend limit`, "insufficient account funds",
   "not your usage limit", "not your  usage limit", "not yourusage limit", "(not your usage limit) usage limit", "disk quota exceeded", "disk  quota exceeded", "quota exceeded",
   "per min", "per minimum", "per-sec", "per second", "persecond", "rpm", "rpms", "tpm²", "retry in 41.6s", "retry in 41.6 s.", "retry in 4h", "try again in 5 ms", "retry after 6 seconds",
   "retry after 6\u2028seconds", "token_quota_exceeded", "token quota exceeded", "daily quota", "monthly\rquota", "Resource exhausted", "resource_exhausted", "Resource has been exhausted",

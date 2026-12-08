@@ -28,9 +28,12 @@ before, since providers use them for per-minute limits too, and without a
 status code they class as before. Trade-off: an allowance worded only as
 a quota waits through the carry-ons before it fails (`docs/setup.md`,
 *When a model run fails*, which cites the sources of the wordings).
-Without a status code the only changes are that an allowance text once
-*other* or *rate limit* (one that also holds a rate-limit word) is now
-*key or credit*. OpenCode 1.19.3 recognises Go's used-up allowance by
+Without a status code the only change is that a text holding allowance
+wording is now *key or credit* whatever else it holds, unless Go's capacity refusal or an explicit
+`API Error: 4xx` other than 429 decides first: once *other*, *rate limit*
+(with a rate-limit word), *provider overload or server error* (with
+overload wording, as in "API Error: 500 usage limit") or *turn limit*.
+OpenCode 1.19.3 recognises Go's used-up allowance by
 `GoUsageLimitError` in the response body (`retry.ts` lines 112-144, read
 2026-12-08); the status Go answers with it to 1.19.3 is not verified.
 OpenCode itself may retry that error, waiting a `retry-after` header up to

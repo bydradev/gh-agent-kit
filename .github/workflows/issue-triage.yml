@@ -791,7 +791,7 @@ jobs:
                   (if $e.is_error == true then $e.result else empty end)]
                  | map(strings) | join(" ") | ascii_downcase) as $text
               | ($e.data.statusCode? // $e.statusCode? | if type == "number" then . else null end) as $code
-              | ($text | test("(?<!not your )usage.?limit|spend.?limit reached|hit your [a-z ]*spend limit|insufficient.?(quota|credit|balance|funds)|credit balance|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)")) as $allowance
+              | ($text | test("(?<!not your )usage.?limit|spend.?limit reached|hit your .{0,40}spend limit|insufficient.?(quota|credit|balance|funds)|credit balance|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)")) as $allowance
               | if $e.subtype == "error_max_turns" then "turn limit"
                 elif $e.name == "ProviderAuthError" then "key or credit"
                 elif $text | test("ttft_admission_refused|at capacity") then "capacity refusal"

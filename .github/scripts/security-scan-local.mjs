@@ -1259,7 +1259,7 @@ function printSummary(result, costLabel, reasoning = false) {
 // does not.
 export const MODEL_ERROR_PATTERNS = {
   allowance:
-    "(?<!not your )usage.?limit|spend.?limit reached|hit your [a-z ]*spend limit|insufficient.?(quota|credit|balance|funds)|credit balance|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)",
+    "(?<!not your )usage.?limit|spend.?limit reached|hit your .{0,40}spend limit|insufficient.?(quota|credit|balance|funds)|credit balance|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)",
   capacity: "ttft_admission_refused|at capacity",
   apiKey: "api error:? 40[123]\\b",
   apiTimeout: "api error:? 408\\b",

@@ -145,6 +145,9 @@ test("the classifier: a 429 that says the allowance is used up is key or credit,
   // Claude Code's throttle, as its error reference words it, runs once more.
   const throttle = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: Server is temporarily limiting requests (not your usage limit)" });
   assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": throttle }), "rate limit\n");
+  // Without a status code, allowance wording decides over overload wording.
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 500 usage limit" }), "key or credit");
+  assert.equal(classOf(t, SHAPES["no status code"]("Usage limit reached; the server is overloaded")), "key or credit");
   // Without a status code, a retry count changes nothing.
   assert.equal(classOf(t, SHAPES["no status code"]("Invalid API key. Please retry in 3s")), "key or credit");
   assert.equal(classOf(t, SHAPES["no status code"]("Service unavailable, retry after 10 seconds")), "provider overload or server error");

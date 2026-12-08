@@ -63,6 +63,9 @@ export const ALLOWANCE_TEXTS = [
   ["You've hit your individual usage limit"],
   ["You've hit your monthly spend limit"],
   ["You've hit your individual spend limit · ask your admin for a higher limit"],
+  // Its link is replaced: this repository's text carries no claude.ai links.
+  ["You've hit your org's monthly spend limit · visit https://example.com/admin-settings/usage to raise it"],
+  ["You've hit your channel's monthly spend limit · an org owner or channel manager can raise it in the channel's Claude settings"],
   ["spend limit reached · resets Dec 1"],
   ["You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."],
   ["Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."],
