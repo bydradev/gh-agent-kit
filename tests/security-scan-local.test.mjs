@@ -2190,6 +2190,17 @@ test("a CLAUDE.md, CLAUDE.local.md, AGENTS.md or .claude above the checkout stop
   assert.deepEqual(local.instructionsAbove(path.join(above, "tmp")).filter((p) => p.startsWith(above)), []);
 });
 
+// A git 2.30 in dir: it names its version, refuses rev-parse --path-format
+// (which came in 2.31) and is the real git otherwise. The version check
+// must come first, so that the error says what to install.
+function oldGit(dir) {
+  fs.writeFileSync(
+    path.join(dir, "git"),
+    `#!/bin/sh\ncase " $* " in\n*" --version "*) echo "git version 2.30.2"; exit 0 ;;\n*--path-format*) echo "error: unknown option" >&2; exit 129 ;;\nesac\nexec ${JSON.stringify(local.which("git"))} "$@"\n`,
+    { mode: 0o755 },
+  );
+}
+
 test("git before 2.41, which lacks --attr-source, is refused", (t) => {
   // Git 2.41.0's release notes add "git --attr-source=<tree> cmd $args".
   for (const [text, ok] of [["git version 2.40.1", false], ["git version 2.39.5", false], ["git version 1.9.0", false], ["git version 2.41.0", true], ["git version 2.54.0 (Apple Git-157)", true], ["git version 3.0.0", true], ["", false]])
@@ -2197,8 +2208,7 @@ test("git before 2.41, which lacks --attr-source, is refused", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const bin = tempDir(t);
-  // After the settings every git gets (-c name=value), the version.
-  fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$5" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  oldGit(bin);
   const l = localScan(t, fx, { pathPrefix: `${bin}${path.delimiter}` });
   assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
   assert.match(l.stderr, /^error: the scan needs git 2\.41 or later, for git --attr-source/m);
@@ -2483,8 +2493,7 @@ test("post runs no git from the repository, and needs git 2.41", (t) => {
   assert.ok(!fs.existsSync(ran), "the repository's git ran");
   // writeInputs, which post runs, needs git --attr-source.
   const old = tempDir(t);
-  // After the settings every git gets (-c name=value), the version.
-  fs.writeFileSync(path.join(old, "git"), `#!/bin/sh\n[ "$5" = "--version" ] && { echo "git version 2.40.1"; exit 0; }\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  oldGit(old);
   const o = runPost(t, fx, completed(fx), { args: ["--dry-run"], pathPrefix: `${old}${path.delimiter}` });
   assert.equal(o.status, local.EXIT.INCOMPLETE, o.stdout + o.stderr);
   assert.match(o.stderr, /^error: posting needs git 2\.41 or later, for git --attr-source/m);
@@ -2530,28 +2539,77 @@ test("git and gh get a PATH without relative entries or ones in the repository, 
   assert.equal(fx.claude.calls()[0].env.ANTHROPIC_API_KEY, "ak");
 });
 
-test("git runs no hook or file-system monitor from the working tree, wherever the repository's configuration points them", (t) => {
-  const fx = fixture(t);
-  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
-  // A head that carries hooks and a monitor, each of which, run, records
-  // its environment; the repository's configuration points git at them, as
-  // a hook manager does. origin/main is one commit behind, so the fetch
-  // moves it.
-  const marker = path.join(tempDir(t), "hook-ran");
+// A head that carries a program in .githooks which, run, records its
+// environment in marker, committed; origin/main set one commit behind, so
+// that the command's fetch moves it (and a reference-transaction hook
+// fires). Returns the head.
+function headWithHooks(fx, marker, names) {
   fs.mkdirSync(path.join(fx.dir, ".githooks"));
-  for (const f of ["reference-transaction", "post-checkout", "pre-auto-gc", "fsmonitor"])
-    fs.writeFileSync(path.join(fx.dir, ".githooks", f), `#!/bin/sh\nenv >> ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  for (const f of names) fs.writeFileSync(path.join(fx.dir, ".githooks", f), `#!/bin/sh\nenv >> ${JSON.stringify(marker)}\n`, { mode: 0o755 });
   fx.git("add", ".githooks");
   fx.git("commit", "-q", "-m", "head hooks");
   fx.git("update-ref", "refs/remotes/origin/main", "main~1");
+  return fx.git("rev-parse", "HEAD");
+}
+const ranWhat = (marker) => (fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").slice(0, 300) : "");
+
+test("git runs no hook from a hooks folder in the working tree, and every git gets the file-system monitor turned off", (t) => {
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // The repository's configuration points git at the head's folder, as a
+  // hook manager does.
+  const marker = path.join(tempDir(t), "hook-ran");
+  const head = headWithHooks(fx, marker, ["reference-transaction"]);
   fx.git("config", "core.hooksPath", ".githooks");
-  fx.git("config", "core.fsmonitor", path.join(fx.dir, ".githooks", "fsmonitor"));
-  fx.git("config", "gc.auto", "1");
-  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: fx.git("rev-parse", "HEAD") } });
+  // A git that records each call's arguments, first on PATH.
+  const wrappers = tempDir(t);
+  const argv = path.join(tempDir(t), "argv");
+  fs.writeFileSync(path.join(wrappers, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(argv)}\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: head }, pathPrefix: `${wrappers}${path.delimiter}` });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(fx.git("rev-parse", "refs/remotes/origin/main"), fx.base, "the fetch did not run");
-  assert.ok(!fs.existsSync(marker), fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").slice(0, 300) : "");
+  assert.ok(!fs.existsSync(marker), ranWhat(marker));
   assert.equal(r.result.eligible, true, JSON.stringify(r.result.ineligible));
+  // The command reads no index in the user's repository, so a monitor
+  // would not run here; every call carries the setting that keeps it off.
+  const calls = fs.readFileSync(argv, "utf8").split("\n").filter(Boolean);
+  assert.ok(calls.some((c) => / fetch /.test(c)), calls.join("\n"));
+  for (const c of calls) assert.ok(c.startsWith(`-c core.hooksPath=${os.devNull} -c core.fsmonitor=false `), c);
+});
+
+// Every hook event githooks(5) lists.
+const HOOK_EVENTS = ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change"];
+
+test("git runs no hook the repository's configuration defines, whatever its name", (t) => {
+  // Hooks in the configuration (hook.<name>.command and .event) came in
+  // git 2.54.0 (its release notes); an older git ignores them, and there
+  // is nothing to test.
+  const probe = gitRepo(t);
+  probe.commit("a", "a\n", "a");
+  const probed = path.join(tempDir(t), "probe-ran");
+  probe.git("config", "hook.probe.event", "reference-transaction");
+  probe.git("config", "hook.probe.command", `: > ${JSON.stringify(probed)}`);
+  probe.git("update-ref", "refs/heads/probe", "HEAD");
+  if (!fs.existsSync(probed)) return t.skip(`this git (${probe.git("--version")}) runs no hook defined in its configuration`);
+  const fx = fixture(t);
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // Two hooks, one with a name no -c option could carry whole, each on
+  // every event, running a program in the working tree by a relative name
+  // (which git runs from the top of the working tree).
+  const marker = path.join(tempDir(t), "hook-ran");
+  const head = headWithHooks(fx, marker, ["record"]);
+  for (const name of ["plain", "odd name=1.x"]) {
+    for (const e of HOOK_EVENTS) fx.git("config", "--add", `hook.${name}.event`, e);
+    fx.git("config", `hook.${name}.command`, ".githooks/record");
+  }
+  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: head }, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Kept" } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fx.git("rev-parse", "refs/remotes/origin/main"), fx.base, "the fetch did not run");
+  assert.ok(!fs.existsSync(marker), ranWhat(marker));
+  assert.equal(r.result.eligible, true, JSON.stringify(r.result.ineligible));
+  // The same hook does run for the repository's own git.
+  fx.git("update-ref", "refs/heads/probe", "HEAD");
+  assert.ok(fs.existsSync(marker), "the hook does not run at all");
 });
 
 test("a git configuration that includes a file in the working tree stops the command before it fetches", (t) => {
@@ -2567,9 +2625,14 @@ test("a git configuration that includes a file in the working tree stops the com
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
   const ok = localScan(t, fx);
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  // The error names each file by its real path.
+  // A link in the working tree to the user's file in .git: the head can
+  // change the link, so it counts where it is written.
+  fs.symlinkSync(path.join("..", ".git", "own.conf"), path.join(fx.dir, "cfg", "link.conf"));
+  // The error names each file where it is written, the working tree as the
+  // disk names it.
   const real = (f) => path.join(fs.realpathSync(fx.dir), "cfg", f);
   for (const [name, key, value, named] of [
+    ["a link in the working tree to a file in .git", "include.path", "../cfg/link.conf", real("link.conf")],
     ["a relative include", "include.path", "../cfg/git.conf", real("git.conf")],
     ["a conditional include, by its absolute path", "includeIf.gitdir:/.path", inside, real("git.conf")],
     ["an include of a file not there yet", "include.path", "../cfg/later.conf", real("later.conf")],

@@ -436,20 +436,40 @@ export function which(name, value = process.env.PATH ?? "") {
 const found = {};
 const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outside-the-repository`);
 
+// The hooks the repository's configuration defines (hook.<name>.command
+// and hook.<name>.event, which git runs from 2.54.0 on, as its release
+// notes say), by name, as readRepositoryConfig finds them; each is turned
+// off for every git and gh the command runs after that.
+const configHooks = new Set();
+
 // The environment git and gh get: the user's, with PATH as childPath gives
-// it, and without the model's credentials (ANTHROPIC_*, OPENCODE_* and
-// CLAUDE_CODE_*), which neither needs. The GitHub tokens stay: gh reads
+// it, without the model's credentials (ANTHROPIC_*, OPENCODE_* and
+// CLAUDE_CODE_*), which neither needs, and with hook.<name>.enabled false
+// for each hook the configuration defines, added after any configuration
+// the user's environment passes (GIT_CONFIG_COUNT), so that a name holding
+// any character goes through whole. The GitHub tokens stay: gh reads
 // them, and a credential helper git runs for a fetch (gh's, for one) may
 // too.
 const MODEL_CREDENTIALS = /^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/;
-const toolEnv = (env = process.env) => ({
-  ...Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_CREDENTIALS.test(k))),
-  PATH: childPath(env.PATH ?? ""),
-});
+const toolEnv = (env = process.env) => {
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_CREDENTIALS.test(k)));
+  out.PATH = childPath(env.PATH ?? "");
+  if (configHooks.size) {
+    let n = /^[0-9]+$/.test(env.GIT_CONFIG_COUNT ?? "") ? Number(env.GIT_CONFIG_COUNT) : 0;
+    for (const name of configHooks) {
+      out[`GIT_CONFIG_KEY_${n}`] = `hook.${name}.enabled`;
+      out[`GIT_CONFIG_VALUE_${n}`] = "false";
+      n += 1;
+    }
+    out.GIT_CONFIG_COUNT = String(n);
+  }
+  return out;
+};
 // Settings every git the command runs gets, ahead of the repository's own:
-// no hooks (core.hooksPath may name a folder in the working tree, which a
-// head's checkout writes) and no file-system monitor (core.fsmonitor may
-// name a program there too).
+// no hooks from a folder (core.hooksPath may name one in the working tree,
+// which a head's checkout writes) and no file-system monitor (core.fsmonitor
+// may name a program there too). Hooks the configuration defines are
+// turned off through toolEnv.
 const GIT_SAFE = ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false"];
 
 // git in dir; stdout as a string (or a Buffer with raw), Incomplete on a
@@ -2219,18 +2239,27 @@ function trustedRepository(cwd) {
     fail(
       "the git on PATH is inside this repository, which the head may have written; put a git outside it first on PATH",
     );
-  refuseWorkTreeConfig(repoDir);
   return repoDir;
 }
 
-// git's configuration comes from the user's files alone, none in the
-// working tree (the repository and the checkout the command runs in, but
-// for their .git directories), which a head's checkout writes: an include
-// (include.path or includeIf.<condition>.path, whatever its condition)
-// naming a file there, or a file there read as configuration, stops the
-// command before git fetches or reads anything else. Relative names are
-// taken from the top of the working tree, where git reports them from.
-function refuseWorkTreeConfig(repoDir) {
+// The repository's git configuration, read once, after the git version
+// check and before git fetches or reads anything else. Neither that read
+// nor the rev-parse before it runs a hook.
+//
+// Each hook it defines (hook.<name>.*, from any file or the environment)
+// is turned off for every later git and gh (configHooks).
+//
+// It comes from the user's files alone, none in the working tree (the
+// repository and the checkout the command runs in, but for their .git
+// directories), which a head's checkout writes: an include (include.path
+// or includeIf.<condition>.path, whatever its condition) naming a file
+// there, or a file there read as configuration, stops the command. A name
+// counts by where it is written (its .. resolved, a link in the working
+// tree not followed) and by where it leads. Relative names are taken from
+// the top of the working tree, where git reports them from; ~/ is the
+// home directory, and ~user/ is not expanded (so such a name is taken as
+// relative, and refused only if that lands in the working tree).
+function readRepositoryConfig(repoDir) {
   const listing = git(repoDir, ["config", "--list", "--includes", "--show-origin", "--null"], {
     ok: true,
   });
@@ -2238,25 +2267,49 @@ function refuseWorkTreeConfig(repoDir) {
   const gitDirs = ["--absolute-git-dir", "--git-common-dir"].map((a) =>
     canon(git(repoDir, ["rev-parse", "--path-format=absolute", a])),
   );
+  const trees = [...untrusted];
+  // A tree's .git as written, when it is one of the git directories.
+  const dotGits = trees
+    .map((d) => path.join(d, ".git"))
+    .filter((g) => gitDirs.some((d) => within(canon(g), d)));
+  // Where a name is written: the deepest directory above it that the disk
+  // places in a working tree, as the disk names it, and the rest of the
+  // name as written, so that a link inside the tree is not followed.
+  const written = (p) => {
+    const parts = path.resolve(p).split(path.sep);
+    for (let i = 1; i <= parts.length; i += 1) {
+      const head = canon(parts.slice(0, i).join(path.sep) || path.sep);
+      if (trees.some((d) => within(head, d))) return path.join(head, ...parts.slice(i));
+    }
+    return null;
+  };
+  const outsideGit = (q, dirs) => !dirs.some((g) => within(q, g));
+  const inTree = (p) => {
+    const w = written(p);
+    if (w && outsideGit(w, [...gitDirs, ...dotGits])) return true;
+    return isUntrusted(p) && outsideGit(canon(p), gitDirs);
+  };
   // A name joined as a string, so that the disk resolves any .. after a
-  // link, as git does when it opens the file; the plain resolution too.
+  // link, as git does when it opens the file.
   const join = (dir, p) => (path.isAbsolute(p) ? p : `${dir}${path.sep}${p}`);
-  const inTree = (p) =>
-    [p, path.resolve(p)].some((q) => isUntrusted(q) && !gitDirs.some((g) => within(canon(q), g)));
   const home = process.env.HOME ?? os.homedir();
   const hits = new Set();
   const parts = listing.split("\0");
   for (let i = 0; i + 1 < parts.length; i += 2) {
+    const [key, value = ""] = parts[i + 1].split(/\n(.*)/s);
+    // hook.<name>.<variable>: the name is all between the first and last
+    // dots, as git reads it.
+    const hook = key.match(/^hook\.(.+)\.[^.]+$/is);
+    if (hook) configHooks.add(hook[1]);
     if (!parts[i].startsWith("file:")) continue;
     const file = parts[i].slice("file:".length);
-    const [key, value = ""] = parts[i + 1].split(/\n(.*)/s);
     const from = join(repoDir, file);
-    if (inTree(from)) hits.add(canon(from));
+    if (inTree(from)) hits.add(written(from) ?? canon(from));
     if (/^include(if\..*)?\.path$/i.test(key) && value) {
       const named = value.startsWith("~/")
         ? path.join(home, value.slice(2))
         : join(path.dirname(from), value);
-      if (inTree(named)) hits.add(canon(named));
+      if (inTree(named)) hits.add(written(named) ?? canon(named));
     }
   }
   if (hits.size)
@@ -2323,6 +2376,7 @@ export async function scan(
     const repoDir = trustedRepository(cwd);
     if (!gitSupported(git(cwd, ["--version"])))
       fail("the scan needs git 2.41 or later, for git --attr-source (Git 2.41.0's release notes)");
+    readRepositoryConfig(repoDir);
     refuseShallow(repoDir);
     // The command's own repository and working files; on an interrupt they
     // go, and the result says the scan did not complete.
@@ -2956,6 +3010,7 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     const repoDir = trustedRepository(cwd);
     if (!gitSupported(git(cwd, ["--version"])))
       fail("posting needs git 2.41 or later, for git --attr-source (Git 2.41.0's release notes)");
+    readRepositoryConfig(repoDir);
     work = fs.mkdtempSync(path.join(workRoot(env), "security-scan-local-post-"));
     distrust(work);
     // post runs its children synchronously, so an interrupt from the
