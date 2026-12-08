@@ -14,19 +14,27 @@ Date each entry, and delete it once it no longer applies.
 model-error classifier the three workflows write, and the local scan's
 port of it, no longer name an OpenCode transport error (by
 `metadata.code`, with no status code) a passing error when it is marked
-not retryable, as its comment and `docs/setup.md` already said. A message
-that says an allowance or quota is used up (`usage limit`, `quota`,
-`credit balance`, `insufficient` credit, balance or funds, `out of
-credits`, credits or an allowance exhausted) is now *key or credit*,
-with status 429 or with no status code, so the run fails at once instead
-of carrying on or running again; any other 429 is still a rate limit.
-"Usage limit" and the exhausted wordings are new to the pattern, so such
-a text without a status code, once *other*, is now *key or credit*, and
-a text that names both a rate limit and a used-up allowance is now *key
-or credit*. Not verified: whether OpenCode 1.19.3 sends a transport error
-marked not retryable, and which status and message OpenCode Go gives when
-its allowance runs out. A provider that words a per-minute limit as a
-quota would now fail at once.
+not retryable, as its comment and `docs/setup.md` already said; 1.19.3
+marks all four retryable (`message-v2.ts` lines 641-691, read
+2026-12-08), so this guards a later pin. A message that says an allowance
+or quota is used up (a usage or spend limit, a quota exceeded, exhausted,
+daily or monthly, `insufficient` quota, credit, balance or funds, a
+credit balance, out of credits) is now *key or credit*, with status 429
+or with no status code, so the run fails at once instead of carrying on
+or running again: no wait the job can afford refills it. A text that
+names a short window or a short retry (per minute or second, `rpm`,
+`tpm`, `rps`, a retry in seconds, `token_quota_exceeded`) stays a rate
+limit even in a quota's words, as does Claude Code's throttle, "not your
+usage limit"; without a status code such a text, and Gemini's
+`Resource has been exhausted`, is now a rate limit too. Trade-off:
+Gemini's `You exceeded your current quota` with no retry hint is *key or
+credit*, so a per-minute limit worded that way fails at once
+(`docs/setup.md`, *When a model run fails*). OpenCode 1.19.3 recognises
+Go's used-up allowance by `GoUsageLimitError` in the response body
+(`retry.ts` lines 112-144, read 2026-12-08); the status Go answers with
+it is not verified. OpenCode itself may retry that error, waiting its
+`retry-after` up to 5 times (`retry.ts` lines 85-145 and 183-206), before
+the kit's classifier sees it; not addressed here.
 
 ### Hardening the local scan's git calls (2026-12-08)
 

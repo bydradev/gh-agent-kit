@@ -28,7 +28,8 @@ export const FATAL = [
   ["a refused key (401)", { name: "APIError", data: { message: `Invalid API key ${MARK}`, statusCode: 401, isRetryable: false } }, "key or credit"],
   ["no credit (402)", { name: "APIError", data: { message: `Payment required ${MARK}`, statusCode: 402, isRetryable: false } }, "key or credit"],
   ["OpenCode's auth error", { name: "ProviderAuthError", data: { providerID: "opencode-go", message: `No key ${MARK}` } }, "key or credit"],
-  // A wait does not refill a used-up allowance, whatever its status (#158).
+  // No wait the job can afford refills a used-up allowance, whatever its
+  // status (#158).
   ["a used-up allowance (429)", { name: "APIError", data: { message: `Usage limit reached ${MARK}`, statusCode: 429, isRetryable: true } }, "key or credit"],
   // A transport error OpenCode marks not retryable is not a passing one (#158).
   [
@@ -38,6 +39,69 @@ export const FATAL = [
   ],
   ["an unknown model (404)", { name: "APIError", data: { message: `Model not found ${MARK}`, statusCode: 404, isRetryable: false } }, "other"],
   ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
+];
+
+// #158: messages, each with the response body it may come with, that say
+// an allowance or quota is used up: key or credit, which fails at once.
+// Their wordings are the providers' as quoted in the review of #158
+// (2026-12-08), Claude Code's from its error reference
+// (code.claude.com/docs/en/errors, read 2026-12-08) and Go's error type,
+// GoUsageLimitError in the response body, from
+// packages/opencode/src/session/retry.ts at OpenCode v1.19.3 (read
+// 2026-12-08; the body's message is the review's quote); the rest are
+// close variants.
+export const ALLOWANCE_TEXTS = [
+  ["You exceeded your current quota, please check your plan and billing details"],
+  ["Go usage limit exceeded", '{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}'],
+  ["?", '{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}'],
+  ["Usage limit reached for 5 hours. Your limit will reset at 2026-12-08 18:00:00"],
+  ["Insufficient balance or no resource package. Please recharge."],
+  ["Claude AI usage limit reached|1765000000"],
+  ["You've hit your individual usage limit"],
+  ["You've hit your individual spend limit · ask your admin for a higher limit"],
+  ["You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."],
+  ["Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."],
+  ["Credit balance too low · Add funds: https://platform.claude.com/settings/billing"],
+  ["insufficient_quota"],
+  ["Too Many Requests", '{"error":{"code":"insufficient_quota"}}'],
+  ["Monthly quota exhausted"],
+  ["Daily quota exceeded"],
+  ["Quota exceeded"],
+  ["out of credits"],
+  ["Usage limit reached"],
+  ["usage_limit_exceeded"],
+  ["Insufficient quota"],
+  ["Insufficient credit"],
+  ["Rate limit: out of credits"],
+  ["Too many requests: allowance exhausted"],
+  ["Credits have been used up"],
+];
+
+// #158: rate limits, the per-minute ones worded as a quota included, and
+// those whose message holds the word "limit" or "usage limit": a wait can
+// fix them. A short window or a short retry decides over the quota's words.
+export const RATE_LIMIT_TEXTS = [
+  ["Server is temporarily limiting requests (not your usage limit)"],
+  ["Quota exceeded for requests per minute."],
+  [
+    "Quota exceeded for quota metric 'Generate Content API requests per minute' and limit 'GenerateContent request limit per minute for a region' of service 'generativelanguage.googleapis.com' for consumer 'project_number:123'.",
+  ],
+  ["Resource has been exhausted (e.g. check quota)."],
+  ["You exceeded your current quota, please check your plan and billing details. Please retry in 41.6s."],
+  [
+    "Tokens per minute limit exceeded - too many tokens processed.",
+    '{"message":"Tokens per minute limit exceeded - too many tokens processed.","type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}',
+  ],
+  ["?", '{"type":"too_many_tokens_error","param":"quota","code":"token_quota_exceeded"}'],
+  [
+    "Requests to the ChatCompletions_Create Operation under Azure OpenAI API version 2024-02-01 have exceeded token rate limit of your current OpenAI S0 pricing tier. Please retry after 6 seconds. Please go here: https://aka.ms/oai/quotaincrease if you would like to further increase the default rate limit.",
+  ],
+  ["Rate limit exceeded"],
+  ["rate_limit_error: Number of request tokens has exceeded your per-minute rate limit"],
+  ["Too many requests"],
+  ["Request limit per minute reached"],
+  ["Concurrency limit reached, try again later"],
+  ["Daily quota exceeded, try again in 20s"],
 ];
 
 // `line` is one whole line of stdout, compared as text: no regular

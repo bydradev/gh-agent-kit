@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FATAL, MARK, PASSING } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, stepScript } from "./helpers/workflow.mjs";
 
@@ -121,48 +121,41 @@ test("the classifier: a transport error marked not retryable is not a passing er
 });
 
 // #158: a used-up allowance or quota is key or credit, with a status 429 or
-// without a status code, and fails at once; an ordinary 429 is still a rate
-// limit, the words "limit" and "requests" included.
-const ALLOWANCE = [
-  "Usage limit reached",
-  "You have reached your usage limit for this period",
-  "usage_limit_exceeded",
-  "Quota exceeded",
-  "You exceeded your current quota, please check your plan and billing details",
-  "insufficient_quota",
-  "Insufficient quota",
-  "Insufficient credit",
-  "Insufficient balance",
-  "Your credit balance is too low",
-  "Rate limit: out of credits",
-  "Too many requests: allowance exhausted",
-  "Credits have been used up",
-];
-const RATE_LIMIT = [
-  "Rate limit exceeded",
-  "rate_limit_error: Number of request tokens has exceeded your per-minute rate limit",
-  "Too many requests",
-  "Server is temporarily limiting requests",
-  "Request limit per minute reached",
-  "Concurrency limit reached, try again later",
-  "Tokens per minute limit exceeded",
-  "Slow down",
-  "?",
-];
+// without a status code, and fails at once; any other 429 is still a rate
+// limit, a per-minute quota, a short retry and the words "limit" and "usage
+// limit" included.
+const SHAPES = {
+  "status 429": (message, responseBody, isRetryable = true) => ({ name: "APIError", data: { message, responseBody, statusCode: 429, isRetryable } }),
+  "no status code": (message, responseBody) => ({ name: "APIError", data: { message, responseBody } }),
+  "Go's upstream prefix": (message, responseBody) => ({ name: "UnknownError", data: { message: `Upstream request failed: 429 ${message}${responseBody ? ` ${responseBody}` : ""}`, isRetryable: true } }),
+  "Claude Code's text": (message, responseBody) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: `API Error: 429 ${message}${responseBody ? ` ${responseBody}` : ""}` }),
+};
 
 test("the classifier: a 429 that says the allowance or quota is used up is key or credit, an ordinary 429 a rate limit", (t) => {
-  for (const message of ALLOWANCE) {
-    for (const isRetryable of [true, false, undefined])
-      assert.equal(classOf(t, { name: "APIError", data: { message, statusCode: 429, isRetryable } }), "key or credit", `429 ${message} ${isRetryable}`);
-    // Without a status code too, and in Claude Code's text.
-    assert.equal(classOf(t, { name: "APIError", data: { message } }), "key or credit", message);
-    assert.equal(classOf(t, { name: "UnknownError", data: { message: `Upstream request failed: 429 ${message}`, isRetryable: true } }), "key or credit", message);
-    assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: `API Error: 429 ${message}` }), "key or credit", message);
+  for (const [message, body] of ALLOWANCE_TEXTS) {
+    for (const [shape, make] of Object.entries(SHAPES)) assert.equal(classOf(t, make(message, body)), "key or credit", `${shape}: ${message} ${body ?? ""}`);
+    for (const isRetryable of [false, undefined]) assert.equal(classOf(t, SHAPES["status 429"](message, body, isRetryable)), "key or credit", `${message} ${isRetryable}`);
   }
-  for (const message of RATE_LIMIT) {
-    assert.equal(classOf(t, { name: "APIError", data: { message, statusCode: 429, isRetryable: true } }), "rate limit", message);
-    assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: `API Error: 429 ${message}` }), "rate limit", message);
+  for (const [message, body] of RATE_LIMIT_TEXTS) {
+    for (const [shape, make] of Object.entries(SHAPES)) {
+      const cls = classOf(t, make(message, body));
+      // Without a status code a text with no rate-limit word, a short window
+      // or a short retry in it is other; never key or credit.
+      if (shape === "no status code") assert.notEqual(cls, "key or credit", `${shape}: ${message}`);
+      else assert.equal(cls, "rate limit", `${shape}: ${message} ${body ?? ""}`);
+    }
+    assert.equal(classOf(t, SHAPES["status 429"](message, body, false)), "rate limit", message);
   }
+  // The per-minute quotas, the short retries and the throttle are rate
+  // limits without a status code too.
+  for (const [message, body] of RATE_LIMIT_TEXTS.slice(0, 8)) assert.equal(classOf(t, SHAPES["no status code"](message, body)), "rate limit", message);
+  // Claude Code's throttle, as its error reference words it, runs once more.
+  const throttle = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: Server is temporarily limiting requests (not your usage limit)" });
+  assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": throttle }), "rate limit\n");
+  // A per-day window is not short; a full disk's quota is no allowance.
+  assert.equal(classOf(t, SHAPES["status 429"]("Quota exceeded for requests per day")), "key or credit");
+  assert.equal(classOf(t, SHAPES["Claude Code's text"]("Monthly quota exhausted, retry in 3 hours")), "key or credit");
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "Disk quota used up: a test write beside this command's output file" }), "other");
   // In the message's other fields too.
   assert.equal(classOf(t, { name: "APIError", data: { message: "Too Many Requests", responseBody: '{"error":{"code":"insufficient_quota"}}', statusCode: 429 } }), "key or credit");
   // Another status code still decides over the text, and Go's capacity
@@ -225,7 +218,7 @@ test("the classifier names Claude Code's results by their subtype, and their err
     ["API Error: 500 Internal server error", "provider overload or server error"],
     ["Request timed out", "provider overload or server error"],
     ["Unable to connect to API (ECONNREFUSED)", "provider overload or server error"],
-    ["Server is temporarily limiting requests", "rate limit"],
+    ["API Error: Server is temporarily limiting requests (not your usage limit)", "rate limit"],
     ["API Error: Request rejected (429)", "rate limit"],
     ["Invalid API key · Please run /login", "key or credit"],
     ["API Error: 401 Invalid authentication credentials", "key or credit"],

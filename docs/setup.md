@@ -432,7 +432,7 @@ name.
 | --- | --- |
 | capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
 | provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout (408 included) |
-| rate limit | a rate limit (429) that does not say an allowance is used up |
+| rate limit | a rate limit (429), a per-minute quota or a short retry included, that does not say an allowance is used up |
 | key or credit | a refused key (401, 403), no credit (402), a used-up allowance or quota (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
@@ -456,16 +456,45 @@ marked not retryable. `isRetryable` alone does not make one, since 1.19.3
 sets it for every in-stream error it does not recognise, but without a
 status code an error marked not retryable is never passing, a transport
 error's included (a status code decides first: a 503 marked not retryable
-is still an overload). Whether 1.19.3 ever sends a transport error marked
-not retryable is unverified. An error whose message says an allowance or
-quota is used up (`usage limit`, `quota`, `credit balance`,
-`insufficient credit`, `balance` or `funds`, `out of credits`, `credits
-exhausted` and the like) is *key or credit*, not *rate limit*, whether it
-comes with status 429 or with no status code: a wait does not refill an
-allowance, so the run fails at once instead of carrying on. Any other 429,
-`rate limit exceeded`, `too many requests` or a per-minute request limit
-among them, is still a rate limit. Which status and message OpenCode Go
-gives when its allowance runs out is unverified. Go
+is still an overload). 1.19.3 itself marks all four transport errors
+retryable (`fromError` in `message-v2.ts`, lines 641-691 at v1.19.3, read
+2026-12-08), so the rule guards against a later pin.
+
+An error whose message says an allowance or quota is used up is *key or
+credit*, not *rate limit*, whether it comes with status 429 or with no
+status code: a usage or spend limit (`usage limit`, but not Claude Code's
+throttle, `not your usage limit`), a quota exceeded, exhausted, daily or
+monthly, `insufficient` quota, credit, balance or funds, a `credit
+balance`, `out of credits`, or credits or an allowance exhausted or used
+up. An allowance refills only when its window ends, often hours or a month
+away: no wait the job can afford refills it, so the run fails at once
+instead of carrying on. A text that names a short window or a short retry
+is a rate limit, even in a quota's words: `per minute` or `per second`
+(`per min`, `per sec`), `rpm`, `tpm` or `rps`, `retry` or `try again`
+`in` or `after` a number of seconds, or the `token_quota_exceeded` code. So
+`Quota exceeded for requests per minute.`, Gemini's `Resource has been
+exhausted (e.g. check quota).` and Azure OpenAI's `retry after 6 seconds`
+stay rate limits, as do `rate limit exceeded`, `too many requests`,
+Claude Code's throttle and any other 429. Without a status code, a text
+needs a rate-limit word, a short window or a short retry to be a rate
+limit; without one it falls to the other patterns, most often *other*.
+The trade-off is in the words a provider
+uses for both: Gemini, as the review quoted it, answers `You exceeded your
+current quota, please check your plan and billing details` for a
+per-minute limit, the words OpenAI uses for a used-up quota, and the
+classifier cannot tell the two apart by those words. With a short retry
+(`Please retry in 41.6s`) it is a rate limit; with none it is *key or
+credit*, since nothing in it says a wait would do, so a per-minute limit
+worded that way with no retry hint fails at once instead of carrying on.
+The wordings are the providers' as the review of
+[#158](https://github.com/bydradev/gh-agent-kit/issues/158) quoted them
+(2026-12-08) and Claude Code's error reference (read 2026-12-08); a provider
+that words its limits otherwise falls by the words it uses. OpenCode 1.19.3
+recognises Go's used-up allowance by `GoUsageLimitError` in the response
+body, with a `retry-after` header (`packages/opencode/src/session/retry.ts`,
+lines 112-144 at v1.19.3, read 2026-12-08), which the classifier reads as a
+usage limit; which status Go answers with it, and its message, are
+unverified. Go
 starts every upstream error with "Upstream request failed", so that prefix
 says nothing about the cause. Claude Code's result has no status field, so
 there, and for an OpenCode error without a status code, the error's text
