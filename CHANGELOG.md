@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/bydradev/gh-agent-kit/compare/v0.11.0...v0.11.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* run the local scan's git with the repository's hooks turned off ([#164](https://github.com/bydradev/gh-agent-kit/issues/164)) ([68f1c97](https://github.com/bydradev/gh-agent-kit/commit/68f1c9763c492867c059867fbdf42291e53842f1))
+
 ## [0.11.0](https://github.com/bydradev/gh-agent-kit/compare/v0.10.0...v0.11.0) (2026-12-07)
 
 
