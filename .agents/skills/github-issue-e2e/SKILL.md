@@ -260,10 +260,20 @@ a release) and is a caveat for the operator too.
 
 **A hosted scan that cannot complete.** When the kit's hosted
 `security-scan` has twice failed to complete on the pull request's current
-head because of a time limit, a stall or a provider error, you may run the
-local scan on that head and post its result, as the kit's setup guide says
-under *The local security scan*: launch the command as the base's copy,
-written outside the checkout, never the head's, which the pull request
+head, each time as the scan job cancelled at its time limit or with
+`cause:` capacity refusal, provider overload or server error, rate limit
+or time budget, you may run the local scan on that head and post its result, as
+the kit's setup guide says under *The local security scan*. No other
+failure qualifies: not `cause:` key or credit, turn limit or other, nor
+one that names no class (a missing key secret, a model or effort setting
+the pinned CLI cannot use or check, OpenCode's server that did not start,
+a size limit, a refusal for lack of write access, a failed settings job, a
+moved base). Use a provider key the operator supplied for that
+repository's scans: set in the command's environment by the operator, or
+read from a file the operator named. Pass it only into the scan command's
+environment; never print, store or search for one. With no key supplied,
+the stand-in is unavailable: say so in your report. Launch the command
+as the base's copy, written outside the checkout, never the head's, which the pull request
 may have changed: read it from GitHub's API with the base repository (the
 one the pull request is opened against, not the head's fork) named in
 full, never through the repository's git (`gh api --method GET
@@ -279,10 +289,8 @@ your shell's, so check them first (`command -v gh base64 mktemp node`) or
 launch from a
 checkout of the base with
 `--head <sha>`, as the guide says. Re-running the failed hosted scan once to get
-the second attempt is an ordinary re-run and is allowed. Any other failure
-(a size limit, a refusal for lack of write access, a failed settings job, a
-moved base) is not such an attempt. A result the scan marks eligible stands in for the hosted scan on
-that head, and lapses when the head moves: a new head needs the hosted scan
+the second attempt is an ordinary re-run and is allowed. A result the scan
+marks eligible stands in for the hosted scan on that head, and lapses when the head moves: a new head needs the hosted scan
 again. Its findings are handled as any scan finding is (step 5). This
 narrows only the "checks pass" terms of this step and of `AGENTS.md`
 *Autonomy and escalation*: with an eligible stand-in posted, the failed

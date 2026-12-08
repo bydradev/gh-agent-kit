@@ -1850,10 +1850,44 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
   assert.equal(bullet(read("AGENTS.md")), bullet(read("docs/agents-md-block.md")));
   for (const f of ["AGENTS.md", "docs/agents-md-block.md", ".agents/skills/github-issue-e2e/SKILL.md", "docs/setup.md"]) {
     const text = read(f).replace(/\s+/g, " ");
-    for (const part of [/stays red/, /merging stays the operator's/i, /time limit, a stall or a provider error/, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/, /the base's copy, written outside the checkout/])
+    for (const part of [/stays red/, /merging stays the operator's/i, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/, /the base's copy, written outside the checkout/])
       assert.match(text, part, `${f}: ${part}`);
-    assert.doesNotMatch(text, /nothing re-runs or overrides it/, f);
+    for (const gone of [/nothing re-runs or overrides it/, /a stall or a provider error/])
+      assert.doesNotMatch(text, gone, f);
   }
+  // The rule itself in each copy, split where the failures that do not
+  // qualify start: the time limit and the provider's classes come before,
+  // the rest after, and the provider key's terms are in the rule.
+  const rules = [
+    ["AGENTS.md", /^- A hosted `security-scan` that failed twice[\s\S]*?(?=\n\n|\n- )/m, "No other failure qualifies"],
+    ["docs/agents-md-block.md", /^- A hosted `security-scan` that failed twice[\s\S]*?(?=\n\n|\n- )/m, "No other failure qualifies"],
+    [".agents/skills/github-issue-e2e/SKILL.md", /^\*\*A hosted scan that cannot complete\.\*\*[\s\S]*?(?=\n\n)/m, "No other failure qualifies"],
+    ["docs/setup.md", /^\*\*When it stands in\.\*\*[\s\S]*?(?=\n### )/m, "*key or credit* and *turn limit* do not"],
+  ];
+  for (const [f, find, split] of rules) {
+    const m = read(f).match(find);
+    assert.ok(m, `${f}: the rule`);
+    const rule = m[0].replace(/\s+/g, " ");
+    const at = rule.indexOf(split);
+    assert.ok(at > 0, `${f}: ${split}`);
+    const [yes, no] = [rule.slice(0, at), rule.slice(at)];
+    for (const part of [/scan job|cancelled the job/, /at its time limit/, /capacity refusal/, /provider overload or server error/, /rate limit/, /time budget/])
+      assert.match(yes, part, `${f} (qualifies): ${part}`);
+    for (const part of [/key or credit/, /turn limit/, /\bother\b/, /names no class/, /a missing key secret/, /OpenCode's server that did not start/, /a size limit, a refusal for lack of write access, a failed settings job, a moved base/])
+      assert.match(no, part, `${f} (does not qualify): ${part}`);
+    for (const part of [/key or credit|turn limit/])
+      assert.doesNotMatch(yes, part, `${f} (qualifies): ${part}`);
+    // The provider key: the operator's, passed only to the command, and
+    // without one there is no stand-in.
+    for (const part of [/a provider key the operator supplied for that repository's scans|The provider key is one the operator supplied for that repository's scans/, /set in the command's environment (\([^)]*\) )?by the operator, or read from a file the operator named/, /only into the scan command's environment/, /never prints?, stores? or searche?s? for one/, /With no key supplied, the stand-in is unavailable/])
+      assert.match(rule, part, `${f}: ${part}`);
+    assert.doesNotMatch(rule, /a stall/, f);
+  }
+  // The classes the rule names are the ones the workflow prints.
+  const workflow = read(".github/workflows/security-scan.yml");
+  for (const cls of ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "other"])
+    assert.match(workflow, new RegExp(`"${cls}"`), cls);
+  assert.match(workflow, /stopped="time budget"/);
 });
 
 // ---------------------------------------------------------------------------

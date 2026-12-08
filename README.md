@@ -38,8 +38,10 @@ which program and which model each workflow uses.
   dependencies are left to a dependency scanner such as Dependabot
   ([The security scan](docs/setup.md#the-security-scan)). The same scan
   runs from a local checkout too, and its result can stand in for a hosted
-  scan that twice failed to complete
-  ([The local security scan](docs/setup.md#the-local-security-scan)).
+  scan that twice failed to complete, only under the conditions the
+  [local security scan](docs/setup.md#the-local-security-scan) section
+  sets: the failures that qualify, a provider key the operator supplied,
+  and a result the command marks eligible.
 - **An update notice.** A weekly check opens one issue when the kit's
   latest release has changed files your repository installed from it, or
   when your `AGENTS.md` lacks the release's *Work tracking* block, and
