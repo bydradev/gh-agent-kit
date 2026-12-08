@@ -75,6 +75,8 @@ test("tools/list names every review tool and an unknown tool is an error", async
   const names = list.result.tools.map((x) => x.name);
   for (const name of ["pr", "diff", "range_diff", "inline_comment", "post_report"])
     assert.ok(names.includes(name), name);
+  const fileIssue = list.result.tools.find((x) => x.name === "file_issue");
+  assert.match(fileIssue.description, /Never use it for a security-relevant finding/);
   const r = await server.call("no_such_tool");
   assert.ok(r.rpcError);
 });
