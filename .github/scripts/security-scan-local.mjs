@@ -1333,7 +1333,7 @@ export function modelErrorClass(value) {
   if (code !== null) return "other";
   if (name === "APIError") {
     if (metaCode === undefined) return "other";
-    if (TRANSPORT.includes(metaCode) && retryable !== false) return OVERLOAD;
+    if (TRANSPORT.includes(metaCode) && retryable !== false && !allowance) return OVERLOAD;
   }
   if (ERROR_RE.apiKey.test(text)) return "key or credit";
   if (ERROR_RE.apiTimeout.test(text)) return OVERLOAD;

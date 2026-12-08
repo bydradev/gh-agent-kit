@@ -452,7 +452,8 @@ name, `statusCode`, `metadata.code` and `isRetryable` (OpenCode 1.19.3's
 status code, an error whose `metadata.code` names one of OpenCode's own
 transport errors (a reset connection, a failed decompression, a header
 time-out, a broken response stream) is a passing error, unless it is
-marked not retryable. `isRetryable` alone does not make one, since 1.19.3
+marked not retryable or its message says an allowance is used up (below).
+`isRetryable` alone does not make one, since 1.19.3
 sets it for every in-stream error it does not recognise, but without a
 status code an error marked not retryable is never passing, a transport
 error's included (a status code decides first: a 503 marked not retryable
@@ -469,7 +470,11 @@ balance`, `out of credits` or `allowance`, or credits or an allowance
 exhausted, depleted or used up. An allowance refills only when its window
 ends, often hours or a month away: no wait the job can afford refills it,
 so the run fails at once instead of carrying on. A retry count in the
-message changes nothing.
+message changes nothing, nor does a transport code in `metadata.code`,
+overload or turn-limit wording. Only Claude Code's turn-limit subtype,
+OpenCode's `ProviderAuthError` (*key or credit* anyway), Go's capacity
+refusal, a status code other than 429 and an explicit `API Error: 4xx`
+other than 429 decide before the allowance.
 
 A quota's words alone do not make an allowance: providers use them for
 per-minute limits too, as Google's `Quota exceeded for requests per

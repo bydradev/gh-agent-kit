@@ -1384,6 +1384,12 @@ const ERROR_VALUES = [
   ...["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"].flatMap((code) => [
     { name: "APIError", data: { isRetryable: false, metadata: { code } } },
     { name: "APIError", data: { isRetryable: null, metadata: { code } } },
+    // A transport error whose text says the allowance is used up.
+    ...[true, false, null, undefined].flatMap((isRetryable) => [
+      { name: "APIError", data: { message: "Usage limit reached", isRetryable, metadata: { code } } },
+      { name: "APIError", data: { message: "?", responseBody: '{"type":"GoUsageLimitError"}', isRetryable, metadata: { code } } },
+      { name: "APIError", data: { message: "API Error: 404 usage limit", isRetryable, metadata: { code } } },
+    ]),
   ]),
   { data: { message: 5 } },
   ...[...ALLOWANCE_TEXTS, ...RATE_LIMIT_TEXTS].flatMap(([message, responseBody]) => [

@@ -170,9 +170,16 @@ test("the classifier: a 429 that says the allowance is used up is key or credit,
   assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": ordinary }), "rate limit\n");
 });
 
-// #158: both rules at once.
-test("the classifier: a transport error marked not retryable whose text says the allowance is used up is key or credit", (t) => {
-  assert.equal(classOf(t, { name: "APIError", data: { message: "Usage limit reached", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "key or credit");
+// #158: both rules at once. A transport error whose text says the allowance
+// is used up is key or credit, however it is marked (PR #169, R1-01).
+test("the classifier: a transport error whose text says the allowance is used up is key or credit, however it is marked", (t) => {
+  for (const code of ["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"])
+    for (const isRetryable of [true, undefined, false]) {
+      const error = { name: "APIError", data: { message: "Usage limit reached", isRetryable, metadata: { code } } };
+      assert.equal(classOf(t, error), "key or credit", `${code} ${isRetryable}`);
+      assert.equal(call(t, `model_error_carries "$(model_error_class)" || echo no`, JSON.stringify(error)), "no\n", `${code} ${isRetryable}`);
+    }
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code: "ECONNRESET" }, responseBody: '{"type":"GoUsageLimitError"}' } }), "key or credit");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "other");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: true, metadata: { code: "ProviderResponseStreamError" } } }), "provider overload or server error");
 });
