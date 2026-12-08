@@ -2907,7 +2907,7 @@ test("the base's copy is launched, written outside the checkout, and any other c
   const refused = spawnSync(process.execPath, inCheckout.argv, inCheckout.options);
   assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
   assert.ok(fs.existsSync(marker));
-  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api "repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs\?ref=main" --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
+  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api --method GET 'repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs' -f 'ref=main' --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
   assert.equal(readJson(inCheckout.out).completed, false);
   assert.equal(fx.claude.calls().length, 1);
   // It stops as soon as the base is known, before the variables are read.
@@ -2919,6 +2919,20 @@ test("the base's copy is launched, written outside the checkout, and any other c
   assert.equal(other.status, local.EXIT.INCOMPLETE);
   assert.match(other.stderr, /not the base's copy/);
   assert.equal(other.calls.length, 0);
+});
+
+test("the launch the refusal prints passes the base as a field, quoted for the shell whatever the branch name holds", () => {
+  // Names git check-ref-format allows: a #, which in a URL would end the
+  // query, and quotes, $, a backtick, ; and & for the shell.
+  for (const base of ["main", "release#stable", "it's", 'a"b$(x)`y`;c&d', "100%+1"]) {
+    const text = local.notBaseCopy("acme/widgets", base);
+    const command = text.match(/: (gh api .*?) --jq \.content, decoded/)?.[1];
+    assert.ok(command, text);
+    // The words a POSIX shell makes of it, printed one per line in place of gh.
+    const r = spawnSync("/bin/sh", ["-c", `printf '%s\\n' ${command.slice("gh ".length)}`], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.split("\n").slice(0, -1), ["api", "--method", "GET", `repos/acme/widgets/contents/${SELF}`, "-f", `ref=${base}`], base);
+  }
 });
 
 test("a user's repository has no organization variables to read, and an organization's must be readable", (t) => {

@@ -266,9 +266,10 @@ under *The local security scan*: launch the command as the base's copy,
 written outside the checkout, never the head's, which the pull request
 may have changed: read it from GitHub's API with the base repository (the
 one the pull request is opened against, not the head's fork) named in
-full, never through the repository's git (`gh api
-"repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>"
---jq .content`, decoded with `base64 -d`) into a file in a new temporary
+full, never through the repository's git (`gh api --method GET
+"repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs"
+-f 'ref=<base>' --jq .content`, decoded with `base64 -d`, the branch passed
+as a field, never in the URL) into a file in a new temporary
 directory, then, if that file is not empty, `node` that file with
 `--pr <pr>`, then its `post` step with the result file, guarded the same
 way, each step only when the one before it succeeded, as the guide chains

@@ -92,8 +92,8 @@ it "a fresh install puts the local security scan where the setup guide names it,
 check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
 check test "$(mode_of "$t/.github/scripts/security-scan-local.mjs")" = 644
 check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/security-scan-local.mjs",'
-check contains "$kit/docs/setup.md" 'gh api "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs?ref=main" \'
-check contains "$kit/docs/setup.md" '--jq .content | base64 -d > "$scan" &&'
+check contains "$kit/docs/setup.md" 'gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \'
+check contains "$kit/docs/setup.md" "-f 'ref=main' --jq .content | base64 -d > \"\$scan\" &&"
 check contains "$kit/docs/setup.md" 'test -s "$scan" &&'
 check contains "$kit/docs/setup.md" 'node "$scan" --pr 42'
 check contains "$kit/docs/setup.md" 'test -s "$scan" && node "$scan" post --result'
@@ -103,8 +103,8 @@ check contains "$kit/docs/setup.md" 'base repository (the one the pull request i
 check contains "$work/scan-help" "exits 0 for no findings, 2 for findings and 3 for a scan"
 # --help says to launch the base's copy, written outside the checkout,
 # without the repository's git.
-check contains "$work/scan-help" 'gh api "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>" \'
-check contains "$work/scan-help" '--jq .content | base64 -d > "$scan" &&'
+check contains "$work/scan-help" 'gh api --method GET "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs" \'
+check contains "$work/scan-help" "-f 'ref=<base>' --jq .content | base64 -d > \"\$scan\" &&"
 check contains "$work/scan-help" 'test -s "$scan" &&'
 check contains "$work/scan-help" 'test -s "$scan" && node "$scan" post --result'
 check contains "$work/scan-help" 'command -v gh base64 mktemp'

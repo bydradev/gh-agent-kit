@@ -12,8 +12,8 @@
 // not the head's fork), and <base> the pull request's base branch:
 //
 //   scan=$(mktemp -d)/security-scan-local.mjs &&
-//     gh api "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>" \
-//       --jq .content | base64 -d > "$scan" &&
+//     gh api --method GET "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs" \
+//       -f 'ref=<base>' --jq .content | base64 -d > "$scan" &&
 //     test -s "$scan" &&
 //     node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
 //       [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
@@ -23,10 +23,12 @@
 //
 // The launch runs none of the repository's git: until this command has
 // checked it, that repository's configuration can name programs git runs
-// and the place a fetch reads from. The lines are chained so that node
-// never runs an empty file, which would exit 0. The command must be on the
-// base branch: without it there is no local scan, and nothing to stand in
-// for the hosted one.
+// and the place a fetch reads from. The base goes in as a field (-f), which
+// gh encodes, not in the URL, where a # or % in a branch name would change
+// the request; in single quotes, a ' in it written '\''. The lines are
+// chained so that node never runs an empty file, which would exit 0. The
+// command must be on the base branch: without it there is no local scan,
+// and nothing to stand in for the hosted one.
 //
 // It stops when it is not the base's copy; that check runs after the file
 // has been read, so it cannot undo what a changed copy already did. The
@@ -2223,8 +2225,15 @@ const isSelf = (run, rev) => {
       sha256(fs.readFileSync(fileURLToPath(import.meta.url)))
   );
 };
-const notBaseCopy = (repo, baseName) =>
-  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout and without the repository's git: gh api "repos/${repo}/contents/${SELF}?ref=${baseName}" --jq .content, decoded with base64 -d into a file in a new temporary directory, then run node on that file from the checkout if the file is not empty (the kit's setup guide, "The local security scan")`;
+// A word for a POSIX shell: in single quotes, each ' in it written '\''. A
+// branch name may hold $, `, ", ', #, &, ; and the like (git
+// check-ref-format refuses only control characters, space, ~, ^, :, ?, *,
+// [ and \, and some sequences), so the printed command quotes it whole.
+const shellWord = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
+// The base goes in as a field (-f), which gh encodes into the query, never
+// in the URL, where a # or % in its name would change the request.
+export const notBaseCopy = (repo, baseName) =>
+  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout and without the repository's git: gh api --method GET ${shellWord(`repos/${repo}/contents/${SELF}`)} -f ${shellWord(`ref=${baseName}`)} --jq .content, decoded with base64 -d into a file in a new temporary directory, then run node on that file from the checkout if the file is not empty (the kit's setup guide, "The local security scan")`;
 
 // git --attr-source, which the inputs need, came in Git 2.41.0 ("git
 // --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses

@@ -1079,8 +1079,8 @@ head's fork) and `main` for the pull request's base branch:
 
 ```sh
 scan=$(mktemp -d)/security-scan-local.mjs &&
-  gh api "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs?ref=main" \
-    --jq .content | base64 -d > "$scan" &&
+  gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \
+    -f 'ref=main' --jq .content | base64 -d > "$scan" &&
   test -s "$scan" &&
   node "$scan" --pr 42
 test -s "$scan" && node "$scan" post --result <the result file it names>
@@ -1092,9 +1092,15 @@ repository's git configuration, which can name programs git runs and the
 place a fetch reads from. Name the repository in full, as above: `gh`
 fills `{owner}/{repo}` in from the checkout's remotes, which runs git
 there; with the repository named, `gh api` ran no git (checked with
-`gh` 2.106.0 on 2026-12-08). The file comes base64-encoded in the API's
-JSON answer and is decoded locally, because `gh`'s output of the raw media
-type was not the file byte for byte (the same check). The command then
+`gh` 2.106.0 on 2026-12-08). The branch goes in as a field (`-f`),
+which `gh` percent-encodes into the query, not into the URL itself, where
+a `#`, `&`, `%` or `+` in a branch name, all of which git allows, would
+change the request (the same check: a `#` was sent as `%23`). Keep the
+field in single quotes, as above, writing a `'` in the name as `'\''`:
+git allows `'`, `"`, `$` and backticks in a branch name too. The file
+comes base64-encoded in the API's JSON answer and is decoded locally,
+because `gh`'s output of the raw media type was not the file byte for
+byte (the same check). The command then
 fetches the base itself, with the protections below, and compares itself
 with it. The lines are chained so that when one fails the rest do not run:
 `node` on an empty file exits 0, which reads as no findings for the scan
