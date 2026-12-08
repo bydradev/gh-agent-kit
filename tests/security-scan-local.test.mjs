@@ -2846,6 +2846,9 @@ test("the result file is the user's alone", (t) => {
 test("an unwritable result path stops before the model runs", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  // Root ignores directory permission bits, so the probe's refusal cannot
+  // be shown as root.
+  if (process.getuid?.() === 0) return t.skip("root can write into an unwritable directory");
   for (const mode of [0o500, 0o000]) {
     const dir = tempDir(t);
     fs.chmodSync(dir, mode);
