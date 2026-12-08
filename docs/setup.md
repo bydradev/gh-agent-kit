@@ -1359,10 +1359,11 @@ fails](#when-a-model-run-fails)):
   keeps the same turn limit, so it would end the same way. *other* does
   not either.
 - Any other failure whose annotation names no class does not: a job
-  cancelled by hand or by a newer run, a missing key secret, a model or effort setting the pinned OpenCode does not list or
-  offer, OpenCode's model list that could not be read, OpenCode's server
-  that did not start, a size limit, a refusal for lack of write access, a
-  failed settings job, a moved base, and any other step's error.
+  cancelled by hand or by a newer run, a missing key secret, a model or
+  effort setting the pinned OpenCode does not list or offer, OpenCode's
+  model list that could not be read, OpenCode's server that did not
+  start, a size limit, a refusal for lack of write access, a failed
+  settings job, a moved base, and any other step's error.
 
 A run that hangs is not a cause of its own: the job's time limit ends it
 (a qualifying failure, whatever its progress lines showed) or it ends in
@@ -1375,7 +1376,10 @@ scans: set in the command's environment (`ANTHROPIC_API_KEY`, or
 the operator named. A key counts as supplied only when the operator has
 said, for that repository's scans, which variable or file holds it; a
 key that is merely present in the agent's environment does not count.
-The agent passes it only into the scan command's environment, never on
+It must be the key for the repository's scan provider (the command picks
+the variable from `KIT_SECURITY_PROVIDER`): if the key the scan would use
+is not the one the operator named, the stand-in is unavailable. The
+agent passes it only into the scan command's environment, never on
 its command line, and never prints, stores or searches for one: from a
 file, for that one command, as in `ANTHROPIC_API_KEY="$(cat <file>)" node
 "$scan" --pr 42`. With no key supplied, the stand-in is unavailable, and

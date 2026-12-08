@@ -275,8 +275,10 @@ operator supplied for that repository's scans: set in the command's
 environment by the operator, or read from a file the operator named. A
 key counts as supplied only when the operator has said, for that
 repository's scans, which variable or file holds it; a key that is merely
-present in your environment does not count. Pass it only into the scan
-command's environment; never print, store or search for one. With no key
+present in your environment does not count. It must be the key for the
+repository's scan provider: if the key the scan would use is not the one
+the operator named, the stand-in is unavailable. Pass it only into the
+scan command's environment; never print, store or search for one. With no key
 supplied, the stand-in is unavailable: say so in your report. Launch the
 command as the base's copy, written outside the checkout, never the
 head's, which the pull request

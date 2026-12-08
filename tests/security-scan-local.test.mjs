@@ -1902,6 +1902,7 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
       /a provider key the operator supplied for that repository's scans|The provider key is one the operator supplied for that repository's scans/,
       /set in the command's environment (\([^)]*\) )?by the operator, or read from a file the operator named/,
       /A key counts as supplied only when the operator has said, for that repository's scans, which variable or file holds it; a key that is merely present in (the agent's|your) environment does not count\./,
+      /It must be the key for the repository's scan provider( \([^)]*\))?: if the key the scan would use is not the one the operator named, the stand-in is unavailable\./,
       /only into the scan command's environment/,
       /never prints?, stores? or searche?s? for one/,
       /With no key supplied, the stand-in is unavailable(: say so|, and the agent says so)/,
