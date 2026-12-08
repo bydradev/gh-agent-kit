@@ -8,6 +8,41 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Not-retryable transport errors and used-up allowances (2026-12-08)
+
+[#158](https://github.com/bydradev/gh-agent-kit/issues/158): the
+model-error classifier the three workflows write, and the local scan's
+port of it, no longer name an OpenCode transport error (by
+`metadata.code`, with no status code) a passing error when it is marked
+not retryable, as its comment and `docs/setup.md` already said; 1.19.3
+marks all four retryable (`message-v2.ts` lines 641-691, read
+2026-12-08), so this guards a later pin. A message that says plainly that
+a balance or usage allowance is used up (a usage limit, a spend limit
+reached or hit, `insufficient` quota, credit, balance or funds, a credit
+balance, out of credits, credits exhausted or used up) is now *key or
+credit*, with status 429 or with no status code, so the run fails at once
+instead of carrying on or running again: no wait the job can afford
+refills it. Claude Code's throttle, "not your usage limit", is not one. A
+quota's words alone are not one: on a 429 they stay a rate limit, as
+before, since providers use them for per-minute limits too, and without a
+status code they class as before. Trade-off: an allowance worded only as
+a quota waits through the carry-ons before it fails (`docs/setup.md`,
+*When a model run fails*, which cites the sources of the wordings).
+Without a status code the only change is that a text holding allowance
+wording is now *key or credit* whatever else it holds: once *other*, *rate
+limit* (with a rate-limit word), *provider overload or server error* (with
+overload wording, as in "API Error: 500 usage limit", or one of OpenCode's
+transport codes in `metadata.code`) or *turn limit* (by its text). Only
+Claude Code's turn-limit subtype, OpenCode's `ProviderAuthError`, Go's
+capacity refusal, a status code other than 429 and an explicit `API
+Error: 4xx` other than 429 decide before it.
+OpenCode 1.19.3 recognises Go's used-up allowance by
+`GoUsageLimitError` in the response body (`retry.ts` lines 112-144, read
+2026-12-08); the status Go answers with it to 1.19.3 is not verified.
+OpenCode itself may retry that error, waiting a `retry-after` header up to
+5 times (`retry.ts` lines 85-145 and 183-206), before the kit's classifier
+sees it; not addressed here.
+
 ### Naming when the local scan stands in (2026-12-08)
 
 [#157](https://github.com/bydradev/gh-agent-kit/issues/157): the rule

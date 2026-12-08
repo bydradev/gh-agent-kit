@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { FATAL, MARK, PASSING } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
 import { MODELS, SEEDED, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
@@ -1335,6 +1335,15 @@ const ERROR_TEXTS = [
   "Connection reset by peer", "connection  reset", "socket hang up", "fetch failed", "max turns", "Maximum turns", "maxturns", "maximum_turns", "turn limit",
   "at capacity", "AT CAPACITY", "[ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)", "insufficient_quota", "insufficient funds",
   "quota", "Unauthorised", "forbidden 403", "403", "4031", "Upstream request failed", "ECONNRESET", "ProviderHeaderTimeoutError",
+  // #158: a used-up allowance, and ordinary rate limits with the word limit.
+  "Usage limit reached", "usage_limit", "usage\rlimit", "usage\nlimit", "Quota exceeded", "Insufficient balance", "out of credits", "Allowance exhausted",
+  "Credits have been used up", "Rate limit exceeded: quota", "Rate limit exceeded", "Request limit per minute", "Tokens per minute limit", "API Error: 429 usage limit",
+  // The lookbehind and the spend-limit forms at their edges, and retry counts and per-minute figures, which decide nothing.
+  "spend limit reached", "spend_limit reached", "spend limit unavailable", "hit your spend limit", "hit your monthly spend limit", "hit your 2nd spend limit", "hit your org's spend limit", "hit your \nspend limit", "hit your \u2028spend limit", `hit your ${"x".repeat(40)}spend limit`, `hit your ${"x".repeat(41)}spend limit`, "insufficient account funds",
+  "not your usage limit", "not your  usage limit", "not yourusage limit", "(not your usage limit) usage limit", "disk quota exceeded", "disk  quota exceeded", "quota exceeded",
+  "per min", "per minimum", "per-sec", "per second", "persecond", "rpm", "rpms", "tpm²", "retry in 41.6s", "retry in 41.6 s.", "retry in 4h", "try again in 5 ms", "retry after 6 seconds",
+  "retry after 6\u2028seconds", "token_quota_exceeded", "token quota exceeded", "daily quota", "monthly\rquota", "Resource exhausted", "resource_exhausted", "Resource has been exhausted",
+  ...[...ALLOWANCE_TEXTS, ...RATE_LIMIT_TEXTS].map(([message]) => message),
 ];
 // Shapes the texts come in: OpenCode's errors with and without isRetryable,
 // metadata and a status code, a data that is not an object, and Claude
@@ -1353,6 +1362,8 @@ const ERROR_SHAPES = [
   (m) => ({ name: "APIError", data: { message: m, statusCode: "503", isRetryable: "false" }, statusCode: 429 }),
   (m) => ({ data: { message: m, statusCode: false }, statusCode: 401 }),
   (m) => ({ name: "APIError", data: { message: m, metadata: { code: "ZlibError" }, isRetryable: false } }),
+  (m) => ({ name: "APIError", data: { message: m, statusCode: 429, isRetryable: true } }),
+  (m) => ({ name: "APIError", data: { message: m, isRetryable: false, metadata: { code: "ECONNRESET" } } }),
 ];
 const ERROR_VALUES = [
   { name: "ProviderAuthError", data: "x" },
@@ -1370,7 +1381,21 @@ const ERROR_VALUES = [
   { data: { metadata: { code: "ECONNRESET" } } },
   { data: { metadata: { code: "ECONNRESET" }, isRetryable: false } },
   { name: "APIError", data: { isRetryable: true, metadata: { code: "ProviderResponseStreamError" } } },
+  ...["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"].flatMap((code) => [
+    { name: "APIError", data: { isRetryable: false, metadata: { code } } },
+    { name: "APIError", data: { isRetryable: null, metadata: { code } } },
+    // A transport error whose text says the allowance is used up.
+    ...[true, false, null, undefined].flatMap((isRetryable) => [
+      { name: "APIError", data: { message: "Usage limit reached", isRetryable, metadata: { code } } },
+      { name: "APIError", data: { message: "?", responseBody: '{"type":"GoUsageLimitError"}', isRetryable, metadata: { code } } },
+      { name: "APIError", data: { message: "API Error: 404 usage limit", isRetryable, metadata: { code } } },
+    ]),
+  ]),
   { data: { message: 5 } },
+  ...[...ALLOWANCE_TEXTS, ...RATE_LIMIT_TEXTS].flatMap(([message, responseBody]) => [
+    { name: "APIError", data: { message, responseBody, statusCode: 429 } },
+    { name: "APIError", data: { message, responseBody } },
+  ]),
   { is_error: true, result: { x: 1 } },
   { is_error: "true", result: "429" },
   { errors: "429" },

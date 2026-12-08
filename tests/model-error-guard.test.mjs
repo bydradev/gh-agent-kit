@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FATAL, MARK, PASSING } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, stepScript } from "./helpers/workflow.mjs";
 
@@ -102,6 +102,88 @@ test("the classifier: isRetryable alone is not a passing error, OpenCode's own t
   assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code: "SomethingElse" } } }), "other");
 });
 
+// #158: without a status code, an error marked not retryable is never a
+// passing error, a transport error's included; isRetryable missing or true
+// leaves it one.
+test("the classifier: a transport error marked not retryable is not a passing error", (t) => {
+  for (const code of ["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"]) {
+    assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: false, metadata: { code } } }), "other", code);
+    // Its text does not make it one either.
+    assert.equal(classOf(t, { name: "APIError", data: { message: "Connection reset by server", isRetryable: false, metadata: { code } } }), "other", code);
+    assert.equal(classOf(t, { name: "APIError", data: { message: "?", metadata: { code } } }), "provider overload or server error", code);
+    assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code } } }), "provider overload or server error", code);
+  }
+  // A key or credit text keeps its class.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Invalid API key", isRetryable: false, metadata: { code: "ECONNRESET" } } }), "key or credit");
+  // A status code still decides before isRetryable.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", statusCode: 503, isRetryable: false, metadata: { code: "ECONNRESET" } } }), "provider overload or server error");
+  assert.equal(call(t, `model_error_carries "$(model_error_class)" || echo no`, JSON.stringify({ name: "APIError", data: { message: "?", isRetryable: false, metadata: { code: "ZlibError" } } })), "no\n");
+});
+
+// #158: a message that says a balance or usage allowance is used up is key
+// or credit, with a status 429 or without a status code, and fails at once;
+// any other 429 is still a rate limit, a quota's words, a retry count and
+// the words "limit" and "usage limit" included, and without a status code
+// such a text classes as it did before #158.
+const SHAPES = {
+  "status 429": (message, responseBody, isRetryable = true) => ({ name: "APIError", data: { message, responseBody, statusCode: 429, isRetryable } }),
+  "no status code": (message, responseBody) => ({ name: "APIError", data: { message, responseBody } }),
+  "Go's upstream prefix": (message, responseBody) => ({ name: "UnknownError", data: { message: `Upstream request failed: 429 ${message}${responseBody ? ` ${responseBody}` : ""}`, isRetryable: true } }),
+  "Claude Code's text": (message, responseBody) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: `API Error: 429 ${message}${responseBody ? ` ${responseBody}` : ""}` }),
+};
+
+test("the classifier: a 429 that says the allowance is used up is key or credit, any other 429 a rate limit", (t) => {
+  for (const [message, body] of ALLOWANCE_TEXTS) {
+    for (const [shape, make] of Object.entries(SHAPES)) assert.equal(classOf(t, make(message, body)), "key or credit", `${shape}: ${message} ${body ?? ""}`);
+    for (const isRetryable of [false, undefined]) assert.equal(classOf(t, SHAPES["status 429"](message, body, isRetryable)), "key or credit", `${message} ${isRetryable}`);
+  }
+  for (const [message, body, statusless] of RATE_LIMIT_TEXTS) {
+    for (const [shape, make] of Object.entries(SHAPES))
+      assert.equal(classOf(t, make(message, body)), shape === "no status code" ? statusless : "rate limit", `${shape}: ${message} ${body ?? ""}`);
+    assert.equal(classOf(t, SHAPES["status 429"](message, body, false)), "rate limit", message);
+  }
+  // Claude Code's throttle, as its error reference words it, runs once more.
+  const throttle = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: Server is temporarily limiting requests (not your usage limit)" });
+  assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": throttle }), "rate limit\n");
+  // Without a status code, allowance wording decides over overload wording.
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 500 usage limit" }), "key or credit");
+  assert.equal(classOf(t, SHAPES["no status code"]("Usage limit reached; the server is overloaded")), "key or credit");
+  // Without a status code, a retry count changes nothing.
+  assert.equal(classOf(t, SHAPES["no status code"]("Invalid API key. Please retry in 3s")), "key or credit");
+  assert.equal(classOf(t, SHAPES["no status code"]("Service unavailable, retry after 10 seconds")), "provider overload or server error");
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "Disk quota used up: a test write beside this command's output file" }), "key or credit");
+  // In the message's other fields too.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Too Many Requests", responseBody: '{"error":{"code":"insufficient_quota"}}', statusCode: 429 } }), "key or credit");
+  // Another status code still decides over the text, and Go's capacity
+  // refusal is still its own.
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Quota exceeded", statusCode: 503 } }), "provider overload or server error");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Usage limit reached", statusCode: 400 } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "[ttft_admission_refused] at capacity; quota", statusCode: 429 } }), "capacity refusal");
+  // Not carried on, and not run again on Claude Code.
+  const used = { name: "APIError", data: { message: "Usage limit reached", statusCode: 429, isRetryable: true } };
+  assert.equal(call(t, `model_error_carries "$(model_error_class)" || echo no`, JSON.stringify(used)), "no\n");
+  const answer = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 429 Usage limit reached" });
+  assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": answer }), "");
+  // An ordinary 429 is still carried on and run again.
+  assert.equal(call(t, `model_error_carries "$(model_error_class)" && echo yes`, JSON.stringify({ name: "APIError", data: { message: "Rate limit exceeded", statusCode: 429 } })), "yes\n");
+  const ordinary = JSON.stringify({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 429 Rate limit exceeded" });
+  assert.equal(call(t, `claude_retry_class "$RUNNER_TEMP/answer.json" 1`, "", { "answer.json": ordinary }), "rate limit\n");
+});
+
+// #158: both rules at once. A transport error whose text says the allowance
+// is used up is key or credit, however it is marked (PR #169, R1-01).
+test("the classifier: a transport error whose text says the allowance is used up is key or credit, however it is marked", (t) => {
+  for (const code of ["ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError"])
+    for (const isRetryable of [true, undefined, false]) {
+      const error = { name: "APIError", data: { message: "Usage limit reached", isRetryable, metadata: { code } } };
+      assert.equal(classOf(t, error), "key or credit", `${code} ${isRetryable}`);
+      assert.equal(call(t, `model_error_carries "$(model_error_class)" || echo no`, JSON.stringify(error)), "no\n", `${code} ${isRetryable}`);
+    }
+  assert.equal(classOf(t, { name: "APIError", data: { message: "?", isRetryable: true, metadata: { code: "ECONNRESET" }, responseBody: '{"type":"GoUsageLimitError"}' } }), "key or credit");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: false, metadata: { code: "ProviderResponseStreamError" } } }), "other");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Rate limit exceeded", isRetryable: true, metadata: { code: "ProviderResponseStreamError" } } }), "provider overload or server error");
+});
+
 test("the classifier: an explicit 4xx API error other than 429 is never a passing error, whatever numbers it holds", (t) => {
   const result = (text) => ({ type: "result", subtype: "success", is_error: true, num_turns: 1, result: text });
   assert.equal(classOf(t, result("API Error: 400 max_tokens: 512 is more than the model allows")), "other");
@@ -139,7 +221,7 @@ test("the classifier names Claude Code's results by their subtype, and their err
     ["API Error: 500 Internal server error", "provider overload or server error"],
     ["Request timed out", "provider overload or server error"],
     ["Unable to connect to API (ECONNREFUSED)", "provider overload or server error"],
-    ["Server is temporarily limiting requests", "rate limit"],
+    ["API Error: Server is temporarily limiting requests (not your usage limit)", "rate limit"],
     ["API Error: Request rejected (429)", "rate limit"],
     ["Invalid API key · Please run /login", "key or credit"],
     ["API Error: 401 Invalid authentication credentials", "key or credit"],
