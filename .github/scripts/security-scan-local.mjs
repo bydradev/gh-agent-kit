@@ -7,31 +7,33 @@
 //
 // Run it as the base's copy, written outside the checkout: a head can
 // change the copy in the checkout, and that copy would run with your model
-// key, files and gh login. From the checkout, with <base> the pull
-// request's base branch:
+// key, files and gh login. From the checkout, with <owner/repo> the
+// repository, named in full, and <base> the pull request's base branch:
 //
-//   git -c core.hooksPath=/dev/null fetch origin <base> &&
-//     scan=$(mktemp -d)/security-scan-local.mjs &&
-//     git show origin/<base>:.github/scripts/security-scan-local.mjs > "$scan" &&
+//   scan=$(mktemp -d)/security-scan-local.mjs &&
+//     gh api "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>" \
+//       --jq .content | base64 -d > "$scan" &&
 //     test -s "$scan" &&
 //     node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
 //       [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
 //       [--max-turns <n>] [--claude <path>] [--opencode <path>] [--allow-unpinned]
 //       [--no-fetch] [--out <file>]
-//   node "$scan" post --result <file> [--dry-run]
+//   test -s "$scan" && node "$scan" post --result <file> [--dry-run]
 //
-// The fetch runs no hooks (core.hooksPath may name a folder in the working
-// tree), and the lines are chained so that node never runs an empty file,
-// which would exit 0. The command must be on the base branch: without it
-// there is no local scan, and nothing to stand in for the hosted one.
+// The launch runs none of the repository's git: until this command has
+// checked it, that repository's configuration can name programs git runs
+// and the place a fetch reads from. The lines are chained so that node
+// never runs an empty file, which would exit 0. The command must be on the
+// base branch: without it there is no local scan, and nothing to stand in
+// for the hosted one.
 //
 // It stops when it is not the base's copy; that check runs after the file
-// has been read, so it cannot undo what a changed copy already did. The git
-// and node above are your shell's, found in the checkout before the command
-// starts: a relative or in-repository PATH entry, a direnv .envrc or a
-// path: version in mise or asdf runs the head's code then. Launch it from a
-// working tree with the base checked out, with --head <sha>, or at least
-// check command -v git node first.
+// has been read, so it cannot undo what a changed copy already did. The
+// gh, base64 and node above are your shell's, found in the checkout before
+// the command starts: a relative or in-repository PATH entry, a direnv
+// .envrc or a path: version in mise or asdf runs the head's code then.
+// Launch it from a working tree with the base checked out, with --head
+// <sha>, or at least check command -v gh base64 node first.
 //
 // The scan: the head (HEAD unless --head) against the base branch (the pull
 // request's base with --pr, otherwise the default branch, unless --base),
@@ -2215,8 +2217,8 @@ const isSelf = (run, rev) => {
       sha256(fs.readFileSync(fileURLToPath(import.meta.url)))
   );
 };
-const notBaseCopy = (baseName) =>
-  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout: git -c core.hooksPath=/dev/null fetch origin ${baseName}, then git show origin/${baseName}:${SELF} into a file in a new temporary directory, and run node on that file from the checkout (the kit's setup guide, "The local security scan")`;
+const notBaseCopy = (repo, baseName) =>
+  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout and without the repository's git: gh api "repos/${repo}/contents/${SELF}?ref=${baseName}" --jq .content, decoded with base64 -d into a file in a new temporary directory, then run node on that file from the checkout if the file is not empty (the kit's setup guide, "The local security scan")`;
 
 // git --attr-source, which the inputs need, came in Git 2.41.0 ("git
 // --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses
@@ -2479,7 +2481,7 @@ export async function scan(
     // The base's copy, or no further: before the settings, the variables,
     // the CLI and the checkout.
     const isBaseCopy = isSelf(run, base);
-    if (!isBaseCopy) fail(notBaseCopy(baseName));
+    if (!isBaseCopy) fail(notBaseCopy(repo, baseName));
     const head = git(
       repoDir,
       ["rev-parse", "--verify", "--quiet", `${opts.head ?? "HEAD"}^{commit}`],
@@ -3025,7 +3027,7 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     } catch {
       fail("the result's base commit is not in this repository; fetch it and post again");
     }
-    if (!own) fail(notBaseCopy(result.base.ref));
+    if (!own) fail(notBaseCopy(result.repo, result.base.ref));
     const r = gh([
       "pr",
       "view",

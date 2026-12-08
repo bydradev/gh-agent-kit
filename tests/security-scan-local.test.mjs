@@ -2899,7 +2899,7 @@ test("the base's copy is launched, written outside the checkout, and any other c
   const refused = spawnSync(process.execPath, inCheckout.argv, inCheckout.options);
   assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
   assert.ok(fs.existsSync(marker));
-  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*git show origin\/main:\.github\/scripts\/security-scan-local\.mjs into a file in a new temporary directory/);
+  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api "repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs\?ref=main" --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
   assert.equal(readJson(inCheckout.out).completed, false);
   assert.equal(fx.claude.calls().length, 1);
   // It stops as soon as the base is known, before the variables are read.

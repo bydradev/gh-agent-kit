@@ -1073,25 +1073,33 @@ variables, the default branch) until the separate `post` step.
 Run the command as the base's copy, written outside the checkout. A pull
 request's head can change `.github/scripts/security-scan-local.mjs`, and
 the copy in the checkout would then run with your model key, your files
-and `gh`'s login. From the checkout, with `main` standing for the pull
-request's base branch:
+and `gh`'s login. From the checkout, with `OWNER/REPO` standing for the
+repository and `main` for the pull request's base branch:
 
 ```sh
-git -c core.hooksPath=/dev/null fetch origin main &&
-  scan=$(mktemp -d)/security-scan-local.mjs &&
-  git show origin/main:.github/scripts/security-scan-local.mjs > "$scan" &&
+scan=$(mktemp -d)/security-scan-local.mjs &&
+  gh api "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs?ref=main" \
+    --jq .content | base64 -d > "$scan" &&
   test -s "$scan" &&
   node "$scan" --pr 42
-node "$scan" post --result <the result file it names>
+test -s "$scan" && node "$scan" post --result <the result file it names>
 ```
 
-The fetch runs with hooks turned off: a repository whose configuration
-points `core.hooksPath` at a folder in the working tree (as hook managers
-do) would otherwise run the hooks the checked-out head holds. The lines
-are chained so that when one fails the rest do not run: `node` on an empty
-file exits 0, which reads as no findings. The command must be on the base
-branch: when `git show` cannot find it there, there is no local scan of
-that pull request, and nothing to stand in for its hosted scan.
+The launch reads the base's copy from GitHub's API and runs none of the
+repository's git: before the command starts, nothing has checked that
+repository's git configuration, which can name programs git runs and the
+place a fetch reads from. Name the repository in full, as above: `gh`
+fills `{owner}/{repo}` in from the checkout's remotes, which runs git
+there; with the repository named, `gh api` ran no git (checked with
+`gh` 2.106.0 on 2026-12-08). The file comes base64-encoded in the API's
+JSON answer and is decoded locally, because `gh`'s output of the raw media
+type was not the file byte for byte (the same check). The command then
+fetches the base itself, with the protections below, and compares itself
+with it. The lines are chained so that when one fails the rest do not run:
+`node` on an empty file exits 0, which reads as no findings for the scan
+and as posted for `post`. The command must be on the base branch: when the
+API has no such file there, there is no local scan of that pull request,
+and nothing to stand in for its hosted scan.
 
 The command needs no other file of the kit. It compares itself with the
 base's copy and stops (exit 3), saying how to launch it, when it is not
@@ -1100,13 +1108,13 @@ after the file has been read, so it cannot undo what a copy the head
 changed has already done, and such a copy need not check at all: it only
 catches launching the checkout's copy by mistake.
 
-The `git` and `node` in those lines are the ones your shell finds, in the
-checkout, before the command starts: a relative or in-repository `PATH`
-entry (`bin`, `node_modules/.bin`), a direnv `.envrc`, or a `path:`
-version in mise or asdf would run the head's code then, and nothing the
-command does afterwards undoes that. Launch it from a working tree with
-the base checked out, passing the pull request's head as `--head <sha>`,
-or at least check `command -v git node` first.
+The `gh`, `base64` and `node` in those lines are the ones your shell
+finds, in the checkout, before the command starts: a relative or
+in-repository `PATH` entry (`bin`, `node_modules/.bin`), a direnv
+`.envrc`, or a `path:` version in mise or asdf would run the head's code
+then, and nothing the command does afterwards undoes that. Launch it from
+a working tree with the base checked out, passing the pull request's head
+as `--head <sha>`, or at least check `command -v gh base64 node` first.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
@@ -1141,17 +1149,26 @@ helper), and the user's environment without the model's keys (every
 `ANTHROPIC_`, `OPENCODE_` and `CLAUDE_CODE_` variable); the GitHub tokens
 stay, as `gh` and a credential helper for the fetch may need them. Every
 `git` the command runs, in the user's repository or its own, runs with
-hooks and the file-system monitor turned off (`-c core.hooksPath=` the
-null device, `-c core.fsmonitor=false`), so neither a hooks folder nor a
-monitor program in the working tree runs. Before `git` fetches or reads
-anything else, the command stops (exit 3), naming the file, when the
-repository's git configuration includes a file in the working tree
+the hooks folder and the file-system monitor turned off (`-c
+core.hooksPath=` the null device, `-c core.fsmonitor=false`). The command
+reads the repository's git configuration once, after checking git's
+version and before `git` fetches or reads anything else (neither that
+read nor the `rev-parse` before it runs a hook), and turns off each hook
+it defines (`hook.<name>.command`, which git runs from 2.54.0 on) for
+every later `git` and `gh`, with `hook.<name>.enabled` set to `false`
+through `GIT_CONFIG_COUNT`, after any configuration your environment
+already passes that way. So no hook runs, from a folder or from the
+configuration. In the same read, the command stops (exit 3), naming the
+file, when the configuration includes a file in the working tree
 (`include.path` or `includeIf.<condition>.path`, whatever the condition),
-outside its `.git` directory: the head's checkout writes that file, and it
-could set what the fetch runs. Other programs the user's own configuration
-names, such as `core.sshCommand` or a credential helper, run as on any
-fetch of the user's: the command does not check where they are. The CLI's
-version check runs in the scan's own home, not in the checkout. Before it runs any program, the command rules out the directory
+outside its `.git` directory, or reads one there: the head's checkout
+writes that file, and it could set what the fetch runs. A name counts by
+where it is written, so a link in the working tree to a file in `.git`
+is refused too. Other programs the user's own configuration names, such
+as `core.sshCommand` or a credential helper, run as on any fetch of the
+user's: the command does not check where they are. The CLI's version
+check runs in the scan's own home, not in the checkout. Before it runs
+any program, the command rules out the directory
 it runs in and the checkout around it, found on the disk alone: the
 nearest directory above holding `.git` and, when that `.git` is a file (a
 linked worktree or a submodule), the main worktree or superproject its
