@@ -559,7 +559,7 @@ function closingRefs(body) {
       // The s flag: sed's "." matches a CR (or any character but the
       // newline it splits on), JavaScript's does not without it.
       let ref = m;
-      const url = /^.*https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([0-9]+)$/s.exec(ref);
+      const url = /^.*https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/([0-9]+)$/is.exec(ref);
       if (url) ref = `${url[1]}#${url[2]}`;
       else {
         const named = /^.*[ \t\v\f\r\n]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+)$/s.exec(ref);
@@ -584,8 +584,9 @@ const sameRefs = (a, b) => a.length === b.length && a.every((r, i) => r === b[i]
 // "title" or "head", or a word ending in one ("database"), and any run of
 // spaces (in any case) gets a word joiner
 // (U+2060, which GitHub does not show) after its "r", unless it has one
-// there already, and the "<" of every "<!--" before "pr-review" (in any
-// case, past any space) becomes "&lt;", which GitHub shows as "<". Both
+// there already, and the "<" of every "<!--" becomes "&lt;", which
+// GitHub shows as "<", so an unclosed comment cannot swallow what follows
+// it. Both
 // count a word written with zero-width characters between its letters
 // (U+200B to U+200D, U+2060, U+FEFF) as the word, and such characters as
 // spaces. Any other "reviewed" (a "Reviewed:" bullet, "unreviewed", a
@@ -603,11 +604,8 @@ const REVIEWED_WORD = new RegExp(
   `(?<=(?:${["closes", "base", "title", "head"].map(spread).join("|")})[\\s\\u200b-\\u200d\\u2060\\ufeff]*)r(?!\\u2060)(?=${ZW}${spread("eviewed")})`,
   "gi",
 );
-const MARKER_OPEN = new RegExp(
-  `<(?=${ZW}${spread("!--")}[\\s\\u200b-\\u200d\\u2060\\ufeff]*${spread("pr-review")})`,
-  "gi",
-);
-const neutralised = (body) => body.replace(REVIEWED_WORD, "$&\u2060").replace(MARKER_OPEN, "&lt;");
+const COMMENT_OPEN = new RegExp(`<(?=${ZW}${spread("!--")})`, "gi");
+const neutralised = (body) => body.replace(REVIEWED_WORD, "$&\u2060").replace(COMMENT_OPEN, "&lt;");
 // The issue tools read this repository only. A closing reference to
 // another repository's issue is named in the report as not read.
 const NOT_READ =
@@ -1367,7 +1365,7 @@ const reviewTools = {
   },
   post_report: {
     description:
-      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head", or a word ending in one, and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of a "<!--" before "pr-review" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), or until pr has served every page of a long title and body (it names every page still to read), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
+      'Post the round\'s report as one comment on this pull request. Allowed once per run; it cannot edit or delete. Do not write the reviewed lines: the server ends the report with them, Title reviewed and Closes reviewed as the pr tool last served them in this run, Base reviewed as the base branch and commit this run diffed against, Head reviewed as the commit it checked out. The body\'s own text is kept, but neutralised so that nothing reads it as one of those lines or as the run marker: a "reviewed" after "Closes", "Base", "Title" or "Head", or a word ending in one, and spaces (any case) gets an invisible word joiner after its "r" (any other "reviewed" is left alone), and the "<" of every "<!--" is posted as "&lt;" (GitHub shows "<"; inside code it shows "&lt;"). It refuses when pr was not called in this run, when the pull request\'s title or closing references changed since pr served them (call pr again, check the change, then post), or until pr has served every page of a long title and body (it names every page still to read), and refuses once the run is stale, like inline_comment. The server appends a hidden marker naming this workflow run, which the workflow\'s report check looks for (run id and attempt), and puts a zero-width space after each @, so a mention notifies no one.',
     schema: {
       type: "object",
       properties: { body: { type: "string" } },

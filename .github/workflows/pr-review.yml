@@ -482,7 +482,7 @@ jobs:
           refs() {
             printf '%s' "$1" \
               | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
-              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
           # The repository name as a regex literal (a dot would match any
@@ -538,6 +538,10 @@ jobs:
           title_reviewed=${title_reviewed//"$zwsp"/}
           base_cmp=${BASE//"$zwsp"/}
           title_now=${TITLE//"$zwsp"/}
+          # A title may hold leading or trailing whitespace the report's
+          # line cannot show; trim both sides before comparing.
+          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
           head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
           if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
             echo "no earlier report records what it reviewed against; reviewing"
@@ -912,7 +916,7 @@ jobs:
           refs() {
             printf '%s' "$1" \
               | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
-              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
           # The repository name as a regex literal (a dot would match any
@@ -968,6 +972,10 @@ jobs:
           title_reviewed=${title_reviewed//"$zwsp"/}
           base_cmp=${BASE//"$zwsp"/}
           title_now=${TITLE//"$zwsp"/}
+          # A title may hold leading or trailing whitespace the report's
+          # line cannot show; trim both sides before comparing.
+          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
           head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
           if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
             echo "no earlier report records what it reviewed against; reviewing"
@@ -2091,7 +2099,7 @@ jobs:
           refs() {
             printf '%s' "$1" \
               | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
-              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
               | sed -E "s#^$repo_re\##\##I" | sort -u || true
           }
           repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
@@ -2101,6 +2109,10 @@ jobs:
           got_title=$(printf '%s\n' "$reports" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//')
           got_base=${got_base//"$zwsp"/}; want_base=${want_base//"$zwsp"/}
           got_title=${got_title//"$zwsp"/}
+          # As the skip steps trim: a live title's leading or trailing
+          # whitespace is not a change the report's line can show.
+          got_title=$(printf '%s' "$got_title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          want_title=$(printf '%s' "$want_title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
           if [ "$got_closes" != "$want_closes" ] || [ "$got_base" != "$want_base" ] || [ "$got_title" != "$want_title" ] || [ "$got_head" != "$want_head" ]; then
             if [ -n "$posted" ]; then
               # The server keeps the SHA-256 of the title and body its

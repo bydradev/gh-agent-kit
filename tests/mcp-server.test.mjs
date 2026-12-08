@@ -322,6 +322,19 @@ for (const [name, read, text] of HOSTILE) {
   });
 }
 
+test("post_report escapes an unclosed comment that is no marker, so its lines stay outside it", async (t) => {
+  const f = reviewFixture(t);
+  const server = await reviewing(t, f);
+  const r = await server.call("post_report", { body: `${BODY}\n\n<!-- note that never closes` });
+  assert.equal(r.isError, false, r.text);
+  const sent = posts(server)[0].stdin;
+  assert.ok(sent.endsWith(LINES_OF(f)), sent);
+  const model = sent.slice(0, -LINES_OF(f).length);
+  assert.ok(!model.includes("<!--"), JSON.stringify(model));
+  assert.match(model, /&lt;!-- note that never closes/);
+  assert.deepEqual(readersFinding(t, model), []);
+});
+
 // Only a "reviewed" after one of the four names is neutralised: the rest
 // of the model's text is posted byte for byte, and text neutralised once
 // (an earlier report quoted in a later one) is not changed again.

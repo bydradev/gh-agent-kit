@@ -213,6 +213,13 @@ test("pr-review.yml: the report check passes a report whose reviewed lines match
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
+test("pr-review.yml: a live title's leading or trailing whitespace does not fail the report check", (t) => {
+  for (const title of ["  fix: page the listing", "fix: page the listing  "]) {
+    const r = reportCheck(t, [bot(1, report(reviewed()))], { ...PULL, title });
+    assert.equal(r.status, 0, `${JSON.stringify(title)}: ${r.stdout}${r.stderr}`);
+  }
+});
+
 test("pr-review.yml: the run fails when it posted no report", (t) => {
   // Another run's report, a comment of this run's that is no report, and
   // a report with this run's marker that is not the bot's.
