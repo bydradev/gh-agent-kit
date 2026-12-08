@@ -8,6 +8,26 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Not-retryable transport errors and used-up allowances (2026-12-08)
+
+[#158](https://github.com/bydradev/gh-agent-kit/issues/158): the
+model-error classifier the three workflows write, and the local scan's
+port of it, no longer name an OpenCode transport error (by
+`metadata.code`, with no status code) a passing error when it is marked
+not retryable, as its comment and `docs/setup.md` already said. A message
+that says an allowance or quota is used up (`usage limit`, `quota`,
+`credit balance`, `insufficient` credit, balance or funds, `out of
+credits`, credits or an allowance exhausted) is now *key or credit*,
+with status 429 or with no status code, so the run fails at once instead
+of carrying on or running again; any other 429 is still a rate limit.
+"Usage limit" and the exhausted wordings are new to the pattern, so such
+a text without a status code, once *other*, is now *key or credit*, and
+a text that names both a rate limit and a used-up allowance is now *key
+or credit*. Not verified: whether OpenCode 1.19.3 sends a transport error
+marked not retryable, and which status and message OpenCode Go gives when
+its allowance runs out. A provider that words a per-minute limit as a
+quota would now fail at once.
+
 ### Hardening the local scan's git calls (2026-12-08)
 
 The local scan command (`.github/scripts/security-scan-local.mjs`) now

@@ -992,10 +992,14 @@ jobs:
       # (ECONNRESET, ZlibError, ProviderHeaderTimeoutError,
       # ProviderResponseStreamError: fromError in message-v2.ts and the
       # error classes in packages/opencode/src/provider/error.ts) is a
-      # passing error. isRetryable alone is not: parseStreamError in that
-      # error.ts sets it true for every in-stream error it does not know,
-      # and without a status code an error marked false is never a passing
-      # one. Go prefixes every upstream error with "Upstream request
+      # passing error, unless it is marked not retryable. isRetryable alone
+      # is not one: parseStreamError in that error.ts sets it true for every
+      # in-stream error it does not know, and without a status code an
+      # error marked false is never a passing one, a transport error's
+      # included. A message that says an allowance or quota is used up
+      # (usage limit, quota, insufficient credit) is key or credit, not a
+      # rate limit, with a status 429 or without a status code: a wait does
+      # not refill it. Go prefixes every upstream error with "Upstream request
       # failed", so that says nothing. A 408 is the provider's own request
       # time-out, a passing error. Claude Code's result carries no status
       # field, so its error text decides there, as for an OpenCode error
@@ -1028,20 +1032,22 @@ jobs:
                   (if $e.is_error == true then $e.result else empty end)]
                  | map(strings) | join(" ") | ascii_downcase) as $text
               | ($e.data.statusCode? // $e.statusCode? | if type == "number" then . else null end) as $code
+              | ($text | test("usage.?limit|quota|credit balance|insufficient.?(credit|balance|funds)|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)")) as $allowance
               | if $e.subtype == "error_max_turns" then "turn limit"
                 elif $e.name == "ProviderAuthError" then "key or credit"
                 elif $text | test("ttft_admission_refused|at capacity") then "capacity refusal"
+                elif $code == 429 and $allowance then "key or credit"
                 elif $code == 429 then "rate limit"
                 elif $code == 408 then "provider overload or server error"
                 elif $code == 401 or $code == 402 or $code == 403 then "key or credit"
                 elif $code != null and $code >= 500 then "provider overload or server error"
                 elif $code != null then "other"
-                elif $e.name == "APIError" and ($e.data.metadata.code? | IN("ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError")) then "provider overload or server error"
+                elif $e.name == "APIError" and ($e.data.metadata.code? | IN("ECONNRESET", "ZlibError", "ProviderHeaderTimeoutError", "ProviderResponseStreamError")) and $e.data.isRetryable? != false then "provider overload or server error"
                 elif $text | test("api error:? 40[123]\\b") then "key or credit"
                 elif $text | test("api error:? 408\\b") then "provider overload or server error"
                 elif $text | test("api error:? 4(?!29)[0-9][0-9]\\b") then "other"
-                elif $e.data.isRetryable? != false and ($text | test("\\b429\\b|rate.?limit|too many requests|limiting requests")) then "rate limit"
-                elif $text | test("\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required") then "key or credit"
+                elif $e.data.isRetryable? != false and ($allowance | not) and ($text | test("\\b429\\b|rate.?limit|too many requests|limiting requests")) then "rate limit"
+                elif $allowance or ($text | test("\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|billing|payment required")) then "key or credit"
                 elif $e.data.isRetryable? != false and ($text | test("\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error")) then "provider overload or server error"
                 elif $text | test("max(imum)?.?turns|turn limit") then "turn limit"
                 else "other" end' 2>/dev/null) || class=other

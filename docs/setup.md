@@ -432,8 +432,8 @@ name.
 | --- | --- |
 | capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
 | provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout (408 included) |
-| rate limit | a rate limit (429) |
-| key or credit | a refused key (401, 403), no credit (402) or a provider's authentication error |
+| rate limit | a rate limit (429) that does not say an allowance is used up |
+| key or credit | a refused key (401, 403), no credit (402), a used-up allowance or quota (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
 | other | anything else, an unknown model included |
@@ -451,11 +451,21 @@ name, `statusCode`, `metadata.code` and `isRetryable` (OpenCode 1.19.3's
 `packages/opencode/src/provider/error.ts`, read 2026-12-07). Without a
 status code, an error whose `metadata.code` names one of OpenCode's own
 transport errors (a reset connection, a failed decompression, a header
-time-out, a broken response stream) is a passing error. `isRetryable` alone
-does not make one, since 1.19.3 sets it for every in-stream error it does
-not recognise, but without a status code an error marked not retryable is
-never passing (a status code decides first: a 503 marked not retryable is
-still an overload). Go
+time-out, a broken response stream) is a passing error, unless it is
+marked not retryable. `isRetryable` alone does not make one, since 1.19.3
+sets it for every in-stream error it does not recognise, but without a
+status code an error marked not retryable is never passing, a transport
+error's included (a status code decides first: a 503 marked not retryable
+is still an overload). Whether 1.19.3 ever sends a transport error marked
+not retryable is unverified. An error whose message says an allowance or
+quota is used up (`usage limit`, `quota`, `credit balance`,
+`insufficient credit`, `balance` or `funds`, `out of credits`, `credits
+exhausted` and the like) is *key or credit*, not *rate limit*, whether it
+comes with status 429 or with no status code: a wait does not refill an
+allowance, so the run fails at once instead of carrying on. Any other 429,
+`rate limit exceeded`, `too many requests` or a per-minute request limit
+among them, is still a rate limit. Which status and message OpenCode Go
+gives when its allowance runs out is unverified. Go
 starts every upstream error with "Upstream request failed", so that prefix
 says nothing about the cause. Claude Code's result has no status field, so
 there, and for an OpenCode error without a status code, the error's text

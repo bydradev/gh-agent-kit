@@ -1258,12 +1258,14 @@ function printSummary(result, costLabel, reasoning = false) {
 // characters Unicode added after 15.0, which Node knows and Oniguruma 6.9.9
 // does not.
 export const MODEL_ERROR_PATTERNS = {
+  allowance:
+    "usage.?limit|quota|credit balance|insufficient.?(credit|balance|funds)|out of (credits?|allowance)|(credits?|allowance) (is |are |has been |have been )?(exhausted|used up|depleted)",
   capacity: "ttft_admission_refused|at capacity",
   apiKey: "api error:? 40[123]\\b",
   apiTimeout: "api error:? 408\\b",
   apiOther: "api error:? 4(?!29)[0-9][0-9]\\b",
   rate: "\\b429\\b|rate.?limit|too many requests|limiting requests",
-  key: "\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|credit balance|insufficient.?(credit|balance|quota|funds)|quota|billing|payment required",
+  key: "\\b40[123]\\b|api.?key|invalid authentication|credential|unauthori[sz]ed|forbidden|not logged in|login expired|billing|payment required",
   overload:
     "\\b5[0-9][0-9]\\b|overload|high load|inference service|server error|internal error|bad gateway|service unavailable|gateway time|econnreset|econnrefused|etimedout|epipe|socket hang up|connection (reset|refused|closed|dropped|error|lost)|unable to connect|reach the api|fetch failed|network error|timed out|timeout|stream error",
   turns: "max(imum)?.?turns|turn limit",
@@ -1319,9 +1321,11 @@ export function modelErrorClass(value) {
   const code = typeof status === "number" ? status : null;
   const name = own(e, "name");
   const retryable = own(d, "isRetryable");
+  const allowance = ERROR_RE.allowance.test(text);
   if (own(e, "subtype") === "error_max_turns") return "turn limit";
   if (name === "ProviderAuthError") return "key or credit";
   if (ERROR_RE.capacity.test(text)) return "capacity refusal";
+  if (code === 429 && allowance) return "key or credit";
   if (code === 429) return "rate limit";
   if (code === 408) return OVERLOAD;
   if (code === 401 || code === 402 || code === 403) return "key or credit";
@@ -1329,13 +1333,13 @@ export function modelErrorClass(value) {
   if (code !== null) return "other";
   if (name === "APIError") {
     if (metaCode === undefined) return "other";
-    if (TRANSPORT.includes(metaCode)) return OVERLOAD;
+    if (TRANSPORT.includes(metaCode) && retryable !== false) return OVERLOAD;
   }
   if (ERROR_RE.apiKey.test(text)) return "key or credit";
   if (ERROR_RE.apiTimeout.test(text)) return OVERLOAD;
   if (ERROR_RE.apiOther.test(text)) return "other";
-  if (retryable !== false && ERROR_RE.rate.test(text)) return "rate limit";
-  if (ERROR_RE.key.test(text)) return "key or credit";
+  if (retryable !== false && !allowance && ERROR_RE.rate.test(text)) return "rate limit";
+  if (allowance || ERROR_RE.key.test(text)) return "key or credit";
   if (retryable !== false && ERROR_RE.overload.test(text)) return OVERLOAD;
   if (ERROR_RE.turns.test(text)) return "turn limit";
   return "other";

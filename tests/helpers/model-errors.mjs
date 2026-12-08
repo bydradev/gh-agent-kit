@@ -28,6 +28,14 @@ export const FATAL = [
   ["a refused key (401)", { name: "APIError", data: { message: `Invalid API key ${MARK}`, statusCode: 401, isRetryable: false } }, "key or credit"],
   ["no credit (402)", { name: "APIError", data: { message: `Payment required ${MARK}`, statusCode: 402, isRetryable: false } }, "key or credit"],
   ["OpenCode's auth error", { name: "ProviderAuthError", data: { providerID: "opencode-go", message: `No key ${MARK}` } }, "key or credit"],
+  // A wait does not refill a used-up allowance, whatever its status (#158).
+  ["a used-up allowance (429)", { name: "APIError", data: { message: `Usage limit reached ${MARK}`, statusCode: 429, isRetryable: true } }, "key or credit"],
+  // A transport error OpenCode marks not retryable is not a passing one (#158).
+  [
+    "a dropped connection marked not retryable",
+    { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: false, metadata: { code: "ECONNRESET" } } },
+    "other",
+  ],
   ["an unknown model (404)", { name: "APIError", data: { message: `Model not found ${MARK}`, statusCode: 404, isRetryable: false } }, "other"],
   ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
 ];
