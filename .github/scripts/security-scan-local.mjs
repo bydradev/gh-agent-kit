@@ -2392,8 +2392,11 @@ function probeResultPath(out) {
     fail(
       `cannot write the result file in ${dir}: ${e.message}; set --out or TMPDIR to a directory you can write`,
     );
-  } finally {
+  }
+  try {
     fs.rmSync(temp, { force: true });
+  } catch {
+    // the probe passed; a file left behind is not a reason to stop
   }
 }
 
@@ -3140,14 +3143,10 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       } catch {
         currentCopy = null;
       }
-      if (
-        currentCopy &&
-        currentCopy === selfSha &&
-        result.kit?.command_sha256 &&
-        result.kit.command_sha256 !== selfSha
-      )
+      const recorded = result.kit?.command_sha256;
+      if (recorded && recorded !== selfSha && (currentCopy === selfSha || currentCopy === recorded))
         fail(
-          `the command changed on ${result.base.ref} since the scan (the scan ran ${String(result.kit.command_sha256).slice(0, 12)}, this is the current base's copy ${selfSha.slice(0, 12)}): scan again with the current base's copy. ${notBaseCopy(result.repo, result.base.ref)}`,
+          `the command changed on ${result.base.ref} since the scan (the scan ran ${String(recorded).slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with a freshly fetched base copy. ${notBaseCopy(result.repo, result.base.ref)}`,
         );
       fail(notBaseCopy(result.repo, result.base.ref));
     }

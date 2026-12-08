@@ -2846,13 +2846,18 @@ test("the result file is the user's alone", (t) => {
 test("an unwritable result path stops before the model runs", (t) => {
   const fx = fixture(t);
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
-  const dir = tempDir(t);
-  fs.chmodSync(dir, 0o500);
-  t.after(() => fs.existsSync(dir) && fs.chmodSync(dir, 0o700));
-  const l = localScan(t, fx, { out: path.join(dir, "result.json") });
-  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
-  assert.match(l.stderr, /cannot write the result file in .*; set --out or TMPDIR to a directory you can write/);
-  assert.equal(fx.claude.calls().length, 0);
+  for (const mode of [0o500, 0o000]) {
+    const dir = tempDir(t);
+    fs.chmodSync(dir, mode);
+    try {
+      const l = localScan(t, fx, { out: path.join(dir, "result.json") });
+      assert.equal(l.status, local.EXIT.INCOMPLETE, `${mode.toString(8)}: ${l.stdout}${l.stderr}`);
+      assert.match(l.stderr, /cannot write the result file in .*; set --out or TMPDIR to a directory you can write/);
+      assert.equal(fx.claude.calls().length, 0);
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
+  }
 });
 
 test("a result file that cannot be written still prints the findings", (t) => {
@@ -3059,19 +3064,23 @@ test("the base's copy is launched, written outside the checkout, and any other c
   assert.equal(other.status, local.EXIT.INCOMPLETE);
   assert.match(other.stderr, /not the base's copy/);
   assert.equal(other.calls.length, 0);
-  // The base advanced and changed the command since the scan: the running
-  // copy is the current base's, not the scan's, and post says to scan again.
-  const fx2 = fixture(t);
-  fx2.git("checkout", "-q", "main");
-  fx2.commit(SELF, `${fs.readFileSync(SCRIPT, "utf8")}\n// a later base's change\n`, "base changes the command");
-  fx2.git("update-ref", "refs/remotes/origin/main", fx2.git("rev-parse", "main"));
-  fx2.git("checkout", "-q", "feature");
-  const current = path.join(tempDir(t), "current-base.mjs");
-  fs.writeFileSync(current, `${fx2.git("show", `origin/main:${SELF}`)}\n`);
-  const stale = completed(fx2, { kit: { ...completed(fx2).kit, command_sha256: sha256(SCRIPT) } });
-  const advanced = runPost(t, fx2, stale, { args: ["--dry-run"], script: current });
-  assert.equal(advanced.status, local.EXIT.INCOMPLETE, advanced.stdout + advanced.stderr);
-  assert.match(advanced.stderr, /the command changed on main since the scan/);
+  // The base advanced and changed the command since the scan: post says to
+  // scan again. It does so whether the local base ref is current or still
+  // names the scan's base, since the documented launch reads the base copy
+  // through the API and updates no ref.
+  for (const currentRef of [false, true]) {
+    const fx2 = fixture(t);
+    fx2.git("checkout", "-q", "main");
+    fx2.commit(SELF, `${fs.readFileSync(SCRIPT, "utf8")}\n// a later base's change\n`, "base changes the command");
+    if (currentRef) fx2.git("update-ref", "refs/remotes/origin/main", fx2.git("rev-parse", "main"));
+    fx2.git("checkout", "-q", "feature");
+    const current = path.join(tempDir(t), "current-base.mjs");
+    fs.writeFileSync(current, `${fx2.git("show", `main:${SELF}`)}\n`);
+    const stale = completed(fx2, { kit: { ...completed(fx2).kit, command_sha256: sha256(SCRIPT) } });
+    const advanced = runPost(t, fx2, stale, { args: ["--dry-run"], script: current });
+    assert.equal(advanced.status, local.EXIT.INCOMPLETE, `${currentRef}: ${advanced.stdout}${advanced.stderr}`);
+    assert.match(advanced.stderr, /the command changed on main since the scan/, String(currentRef));
+  }
 });
 
 test("the launch the refusal prints passes the base as a field, quoted for the shell whatever the branch name holds", () => {
