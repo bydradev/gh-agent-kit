@@ -260,20 +260,26 @@ a release) and is a caveat for the operator too.
 
 **A hosted scan that cannot complete.** When the kit's hosted
 `security-scan` has twice failed to complete on the pull request's current
-head, each time as the scan job cancelled at its time limit or with
-`cause:` capacity refusal, provider overload or server error, rate limit
-or time budget, you may run the local scan on that head and post its result, as
-the kit's setup guide says under *The local security scan*. No other
-failure qualifies: not `cause:` key or credit, turn limit or other, nor
-one that names no class (a missing key secret, a model or effort setting
-the pinned CLI cannot use or check, OpenCode's server that did not start,
-a size limit, a refusal for lack of write access, a failed settings job, a
-moved base). Use a provider key the operator supplied for that
-repository's scans: set in the command's environment by the operator, or
-read from a file the operator named. Pass it only into the scan command's
-environment; never print, store or search for one. With no key supplied,
-the stand-in is unavailable: say so in your report. Launch the command
-as the base's copy, written outside the checkout, never the head's, which the pull request
+head, each time as the scan job GitHub cancelled at its time limit ("has
+exceeded the maximum execution time") or with `cause:` capacity refusal,
+provider overload or server error, rate limit or time budget, you may run
+the local scan on that head and post its result, as the kit's setup guide
+says under *The local security scan*. No other failure qualifies: not
+`cause:` key or credit, turn limit or other (the `cause:` decides even
+when the job then reaches its time limit); not a job cancelled by hand or
+by a newer run; nor one that names no class (a missing key secret, a
+model or effort setting the pinned CLI cannot use or check, OpenCode's
+server that did not start, a size limit, a refusal for lack of write
+access, a failed settings job, a moved base). Use a provider key the
+operator supplied for that repository's scans: set in the command's
+environment by the operator, or read from a file the operator named. A
+key counts as supplied only when the operator has said, for that
+repository's scans, which variable or file holds it; a key that is merely
+present in your environment does not count. Pass it only into the scan
+command's environment; never print, store or search for one. With no key
+supplied, the stand-in is unavailable: say so in your report. Launch the
+command as the base's copy, written outside the checkout, never the
+head's, which the pull request
 may have changed: read it from GitHub's API with the base repository (the
 one the pull request is opened against, not the head's fork) named in
 full, never through the repository's git (`gh api --method GET

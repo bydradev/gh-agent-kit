@@ -19,8 +19,9 @@ limit, and says that key or credit, turn limit, other and every failure that
 names no class do not. "A stall" is gone: a run that hangs ends at the
 time limit or in one of the classes, and is judged by that. The stand-in
 uses only a provider key the operator supplied for that repository's
-scans, passed only into the command's environment; without one it is
-unavailable. The four copies (`AGENTS.md`, the *Work tracking* block,
+scans by naming the variable or file that holds it (a key merely present
+in the agent's environment does not count), passed only into the
+command's environment; without one it is unavailable. The four copies (`AGENTS.md`, the *Work tracking* block,
 `docs/setup.md` and the `github-issue-e2e` skill) carry the same terms,
 and the README points to them. Targets get the new block with their next
 kit update.

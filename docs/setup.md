@@ -1344,9 +1344,12 @@ on the pull request's current head, each time in a way that qualifies, an
 agent may run the local scan and post its result, and an eligible result
 stands in for the hosted scan on that head. A failure qualifies when
 GitHub cancelled the scan job at its time limit
-(`KIT_SECURITY_TIMEOUT_MINUTES`; GitHub's own time-out message, which
-names no class), or when the run's annotation names one of these classes
-after `cause:` ([When a model run fails](#when-a-model-run-fails)):
+(`KIT_SECURITY_TIMEOUT_MINUTES`), which the job's annotation shows as
+"The job has exceeded the maximum execution time" (GitHub's own message,
+which names no class; a job cancelled by hand or by a newer run is
+cancelled too, without those words), or when the run's annotation names
+one of these classes after `cause:` ([When a model run
+fails](#when-a-model-run-fails)):
 
 - *capacity refusal*, *provider overload or server error*, *rate limit*
   and *time budget* qualify: the provider or the job's time limit stopped
@@ -1355,22 +1358,27 @@ after `cause:` ([When a model run fails](#when-a-model-run-fails)):
   for the operator to fix in the repository's secret, and the local scan
   keeps the same turn limit, so it would end the same way. *other* does
   not either.
-- A failure whose annotation names no class does not: a missing key
-  secret, a model or effort setting the pinned OpenCode does not list or
+- Any other failure whose annotation names no class does not: a job
+  cancelled by hand or by a newer run, a missing key secret, a model or effort setting the pinned OpenCode does not list or
   offer, OpenCode's model list that could not be read, OpenCode's server
   that did not start, a size limit, a refusal for lack of write access, a
   failed settings job, a moved base, and any other step's error.
 
 A run that hangs is not a cause of its own: the job's time limit ends it
 (a qualifying failure, whatever its progress lines showed) or it ends in
-one of the classes above, and it is judged by that.
+one of the classes above, and it is judged by that. A `cause:` that does
+not qualify decides even when the job then reaches its time limit.
 
 The provider key is one the operator supplied for that repository's
 scans: set in the command's environment (`ANTHROPIC_API_KEY`, or
 `OPENCODE_API_KEY` on OpenCode Go) by the operator, or read from a file
-the operator named. The agent passes it only into the scan command's
-environment, never on its command line, and never prints, stores or
-searches for one. With no key supplied, the stand-in is unavailable, and
+the operator named. A key counts as supplied only when the operator has
+said, for that repository's scans, which variable or file holds it; a
+key that is merely present in the agent's environment does not count.
+The agent passes it only into the scan command's environment, never on
+its command line, and never prints, stores or searches for one: from a
+file, for that one command, as in `ANTHROPIC_API_KEY="$(cat <file>)" node
+"$scan" --pr 42`. With no key supplied, the stand-in is unavailable, and
 the agent says so instead of looking for a key.
 
 Re-running the failed hosted scan once to get the second attempt is an

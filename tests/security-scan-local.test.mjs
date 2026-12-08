@@ -1858,28 +1858,54 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
   // The rule itself in each copy, split where the failures that do not
   // qualify start: the time limit and the provider's classes come before,
   // the rest after, and the provider key's terms are in the rule.
+  const bulletRule = /^- A hosted `security-scan` that failed twice[\s\S]*?(?=\n\n|\n- )/m;
+  const listed = {
+    // The three short copies list the classes in one sentence each.
+    short: {
+      split: "No other failure qualifies",
+      yes: [/`cause:` capacity refusal, provider overload or server error, rate limit or time budget,/],
+      no: [/not `cause:` key or credit, turn limit or other \(the `cause:` decides even when the job then reaches its time limit\);/],
+    },
+    // The setup guide lists them in bullets.
+    setup: {
+      split: "- *key or credit* and *turn limit* do not",
+      yes: [/- \*capacity refusal\*, \*provider overload or server error\*, \*rate limit\* and \*time budget\* qualify:/],
+      no: [/ \*other\* does not either\./, /- Any other failure whose annotation names no class does not:/, /A `cause:` that does not qualify decides even when the job then reaches its time limit\./],
+    },
+  };
   const rules = [
-    ["AGENTS.md", /^- A hosted `security-scan` that failed twice[\s\S]*?(?=\n\n|\n- )/m, "No other failure qualifies"],
-    ["docs/agents-md-block.md", /^- A hosted `security-scan` that failed twice[\s\S]*?(?=\n\n|\n- )/m, "No other failure qualifies"],
-    [".agents/skills/github-issue-e2e/SKILL.md", /^\*\*A hosted scan that cannot complete\.\*\*[\s\S]*?(?=\n\n)/m, "No other failure qualifies"],
-    ["docs/setup.md", /^\*\*When it stands in\.\*\*[\s\S]*?(?=\n### )/m, "*key or credit* and *turn limit* do not"],
+    ["AGENTS.md", bulletRule, listed.short],
+    ["docs/agents-md-block.md", bulletRule, listed.short],
+    [".agents/skills/github-issue-e2e/SKILL.md", /^\*\*A hosted scan that cannot complete\.\*\*[\s\S]*?(?=\n\n)/m, listed.short],
+    ["docs/setup.md", /^\*\*When it stands in\.\*\*[\s\S]*?(?=\n### )/m, listed.setup],
   ];
-  for (const [f, find, split] of rules) {
+  for (const [f, find, { split, yes: yesParts, no: noParts }] of rules) {
     const m = read(f).match(find);
     assert.ok(m, `${f}: the rule`);
     const rule = m[0].replace(/\s+/g, " ");
     const at = rule.indexOf(split);
     assert.ok(at > 0, `${f}: ${split}`);
-    const [yes, no] = [rule.slice(0, at), rule.slice(at)];
-    for (const part of [/scan job|cancelled the job/, /at its time limit/, /capacity refusal/, /provider overload or server error/, /rate limit/, /time budget/])
+    const [yes, no] = [rule.slice(0, at), rule.slice(at + split.length)];
+    // Both failures must qualify.
+    assert.match(yes, /(failed twice|twice failed) to complete on (a|the) pull request's current head, each time /, `${f}: twice, each time`);
+    for (const part of [...yesParts, /GitHub cancelled (the scan job )?at its time limit|scan job GitHub cancelled at its time limit/, /"(The job )?has exceeded the maximum execution time"/])
       assert.match(yes, part, `${f} (qualifies): ${part}`);
-    for (const part of [/key or credit/, /turn limit/, /\bother\b/, /names no class/, /a missing key secret/, /OpenCode's server that did not start/, /a size limit, a refusal for lack of write access, a failed settings job, a moved base/])
+    for (const part of [/key or credit|turn limit|\bother\b/])
+      assert.doesNotMatch(yes.replace(/No other|Any other/g, ""), part, `${f} (qualifies): ${part}`);
+    for (const part of [...noParts, /names no class/, /a job cancelled by hand or by a newer run/, /a missing key secret/, /OpenCode's server that did not start/, /a size limit, a refusal for lack of write access, a failed settings job, a moved base/])
       assert.match(no, part, `${f} (does not qualify): ${part}`);
-    for (const part of [/key or credit|turn limit/])
-      assert.doesNotMatch(yes, part, `${f} (qualifies): ${part}`);
-    // The provider key: the operator's, passed only to the command, and
-    // without one there is no stand-in.
-    for (const part of [/a provider key the operator supplied for that repository's scans|The provider key is one the operator supplied for that repository's scans/, /set in the command's environment (\([^)]*\) )?by the operator, or read from a file the operator named/, /only into the scan command's environment/, /never prints?, stores? or searche?s? for one/, /With no key supplied, the stand-in is unavailable/])
+    for (const part of [/capacity refusal/, /provider overload or server error/, /rate limit/, /time budget/])
+      assert.doesNotMatch(no, part, `${f} (does not qualify): ${part}`);
+    // The provider key: the operator's, named by them, passed only to the
+    // command, and without one there is no stand-in, which the agent says.
+    for (const part of [
+      /a provider key the operator supplied for that repository's scans|The provider key is one the operator supplied for that repository's scans/,
+      /set in the command's environment (\([^)]*\) )?by the operator, or read from a file the operator named/,
+      /A key counts as supplied only when the operator has said, for that repository's scans, which variable or file holds it; a key that is merely present in (the agent's|your) environment does not count\./,
+      /only into the scan command's environment/,
+      /never prints?, stores? or searche?s? for one/,
+      /With no key supplied, the stand-in is unavailable(: say so|, and the agent says so)/,
+    ])
       assert.match(rule, part, `${f}: ${part}`);
     assert.doesNotMatch(rule, /a stall/, f);
   }
