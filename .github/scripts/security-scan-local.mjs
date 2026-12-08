@@ -7,8 +7,9 @@
 //
 // Run it as the base's copy, written outside the checkout: a head can
 // change the copy in the checkout, and that copy would run with your model
-// key, files and gh login. From the checkout, with <owner/repo> the
-// repository, named in full, and <base> the pull request's base branch:
+// key, files and gh login. From the checkout, with <owner/repo> the base
+// repository, named in full (the one the pull request is opened against,
+// not the head's fork), and <base> the pull request's base branch:
 //
 //   scan=$(mktemp -d)/security-scan-local.mjs &&
 //     gh api "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>" \
@@ -29,11 +30,12 @@
 //
 // It stops when it is not the base's copy; that check runs after the file
 // has been read, so it cannot undo what a changed copy already did. The
-// gh, base64 and node above are your shell's, found in the checkout before
-// the command starts: a relative or in-repository PATH entry, a direnv
-// .envrc or a path: version in mise or asdf runs the head's code then.
-// Launch it from a working tree with the base checked out, with --head
-// <sha>, or at least check command -v gh base64 node first.
+// gh, base64, mktemp and node above are your shell's, found in the
+// checkout before the command starts: a relative or in-repository PATH
+// entry, a direnv .envrc or a path: version in mise or asdf runs the
+// head's code then. Launch it from a working tree with the base checked
+// out, with --head <sha>, or at least check command -v gh base64 mktemp
+// node first.
 //
 // The scan: the head (HEAD unless --head) against the base branch (the pull
 // request's base with --pr, otherwise the default branch, unless --base),
@@ -440,31 +442,35 @@ const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outsid
 
 // The hooks the repository's configuration defines (hook.<name>.command
 // and hook.<name>.event, which git runs from 2.54.0 on, as its release
-// notes say), by name, as readRepositoryConfig finds them; each is turned
-// off for every git and gh the command runs after that.
+// notes say, read 2026-12-08), by name, as readRepositoryConfig finds
+// them; each is turned off for every git and gh the command runs after
+// that.
 const configHooks = new Set();
 
 // The environment git and gh get: the user's, with PATH as childPath gives
 // it, without the model's credentials (ANTHROPIC_*, OPENCODE_* and
-// CLAUDE_CODE_*), which neither needs, and with hook.<name>.enabled false
-// for each hook the configuration defines, added after any configuration
-// the user's environment passes (GIT_CONFIG_COUNT), so that a name holding
-// any character goes through whole. The GitHub tokens stay: gh reads
-// them, and a credential helper git runs for a fetch (gh's, for one) may
-// too.
+// CLAUDE_CODE_*), which neither needs, and with the settings of GIT_SAFE
+// and hook.<name>.enabled false for each hook the configuration defines,
+// added after any configuration the user's environment passes
+// (GIT_CONFIG_COUNT), so that the git gh runs gets them too, and a name
+// holding any character goes through whole. The GitHub tokens stay: gh
+// reads them, and a credential helper git runs for a fetch (gh's, for one)
+// may too.
 const MODEL_CREDENTIALS = /^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/;
 const toolEnv = (env = process.env) => {
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_CREDENTIALS.test(k)));
   out.PATH = childPath(env.PATH ?? "");
-  if (configHooks.size) {
-    let n = /^[0-9]+$/.test(env.GIT_CONFIG_COUNT ?? "") ? Number(env.GIT_CONFIG_COUNT) : 0;
-    for (const name of configHooks) {
-      out[`GIT_CONFIG_KEY_${n}`] = `hook.${name}.enabled`;
-      out[`GIT_CONFIG_VALUE_${n}`] = "false";
-      n += 1;
-    }
-    out.GIT_CONFIG_COUNT = String(n);
+  let n = /^[0-9]+$/.test(env.GIT_CONFIG_COUNT ?? "") ? Number(env.GIT_CONFIG_COUNT) : 0;
+  for (const [key, value] of [
+    ["core.hooksPath", os.devNull],
+    ["core.fsmonitor", "false"],
+    ...[...configHooks].map((name) => [`hook.${name}.enabled`, "false"]),
+  ]) {
+    out[`GIT_CONFIG_KEY_${n}`] = key;
+    out[`GIT_CONFIG_VALUE_${n}`] = value;
+    n += 1;
   }
+  out.GIT_CONFIG_COUNT = String(n);
   return out;
 };
 // Settings every git the command runs gets, ahead of the repository's own:
@@ -2274,9 +2280,10 @@ function readRepositoryConfig(repoDir) {
   const dotGits = trees
     .map((d) => path.join(d, ".git"))
     .filter((g) => gitDirs.some((d) => within(canon(g), d)));
-  // Where a name is written: the deepest directory above it that the disk
-  // places in a working tree, as the disk names it, and the rest of the
-  // name as written, so that a link inside the tree is not followed.
+  // Where a name is written: the first directory on its way down (the
+  // shallowest) that the disk places in a working tree, as the disk names
+  // it, and the rest of the name as written, so that a link inside the
+  // tree is not followed.
   const written = (p) => {
     const parts = path.resolve(p).split(path.sep);
     for (let i = 1; i <= parts.length; i += 1) {

@@ -2602,11 +2602,19 @@ test("git runs no hook the repository's configuration defines, whatever its name
     for (const e of HOOK_EVENTS) fx.git("config", "--add", `hook.${name}.event`, e);
     fx.git("config", `hook.${name}.command`, ".githooks/record");
   }
-  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: head }, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Kept" } });
+  // A git first on PATH that records the fetch's configuration from the
+  // environment, where the user's own entry must survive.
+  const wrappers = tempDir(t);
+  const fetchEnv = path.join(tempDir(t), "fetch-env");
+  fs.writeFileSync(path.join(wrappers, "git"), `#!/bin/sh\ncase " $* " in *" fetch "*) env | grep '^GIT_CONFIG_' >> ${JSON.stringify(fetchEnv)} ;; esac\nexec ${JSON.stringify(local.which("git"))} "$@"\n`, { mode: 0o755 });
+  const r = localScan(t, fx, { pr: { ...fx.pr, headRefOid: head }, pathPrefix: `${wrappers}${path.delimiter}`, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "user.name", GIT_CONFIG_VALUE_0: "Kept" } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(fx.git("rev-parse", "refs/remotes/origin/main"), fx.base, "the fetch did not run");
   assert.ok(!fs.existsSync(marker), ranWhat(marker));
   assert.equal(r.result.eligible, true, JSON.stringify(r.result.ineligible));
+  const seen = new Set(fs.readFileSync(fetchEnv, "utf8").split("\n").filter(Boolean));
+  for (const line of ["GIT_CONFIG_COUNT=5", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Kept", `GIT_CONFIG_KEY_1=core.hooksPath`, `GIT_CONFIG_VALUE_1=${os.devNull}`, "GIT_CONFIG_KEY_2=core.fsmonitor", "GIT_CONFIG_VALUE_2=false", "GIT_CONFIG_KEY_3=hook.plain.enabled", "GIT_CONFIG_VALUE_3=false", "GIT_CONFIG_KEY_4=hook.odd name=1.x.enabled", "GIT_CONFIG_VALUE_4=false"])
+    assert.ok(seen.has(line), `${line} not in:\n${[...seen].join("\n")}`);
   // The same hook does run for the repository's own git.
   fx.git("update-ref", "refs/heads/probe", "HEAD");
   assert.ok(fs.existsSync(marker), "the hook does not run at all");

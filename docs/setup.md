@@ -1074,7 +1074,8 @@ Run the command as the base's copy, written outside the checkout. A pull
 request's head can change `.github/scripts/security-scan-local.mjs`, and
 the copy in the checkout would then run with your model key, your files
 and `gh`'s login. From the checkout, with `OWNER/REPO` standing for the
-repository and `main` for the pull request's base branch:
+base repository (the one the pull request is opened against, not the
+head's fork) and `main` for the pull request's base branch:
 
 ```sh
 scan=$(mktemp -d)/security-scan-local.mjs &&
@@ -1108,13 +1109,14 @@ after the file has been read, so it cannot undo what a copy the head
 changed has already done, and such a copy need not check at all: it only
 catches launching the checkout's copy by mistake.
 
-The `gh`, `base64` and `node` in those lines are the ones your shell
+The `gh`, `base64`, `mktemp` and `node` in those lines are the ones your shell
 finds, in the checkout, before the command starts: a relative or
 in-repository `PATH` entry (`bin`, `node_modules/.bin`), a direnv
 `.envrc`, or a `path:` version in mise or asdf would run the head's code
 then, and nothing the command does afterwards undoes that. Launch it from
 a working tree with the base checked out, passing the pull request's head
-as `--head <sha>`, or at least check `command -v gh base64 node` first.
+as `--head <sha>`, or at least check `command -v gh base64 mktemp node`
+first.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
@@ -1150,11 +1152,14 @@ helper), and the user's environment without the model's keys (every
 stay, as `gh` and a credential helper for the fetch may need them. Every
 `git` the command runs, in the user's repository or its own, runs with
 the hooks folder and the file-system monitor turned off (`-c
-core.hooksPath=` the null device, `-c core.fsmonitor=false`). The command
+core.hooksPath=` the null device, `-c core.fsmonitor=false`, passed to
+`git` and `gh` through `GIT_CONFIG_COUNT` as well, for the `git` that `gh`
+runs). The command
 reads the repository's git configuration once, after checking git's
 version and before `git` fetches or reads anything else (neither that
 read nor the `rev-parse` before it runs a hook), and turns off each hook
-it defines (`hook.<name>.command`, which git runs from 2.54.0 on) for
+it defines (`hook.<name>.command`, which git runs from 2.54.0 on, as
+its release notes say, read 2026-12-08) for
 every later `git` and `gh`, with `hook.<name>.enabled` set to `false`
 through `GIT_CONFIG_COUNT`, after any configuration your environment
 already passes that way. So no hook runs, from a folder or from the

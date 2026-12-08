@@ -264,7 +264,8 @@ head because of a time limit, a stall or a provider error, you may run the
 local scan on that head and post its result, as the kit's setup guide says
 under *The local security scan*: launch the command as the base's copy,
 written outside the checkout, never the head's, which the pull request
-may have changed: read it from GitHub's API with the repository named in
+may have changed: read it from GitHub's API with the base repository (the
+one the pull request is opened against, not the head's fork) named in
 full, never through the repository's git (`gh api
 "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs?ref=<base>"
 --jq .content`, decoded with `base64 -d`) into a file in a new temporary
@@ -272,8 +273,9 @@ directory, then, if that file is not empty, `node` that file with
 `--pr <pr>`, then its `post` step with the result file, guarded the same
 way, each step only when the one before it succeeded, as the guide chains
 them. Without the command on the base branch there is no local scan to
-stand in. The `gh`, `base64` and `node` that launch it are your shell's,
-so check them first (`command -v gh base64 node`) or launch from a
+stand in. The `gh`, `base64`, `mktemp` and `node` that launch it are
+your shell's, so check them first (`command -v gh base64 mktemp node`) or
+launch from a
 checkout of the base with
 `--head <sha>`, as the guide says. Re-running the failed hosted scan once to get
 the second attempt is an ordinary re-run and is allowed. Any other failure
