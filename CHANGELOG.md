@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.2](https://github.com/bydradev/gh-agent-kit/compare/v0.11.1...v0.11.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* fail at once on a used-up allowance and a not-retryable transport error ([#169](https://github.com/bydradev/gh-agent-kit/issues/169)) ([31036fe](https://github.com/bydradev/gh-agent-kit/commit/31036fe63298624e6d7428ac3234e24ffe47abd6))
+* name the failures and the provider key that let the local scan stand in ([#167](https://github.com/bydradev/gh-agent-kit/issues/167)) ([5ecf91d](https://github.com/bydradev/gh-agent-kit/commit/5ecf91d0eddf5cd810241eba037eb675c31c6e78))
+
 ## [0.11.1](https://github.com/bydradev/gh-agent-kit/compare/v0.11.0...v0.11.1) (2026-12-08)
 
 
