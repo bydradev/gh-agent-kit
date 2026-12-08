@@ -173,10 +173,14 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
       if (file && res.status === 200) {
         // The cache holds repository text: readable by the user alone, and
         // written whole, so a killed run cannot leave a truncated file.
-        const temp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(temp, JSON.stringify(out), { mode: 0o600 });
-        fs.chmodSync(temp, 0o600);
-        fs.renameSync(temp, file);
+        const temp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+        try {
+          fs.writeFileSync(temp, JSON.stringify(out), { mode: 0o600, flag: "wx" });
+          fs.chmodSync(temp, 0o600);
+          fs.renameSync(temp, file);
+        } finally {
+          fs.rmSync(temp, { force: true });
+        }
       }
       return out;
     }

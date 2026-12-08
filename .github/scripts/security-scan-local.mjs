@@ -2799,6 +2799,7 @@ export async function scan(
       schema: SCAN_SCHEMA,
       text: prompt({ repo, pr: prSlot, input, opencode: settings.runner === "opencode" }),
     });
+    if (running.interrupted) return EXIT.INCOMPLETE;
     const candidates = collectCandidates(scanned);
     fs.writeFileSync(
       path.join(input, "candidates.json"),
@@ -2836,6 +2837,7 @@ export async function scan(
     }
     const localPaths = [...new Set([work, workReal].filter(Boolean))];
     const results = scrubLocalPaths(applyVerification(candidates, verified), localPaths);
+    if (running.interrupted) return EXIT.INCOMPLETE;
     const cov = coverage({ run, base, head });
     Object.assign(result, {
       completed: true,
@@ -3325,6 +3327,7 @@ if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === 
   let interrupting = false;
   const interrupted = async (signal) => {
     if (interrupting) return;
+    interrupting = true;
     running.interrupted = signal;
     const kids = [...children];
     for (const child of kids) child.kill("SIGTERM");

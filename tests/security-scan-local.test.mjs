@@ -2826,48 +2826,59 @@ test("an interrupt stops the CLI, removes the working files and says the scan di
   }
 });
 
-test("an interrupt waits for a CLI that ignores SIGTERM, then stops it", async (t) => {
-  const fx = fixture(t);
-  const dir = tempDir(t);
-  const pidFile = path.join(dir, "pid");
-  const homeFile = path.join(dir, "home");
-  const stub = path.join(dir, "claude");
-  fs.writeFileSync(
-    stub,
-    `#!/bin/sh
+for (const how of ["ignores SIGTERM", "answers on SIGTERM"]) {
+  test(`an interrupt waits for a CLI that ${how}, then stops it`, async (t) => {
+    const fx = fixture(t);
+    const dir = tempDir(t);
+    const pidFile = path.join(dir, "pid");
+    const homeFile = path.join(dir, "home");
+    const answerFile = path.join(dir, "answer.json");
+    fs.writeFileSync(answerFile, JSON.stringify(result({ files_reviewed: 1, findings: [] })));
+    const stub = path.join(dir, "claude");
+    const onTerm =
+      how === "ignores SIGTERM"
+        ? "trap '' TERM\nexec /bin/sleep 30"
+        : `trap 'cat ${JSON.stringify(answerFile)}; exit 0' TERM\nsleep 30 &\nwait`;
+    fs.writeFileSync(
+      stub,
+      `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "2.1.306 (Claude Code)"; exit 0; fi
 echo $$ > ${JSON.stringify(pidFile)}
 echo "$HOME" > ${JSON.stringify(homeFile)}
-trap '' TERM
-exec /bin/sleep 30
+${onTerm}
 `,
-    { mode: 0o755 },
-  );
-  const c = localCommand(t, fx, { args: ["--claude", stub, "--allow-unpinned"] });
-  const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
-  let output = "";
-  child.stdout.on("data", (d) => (output += d));
-  child.stderr.on("data", (d) => (output += d));
-  const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
-  for (let i = 0; i < 600 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 100));
-  assert.ok(fs.existsSync(pidFile), output);
-  const pid = Number(fs.readFileSync(pidFile, "utf8"));
-  child.kill("SIGTERM");
-  assert.equal(await exited, local.EXIT.INCOMPLETE, output);
-  // It was given time to stop, then killed, and the working files are gone.
-  let alive = true;
-  for (let i = 0; i < 50 && alive; i++) {
-    try {
-      process.kill(pid, 0);
-      await new Promise((r) => setTimeout(r, 100));
-    } catch {
-      alive = false;
+      { mode: 0o755 },
+    );
+    const c = localCommand(t, fx, { args: ["--claude", stub, "--allow-unpinned"] });
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    for (let i = 0; i < 600 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(fs.existsSync(pidFile), output);
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    child.kill("SIGTERM");
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    // It was given time to stop, then killed, and the working files are gone.
+    let alive = true;
+    for (let i = 0; i < 50 && alive; i++) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((r) => setTimeout(r, 100));
+      } catch {
+        alive = false;
+      }
     }
-  }
-  assert.equal(alive, false, "the CLI survived the interrupt");
-  const home = fs.readFileSync(homeFile, "utf8").trim();
-  assert.ok(!fs.existsSync(path.dirname(home)), path.dirname(home));
-});
+    assert.equal(alive, false, "the CLI survived the interrupt");
+    const home = fs.readFileSync(homeFile, "utf8").trim();
+    assert.ok(!fs.existsSync(path.dirname(home)), path.dirname(home));
+    // An answer the CLI wrote as it stopped does not complete the scan.
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.match(r.error, /interrupted by SIGTERM/);
+  });
+}
 
 test("the result file is the user's alone", (t) => {
   const fx = fixture(t);
