@@ -93,8 +93,14 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
     onApi(full);
     const file = keyFile(full);
     if (file && fs.existsSync(file)) {
-      cached++;
-      return JSON.parse(fs.readFileSync(file, "utf8"));
+      try {
+        const hit = JSON.parse(fs.readFileSync(file, "utf8"));
+        cached++;
+        return hit;
+      } catch {
+        // A run killed mid-write leaves a truncated file: fetch it again.
+        fs.rmSync(file, { force: true });
+      }
     }
     let target = full;
     let redirects = 0;
@@ -164,7 +170,18 @@ export function makeApi({ token, fetch: fetchImpl = globalThis.fetch, cacheDir, 
         body = null;
       }
       const out = { status: res.status, link: h("link"), body };
-      if (file && res.status === 200) fs.writeFileSync(file, JSON.stringify(out));
+      if (file && res.status === 200) {
+        // The cache holds repository text: readable by the user alone, and
+        // written whole, so a killed run cannot leave a truncated file.
+        const temp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+        try {
+          fs.writeFileSync(temp, JSON.stringify(out), { mode: 0o600, flag: "wx" });
+          fs.chmodSync(temp, 0o600);
+          fs.renameSync(temp, file);
+        } finally {
+          fs.rmSync(temp, { force: true });
+        }
+      }
       return out;
     }
   }
@@ -989,7 +1006,12 @@ export async function main(argv, io = {}) {
     const o = parseArgs(argv);
     repos = o.repos;
     const log = (m) => err(`${o.perRepo ? m : scrub(m, repos)}\n`);
-    if (o.cache) fs.mkdirSync(o.cache, { recursive: true });
+    if (o.cache) {
+      // The cache holds repository text: a directory of the user's alone,
+      // including one an earlier run made with the default mode.
+      fs.mkdirSync(o.cache, { recursive: true, mode: 0o700 });
+      if ((fs.statSync(o.cache).mode & 0o077) !== 0) fs.chmodSync(o.cache, 0o700);
+    }
     const token = env.GITHUB_TOKEN || env.GH_TOKEN || (io.token ?? ghToken)();
     const api = makeApi({ token, fetch: io.fetch, cacheDir: o.cache, reserve: o.reserve, log, wait: io.wait });
     const collected = await collect({ repos: o.repos, since: o.since, until: o.until, api, concurrency: o.concurrency, log });

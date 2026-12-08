@@ -108,7 +108,7 @@ const relayStream = (stream) => {
 // What an interrupt (SIGINT, SIGTERM) stops and removes: the CLI processes
 // running, and the scan's work directory and incomplete result.
 const children = new Set();
-const running = { work: null, abort: null };
+const running = { work: null, abort: null, interrupted: null };
 
 // ---------------------------------------------------------------------------
 // Settings: the settings job's "Read the settings file and variables" and
@@ -567,11 +567,10 @@ export const isRepoName = (s) =>
 // the reason when gh cannot read them.
 function readRepository(repo) {
   const r = gh(["api", "--method", "GET", `repos/${repo}`]);
-  if (r.status !== 0)
-    return {
-      info: null,
-      why: `gh could not read the repository (${(r.stderr || "gh is not installed").trim().slice(0, 200)})`,
-    };
+  if (r.status !== 0) {
+    warn(`gh could not read ${repo}: ${(r.stderr || "gh is not installed").trim().slice(0, 200)}`);
+    return { info: null, why: "gh could not read the repository" };
+  }
   try {
     const j = JSON.parse(r.stdout);
     return {
@@ -603,11 +602,15 @@ function readVariables(repo, ownerType) {
       "--jq",
       ".variables[] | [.name, .value] | @json",
     ]);
-    if (r.status !== 0)
+    if (r.status !== 0) {
+      warn(
+        `the repository's ${scope === "variables" ? "" : "organization "}variables could not be read: ${(r.stderr || "gh is not installed").trim().slice(0, 200)}`,
+      );
       return {
         vars: null,
-        why: `the repository's ${scope === "variables" ? "" : "organization "}variables could not be read with gh (${(r.stderr || "gh is not installed").trim().slice(0, 200)})`,
+        why: `the repository's ${scope === "variables" ? "" : "organization "}variables could not be read with gh`,
       };
+    }
     for (const line of r.stdout.split("\n").filter(Boolean)) {
       const [name, value] = JSON.parse(line);
       if (SCAN_SETTINGS.includes(name)) vars[name] = value;
@@ -2409,6 +2412,23 @@ const isBranch = (b) =>
   }).status === 0;
 const isCommit = (s) => typeof s === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 
+// A local absolute path never reaches a result: the model is given the
+// working directory to read its inputs, and may echo it into a finding,
+// which is posted. Longest path first, so a nested one leaves no suffix.
+export function scrubLocalPaths(value, paths) {
+  if (typeof value === "string") {
+    let s = value;
+    for (const p of [...paths].sort((a, b) => b.length - a.length))
+      s = s.split(p).join("<working directory>");
+    return s;
+  }
+  if (Array.isArray(value)) return value.map((v) => scrubLocalPaths(v, paths));
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, scrubLocalPaths(v, paths)]),
+    );
+  return value;
+}
 // sleep is the waits' timer: a test's stand-in, never an option of the
 // command, which waits as the workflow waits.
 export async function scan(
@@ -2779,6 +2799,7 @@ export async function scan(
       schema: SCAN_SCHEMA,
       text: prompt({ repo, pr: prSlot, input, opencode: settings.runner === "opencode" }),
     });
+    if (running.interrupted) return EXIT.INCOMPLETE;
     const candidates = collectCandidates(scanned);
     fs.writeFileSync(
       path.join(input, "candidates.json"),
@@ -2808,7 +2829,15 @@ export async function scan(
         }),
       });
     }
-    const results = applyVerification(candidates, verified);
+    let workReal = null;
+    try {
+      workReal = fs.realpathSync(work);
+    } catch {
+      // the logical path only
+    }
+    const localPaths = [...new Set([work, workReal].filter(Boolean))];
+    const results = scrubLocalPaths(applyVerification(candidates, verified), localPaths);
+    if (running.interrupted) return EXIT.INCOMPLETE;
     const cov = coverage({ run, base, head });
     Object.assign(result, {
       completed: true,
@@ -2840,12 +2869,15 @@ export async function scan(
     say(`result file: ${out}`);
     return n === 0 ? EXIT.CLEAN : EXIT.FINDINGS;
   } catch (e) {
+    // An interrupt has written the incomplete result and exits on its own;
+    // do not overwrite its reason with the CLI's exit.
+    if (running.interrupted) return EXIT.INCOMPLETE;
     const failed = e instanceof Incomplete ? e.message : `unexpected error: ${e?.stack ?? e}`;
     const reason = `${failed}${noSpaceHint(failed, env)}`;
     sayError(reason);
     result.completed = false;
     result.eligible = false;
-    result.error = reason;
+    result.error = scrubLocalPaths(reason, [work].filter(Boolean));
     result.finished = new Date().toISOString();
     try {
       // Without --out, a scan that stopped before it knew its head (a bad
@@ -3292,15 +3324,37 @@ if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === 
   process.on("unhandledRejection", crash);
   // An interrupt stops the CLI, writes the result as not completed (when
   // the scan has a result file) and removes the working files.
-  const interrupted = (signal) => {
-    for (const child of children) child.kill("SIGTERM");
+  let interrupting = false;
+  const interrupted = async (signal) => {
+    if (interrupting) return;
+    interrupting = true;
+    running.interrupted = signal;
+    const kids = [...children];
+    for (const child of kids) child.kill("SIGTERM");
     sayError(`interrupted by ${signal}`);
     try {
       running.abort?.(`interrupted by ${signal}`);
     } catch {
       // the interrupt is the news
     }
-    if (running.work) fs.rmSync(running.work, { recursive: true, force: true });
+    // Wait briefly for them to stop, then insist: a server slow to exit
+    // must not keep the model key or the working directory.
+    const gone = (child) =>
+      child.exitCode !== null || child.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => child.once("exit", resolve));
+    await Promise.race([Promise.all(kids.map(gone)), realSleep(5)]);
+    for (const child of kids)
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await Promise.race([Promise.all(kids.map(gone)), realSleep(1)]);
+    if (running.work) {
+      try {
+        fs.rmSync(running.work, { recursive: true, force: true });
+      } catch {
+        // a child still holds it: the next run's temporary directory
+        // cleanup takes it, and the interrupt is still reported
+      }
+    }
     say("The scan did not complete.");
     process.exit(EXIT.INCOMPLETE);
   };
