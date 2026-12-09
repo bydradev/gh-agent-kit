@@ -1379,6 +1379,9 @@ const ERROR_SHAPES = [
   (m) => ({ name: "APIError", data: { message: m, metadata: { code: "ZlibError" }, isRetryable: false } }),
   (m) => ({ name: "APIError", data: { message: m, statusCode: 429, isRetryable: true } }),
   (m) => ({ name: "APIError", data: { message: m, isRetryable: false, metadata: { code: "ECONNRESET" } } }),
+  // A non-object data or metadata reads as absent, in both parsers.
+  (m) => ({ name: "APIError", data: m, message: m }),
+  (m) => ({ name: "APIError", data: { message: m, metadata: m } }),
 ];
 const ERROR_VALUES = [
   { name: "ProviderAuthError", data: "x" },

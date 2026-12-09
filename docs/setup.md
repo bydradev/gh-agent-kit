@@ -438,6 +438,9 @@ name.
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
 | other | anything else, an unknown model included |
 
+A `data` or `data.metadata` field that is not an object is ignored, as if
+it were absent, so the error's other fields decide its class.
+
 The annotation carries only the class and the exit or curl status, never
 the provider's message, which can carry the model's or the repository's
 text; the message stays in the run's log, which a public repository's
