@@ -253,6 +253,10 @@ inside a git work tree) and delete it when done. Failed responses are not
 cached, so a repository the token could not read is read again on a
 rerun; start a fresh cache for a later run or another token, since a
 cached response is the repository as it was.
+A scan record is one comment edited in place: a record edited after the
+window's end is counted apart and left out. A repository whose listing
+failed part-way is reported as read in part, and its other data still
+counts.
 An issue counts as closed by a merged pull request when a closing keyword
 names it in the body outside HTML comments and fenced code, read in one
 pass as GitHub renders the body: a comment never closed hides the rest,

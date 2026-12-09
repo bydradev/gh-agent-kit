@@ -32,7 +32,9 @@
 // (whole UTC days); reports, triage comments and merges dated after --until
 // are left out; Actions runs created in the window. A pull request's scan
 // record is one comment the workflow edits after each scan, so it gives the
-// latest scan's outcome, not every scan. Percentiles are nearest-rank.
+// latest scan's outcome, not every scan. A scan record edited after --until,
+// or a repository whose listing failed part-way, is counted apart and named.
+// Percentiles are nearest-rank.
 //
 // How the API reports a job that reached its time limit, and one cancelled
 // because a newer run superseded it (checked 2026-12-07):
@@ -282,11 +284,11 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
   const comments = await api.paginate(
     `/repos/${repo}/issues/comments?sort=created&direction=asc&since=${sinceIso}&per_page=100`,
   );
-  const unreadable = [];
-  if (pulls.status !== 200) unreadable.push(`pull requests (HTTP ${pulls.status})`);
-  if (closedPulls.status !== 200) unreadable.push(`closed pull requests (HTTP ${closedPulls.status})`);
-  if (issues.status !== 200) unreadable.push(`issues (HTTP ${issues.status})`);
-  if (comments.status !== 200) unreadable.push(`comments (HTTP ${comments.status})`);
+  const partial = [];
+  if (pulls.status !== 200) partial.push(`pull requests (HTTP ${pulls.status})`);
+  if (closedPulls.status !== 200) partial.push(`closed pull requests (HTTP ${closedPulls.status})`);
+  if (issues.status !== 200) partial.push(`issues (HTTP ${issues.status})`);
+  if (comments.status !== 200) partial.push(`comments (HTTP ${comments.status})`);
 
   const runs = {};
   const absent = [];
@@ -297,7 +299,7 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
       runs[wf] = [];
       continue;
     }
-    if (listed.status !== 200) unreadable.push(`${wf} runs (HTTP ${listed.status})`);
+    if (listed.status !== 200) partial.push(`${wf} runs (HTTP ${listed.status})`);
     // A run whose jobs were all skipped (an event the workflow ignores)
     // started no model.
     const live = listed.runs.filter((r) => r.conclusion !== "skipped");
@@ -327,7 +329,7 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
   }
   return {
     repo,
-    unreadable: unreadable.length ? unreadable.join(", ") : null,
+    partial: partial.length ? partial.join(", ") : null,
     absent,
     pulls: pulls.items,
     closedPulls: closedPulls.items,
@@ -441,7 +443,7 @@ function emptyTotals() {
     reports: { full: 0, addenda: 0, byRound: {}, noNewByRound: {}, addendaNoNew: 0, unparsed: 0, unreadIds: 0, strayIds: 0 },
     reviewers: {},
     findings: { total: 0, bySeverity: {}, byStatus: {}, bySeverityStatus: {} },
-    scan: { records: 0, outcomes: {}, findings: 0, withCandidates: 0, candidates: 0, kept: 0 },
+    scan: { records: 0, outcomes: {}, findings: 0, withCandidates: 0, candidates: 0, kept: 0, afterWindow: 0 },
     triage: {
       issues: 0,
       comments: { plan: 0, revised: 0, questions: 0 },
@@ -455,7 +457,7 @@ function emptyTotals() {
     jobs: {},
     unrecognised: {},
     notStarted: {},
-    partial: { runs: 0, annotations: 0 },
+    partial: { runs: 0, annotations: 0, repos: 0 },
     runsListed: {},
     absent: {},
   };
@@ -468,11 +470,11 @@ const inc = (o, k, n = 1) => {
 // Fold one repository's raw data into `t`.
 export function addRepo(t, data, w) {
   t.repos++;
-  if (data.unreadable && !data.pulls) {
+  if (data.unreadable) {
     t.unreadable++;
     return;
   }
-  if (data.unreadable) t.unreadable++;
+  if (data.partial) t.partial.repos++;
 
   const pulls = data.pulls.filter((p) => inWindow(p.created_at, w));
   const prNums = new Set(pulls.map((p) => p.number));
@@ -533,7 +535,14 @@ export function addRepo(t, data, w) {
     const n = issueNumber(c);
     if (!prNums.has(n)) continue;
     const s = parseScanRecord(c.body);
-    if (s) scans.set(n, s);
+    if (!s) continue;
+    // The record is one comment edited in place: one edited after the
+    // window's end holds a state the window cannot recover.
+    if (!upTo(c.updated_at ?? c.created_at, w)) {
+      t.scan.afterWindow++;
+      continue;
+    }
+    scans.set(n, s);
   }
   for (const [, s] of scans) {
     t.scan.records++;
@@ -621,7 +630,7 @@ export function aggregate(collected) {
     addRepo(total, data, w);
     const one = emptyTotals();
     addRepo(one, data, w);
-    perRepo.push({ repo: data.repo, unreadable: data.unreadable ?? null, absent: data.absent ?? [], t: summarise(one) });
+    perRepo.push({ repo: data.repo, unreadable: data.unreadable ?? null, partial: data.partial ?? null, absent: data.absent ?? [], t: summarise(one) });
   }
   return { window: { since: w.since, until: w.until }, total: summarise(total), perRepo };
 }
@@ -644,6 +653,7 @@ function summarise(t) {
     const byStep = {};
     const steps = {};
     let seconds = 0;
+    let stepsWithoutEnd = 0;
     for (const j of list) {
       inc(byOutcome, j.outcome);
       seconds += j.seconds ?? 0;
@@ -652,7 +662,7 @@ function summarise(t) {
         inc(byStep, `${j.outcome}|${j.failingStep ?? "(no step)"}`);
       }
       for (const s of j.steps) {
-        if (s.seconds === null) continue;
+        if (s.seconds === null) { stepsWithoutEnd++; continue; }
         (steps[`${s.name}|${durationGroup(j.outcome)}`] ??= []).push(s.seconds);
       }
     }
@@ -686,6 +696,7 @@ function summarise(t) {
       widerFailed,
       widerDenominator,
       stepDurations: Object.fromEntries(Object.entries(steps).map(([k, v]) => [k, dist(v)])),
+      stepsWithoutEnd,
     };
   }
   const all = Object.values(jobs);
@@ -714,6 +725,7 @@ function summarise(t) {
       widerFailed: sum("widerFailed"),
       widerDenominator: sum("widerDenominator"),
       unclassified,
+      stepsWithoutEnd: sum("stepsWithoutEnd"),
     },
     partial: t.partial,
     unrecognised: t.unrecognised,
@@ -733,7 +745,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   const L = [];
   L.push(`# Kit outcomes, ${result.window.since} to ${result.window.until}`);
   L.push("");
-  L.push(`Repositories: ${t.repos}; unreadable with this token: ${t.unreadable}.`);
+  L.push(`Repositories: ${t.repos}; unreadable with this token: ${t.unreadable}; read in part: ${t.partial.repos}.`);
   L.push(
     `Partial reads: ${num(t.partial.runs)} runs whose jobs could not be read (their jobs are missing from every figure below), ${num(t.partial.annotations)} cancelled jobs whose annotations could not be read.`,
   );
@@ -787,6 +799,8 @@ export function formatReport(result, { perRepo = false } = {}) {
     `Candidates: ${num(s.withCandidates)} latest scans had candidate findings, ${num(s.candidates)} candidates in all, of which the verification kept ${num(s.kept)}.`,
   );
   L.push("The record is one comment the workflow edits after each scan, so these are each pull request's latest scan, not every scan.");
+  if (s.afterWindow)
+    L.push(`Scan records edited after the window's end, counted apart and left out: ${num(s.afterWindow)}.`);
   L.push("");
   L.push("## Triage");
   const tr = t.triage;
@@ -824,6 +838,8 @@ export function formatReport(result, { perRepo = false } = {}) {
       `For ${num(mj.unclassified)} cancelled jobs the annotations could not be read, so the API could not tell a time limit from a superseded or manual cancel: they are counted as "cancelled (unclassified)", in "Cancelled, other" and in the denominator.`,
     );
   }
+  if (mj.stepsWithoutEnd)
+    L.push(`${num(mj.stepsWithoutEnd)} model steps have no completion time and are left out of the step durations.`);
   L.push("");
   L.push("| Workflow | Runs listed (not skipped) | Model jobs | Success | Failure | Timed out | Superseded | Cancelled, other | Failure rate | Model-job minutes | Unrecognised jobs |");
   L.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
@@ -904,7 +920,7 @@ export function formatReport(result, { perRepo = false } = {}) {
       const noNew = Object.values(q.reports.noNewByRound).reduce((a, b) => a + b, 0) + q.reports.addendaNoNew;
       const reports = q.reports.full + q.reports.addenda;
       L.push(
-        `| ${p.repo} | ${p.unreadable ? `no: ${p.unreadable}` : "yes"} | ${num(q.pulls)} | ${num(reports)} | ${pct(noNew, reports)} | ${num(q.findings.total)} | ${num(q.scan.records)} | ${num(q.triage.issues)} | ${num(q.triage.triaged)} | ${num(Object.values(q.jobs).reduce((a, j) => a + j.started, 0))} | ${pct(q.modelJobs.failed, q.modelJobs.denominator)} | ${p.absent.join(", ") || "none"} |`,
+        `| ${p.repo} | ${p.unreadable ? `no: ${p.unreadable}` : `yes${p.partial ? ` (in part: ${p.partial})` : ""}`} | ${num(q.pulls)} | ${num(reports)} | ${pct(noNew, reports)} | ${num(q.findings.total)} | ${num(q.scan.records)} | ${num(q.triage.issues)} | ${num(q.triage.triaged)} | ${num(Object.values(q.jobs).reduce((a, j) => a + j.started, 0))} | ${pct(q.modelJobs.failed, q.modelJobs.denominator)} | ${p.absent.join(", ") || "none"} |`,
       );
     }
   }

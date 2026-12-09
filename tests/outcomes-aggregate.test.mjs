@@ -21,6 +21,7 @@ import {
   makeApi,
   parseArgs,
   percentile,
+  windowOf,
 } from "../scripts/outcomes.mjs";
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "outcomes");
@@ -235,6 +236,8 @@ function routes() {
     comment(1, fixture("earlier-findings.md"), "2026-11-02T01:00:00Z"),
     comment(1, `## Review R2 addendum: No blocking findings\n\n- **Reviewer:** Claude Code (m)\nHead reviewed: ${HEAD2}\n`, "2026-11-02T02:00:00Z"),
     comment(1, scanRecord(HEAD2), "2026-11-01T01:00:00Z"),
+    // Edited after the window's end: counted apart, not read as its state then.
+    { ...comment(1, scanRecord(HEAD1, "### Security scan: completed, 2 findings"), "2026-11-01T03:00:00Z"), updated_at: "2026-12-05T00:00:00Z" },
     // Pull request 2: a report with no findings on an older head; a scan
     // with a kept finding.
     comment(2, report(1, HEAD1, "OpenCode"), "2026-11-01T01:00:00Z"),
@@ -376,7 +379,9 @@ test("scan figures come from each pull request's record", async () => {
     withCandidates: 1,
     candidates: 3,
     kept: 1,
+    afterWindow: 1,
   });
+  assert.match(formatReport(result), /Scan records edited after the window's end, counted apart and left out: 1\./);
 });
 
 test("triage figures: plans, revised plans, questions, re-triage and closing pull requests", async () => {
@@ -456,7 +461,7 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
   assert.equal(j.stepDurations["Run the review on OpenCode|failed or timed out"].n, 2);
   assert.equal(result.total.unrecognised["pr-review"], 1);
   assert.equal(result.total.runsListed["pr-review"], 16);
-  assert.deepEqual(result.total.modelJobs, { failed: 4, denominator: 8, failureRate: 0.5, widerFailed: 7, widerDenominator: 11, unclassified: 1 });
+  assert.deepEqual(result.total.modelJobs, { failed: 4, denominator: 8, failureRate: 0.5, widerFailed: 7, widerDenominator: 11, unclassified: 1, stepsWithoutEnd: 0 });
   // Model-job minutes: nine started model jobs of 30 minutes each.
   assert.equal(j.minutes + result.total.jobs["issue-triage"].minutes, 270);
   // A skipped run's jobs are not fetched; only cancelled model jobs'
@@ -470,10 +475,70 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
 
 test("partial reads are counted and the unclassified jobs are named as such", async () => {
   const { result } = await run();
-  assert.deepEqual(result.total.partial, { runs: 1, annotations: 1 });
+  assert.deepEqual(result.total.partial, { runs: 1, annotations: 1, repos: 0 });
   const out = formatReport(result);
   assert.match(out, /^Partial reads: 1 runs whose jobs could not be read \(their jobs are missing from every figure below\), 1 cancelled jobs whose annotations could not be read\.$/m);
   assert.match(out, /For 1 cancelled jobs the annotations could not be read, so the API could not tell a time limit from a superseded or manual cancel/);
+});
+
+test("a repository read in part is reported as partial, and its data still counts", () => {
+  const result = aggregate({
+    window: windowOf("2026-10-21", "2026-12-04"),
+    repos: [
+      { repo: "acme/widgets", partial: "issues (HTTP 500)", absent: [], pulls: [], closedPulls: [], issues: [], comments: [], runs: {} },
+    ],
+  });
+  assert.equal(result.total.partial.repos, 1);
+  assert.equal(result.total.unreadable, 0);
+  const out = formatReport(result);
+  assert.match(out, /Repositories: 1; unreadable with this token: 0; read in part: 1\./);
+  assert.match(formatReport(result, { perRepo: true }), /\| acme\/widgets \| yes \(in part: issues \(HTTP 500\)\) \|/);
+});
+
+test("a model step with no completion time is counted and said", () => {
+  const result = aggregate({
+    window: windowOf("2026-10-21", "2026-12-04"),
+    repos: [
+      {
+        repo: "acme/widgets",
+        absent: [],
+        pulls: [],
+        closedPulls: [],
+        issues: [],
+        comments: [],
+        runs: {
+          "pr-review": [
+            {
+              id: 1,
+              created_at: "2026-11-02T00:00:00Z",
+              conclusion: "cancelled",
+              annotations: {},
+              jobs: [
+                {
+                  id: 9,
+                  name: "pr-review",
+                  conclusion: "cancelled",
+                  started_at: "2026-11-02T10:00:00Z",
+                  completed_at: "2026-11-02T10:30:00Z",
+                  steps: [
+                    {
+                      name: "Run the review",
+                      conclusion: "cancelled",
+                      status: "in_progress",
+                      started_at: "2026-11-02T10:01:00Z",
+                      completed_at: null,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  });
+  assert.equal(result.total.modelJobs.stepsWithoutEnd, 1);
+  assert.match(formatReport(result), /1 model steps have no completion time and are left out of the step durations\./);
 });
 
 test("jobs that ended before the model step: by how they ended, and step-less jobs", () => {
@@ -512,7 +577,7 @@ test("the default output names no repository and says how the failure rates are 
   const out = formatReport(result);
   assert.ok(!out.includes("acme"), out);
   assert.ok(!out.includes("widgets") && !out.includes("hidden"));
-  assert.match(out, /Repositories: 2; unreadable with this token: 1\./);
+  assert.match(out, /Repositories: 2; unreadable with this token: 1; read in part: 0\./);
   assert.match(out, /Numerator: model jobs that failed or reached their time limit\. Denominator: model jobs whose model step started, less those superseded by a newer run/);
   assert.match(
     out,
@@ -823,7 +888,7 @@ test("run through a symbolic link, the script runs and exits with main's code", 
     const ok = runIt("--repos=o/r", "--since=2026-10-21", "--until=2026-10-21");
     assert.equal(ok.status, 0, ok.stderr);
     assert.match(ok.stdout, /^# Kit outcomes, 2026-10-21 to 2026-10-21$/m);
-    assert.match(ok.stdout, /Repositories: 1; unreadable with this token: 1\./);
+    assert.match(ok.stdout, /Repositories: 1; unreadable with this token: 1; read in part: 0\./);
     const bad = runIt("--nope");
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /^outcomes\.mjs: unknown argument: --nope$/m);
