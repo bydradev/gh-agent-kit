@@ -122,7 +122,7 @@ test("model_traps resumes workflow commands before its annotation, and model_sto
   assert.equal(started.stdout, "gone\nalive\n");
 });
 
-// Review R2-01: the CLI and the scan's server share one 5 s deadline, so
+// Review R2-01: the CLI and the scan's server share one 3 s deadline, so
 // two that ignore SIGTERM are both killed inside the runner's 7.5 s.
 // R1-03: a descendant in a group of its own below a child in a group of
 // its own is killed too, once its ancestor is.
@@ -187,6 +187,21 @@ test("model_stop kills a child model_also leaves behind in the step's own group"
   const child = Number(fs.readFileSync(pid, "utf8"));
   for (let i = 0; i < 20 && !gone(child); i++) spawnSync("sleep", ["0.1"]);
   assert.ok(gone(child), `child ${child} outlived the step`);
+});
+
+// The runner's SIGTERM 7.5 s after its SIGINT, or any second signal,
+// does not cut the cleanup or the annotation short.
+test("a second signal while the step stops its model is ignored", (t) => {
+  const r = guard(
+    t,
+    [
+      "model_traps",
+      "(sleep 0.5; kill -INT $$; sleep 1; kill -TERM $$) &",
+      "model_wait bash -c \"trap '' TERM; sleep 30\"",
+    ].join("\n"),
+  );
+  assert.equal(r.status, 130, r.stdout + r.stderr);
+  assert.equal(r.stdout, stopped("SIGINT") + "\n");
 });
 
 // --- The steps -------------------------------------------------------
@@ -515,7 +530,7 @@ if (command === "models" && at === "models") {
 }
 
 // Each step, under each signal, with a CLI that stops at once, one that
-// stops a second late and one that only a SIGKILL ends (5 s of grace).
+// stops a second late and one that only a SIGKILL ends (3 s of grace).
 const CASES = [
   ["SIGINT", "stop"],
   ["SIGTERM", "late"],

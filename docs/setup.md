@@ -441,7 +441,7 @@ name.
 
 From the CLI's first call on, a step the runner stops ends its CLI (on
 the scan and its verification on OpenCode, also OpenCode's server) and
-what the CLI started. It sends them SIGTERM and then, after 5 s, SIGKILL
+what the CLI started. It sends them SIGTERM and then, after 3 s, SIGKILL
 to what is left, including the groups that the processes it started
 directly lead. It then annotates
 *runner shutdown or cancel* with the signal, as in `the step was stopped

@@ -1157,8 +1157,9 @@ jobs:
 
           # model_end PID...: SIGTERM to the process group each PID leads,
           # or to the PID alone when it leads none, then SIGKILL to what is
-          # left of them after 5 s in all, inside the 7.5 s the runner gives
-          # between its two signals; nothing for one that is gone. Then
+          # left of them after 3 s in all, well inside the 7.5 s the runner
+          # gives between its two signals, under load too; nothing for one
+          # that is gone. Then
           # SIGKILL to the process groups their descendants lead, as they
           # were before the SIGTERM and before the SIGKILL: OpenCode starts
           # its tools' processes in groups of their own, which it stops
@@ -1179,7 +1180,7 @@ jobs:
               fi
             done
             [ -n "$targets" ] || return 0
-            for ((i = 0; i < 50; i++)); do
+            for ((i = 0; i < 30; i++)); do
               alive=""
               for pid in $targets; do
                 if kill -0 -- "$pid" 2>/dev/null; then alive="$alive $pid"; fi
@@ -1214,7 +1215,9 @@ jobs:
           # model_traps: on SIGINT or SIGTERM the step stops model_wait's
           # command, prints one annotation that names the signal and the
           # class runner shutdown or cancel, and exits with 128 plus the
-          # signal's number; a step's EXIT trap still runs after it. The
+          # signal's number; a step's EXIT trap still runs after it. A
+          # second signal (the runner's SIGTERM after its SIGINT) is
+          # ignored meanwhile, so that it cannot cut that short. The
           # annotation goes to a copy of the step's output, file descriptor
           # 8, made here: the signal can come while model_wait's output is
           # redirected to a file. A signal that comes while workflow
@@ -1228,7 +1231,7 @@ jobs:
             trap 'model_stopped SIGTERM 143' TERM
           }
           model_stopped() {
-            trap - INT TERM
+            trap '' INT TERM
             model_stop
             [ -z "${stop:-}" ] || echo "::$stop::" >&8
             echo "::error::the step was stopped by $1, which the runner sends when it shuts down or the job is cancelled; cause: runner shutdown or cancel" >&8
