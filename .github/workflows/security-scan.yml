@@ -1951,8 +1951,8 @@ jobs:
           progress_stop
           kill "$server" 2>/dev/null || true
           wait "$server" 2>/dev/null || true
-          # Gone and reaped: nothing for a cleanup to signal.
-          server=""
+          trap - EXIT
+          # Gone and reaped: nothing for model_stop to signal.
           model_also=""
           exported=0
           model_wait oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null || exported=$?
@@ -2507,8 +2507,8 @@ jobs:
           progress_stop
           kill "$server" 2>/dev/null || true
           wait "$server" 2>/dev/null || true
-          # Gone and reaped: nothing for a cleanup to signal.
-          server=""
+          trap - EXIT
+          # Gone and reaped: nothing for model_stop to signal.
           model_also=""
           exported=0
           model_wait oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null || exported=$?

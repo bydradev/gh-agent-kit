@@ -622,6 +622,10 @@ jobs:
       KIT_REVIEW_MAX_LINES: ${{ needs.settings.outputs.KIT_REVIEW_MAX_LINES }}
       KIT_REVIEW_SKILLS: ${{ needs.settings.outputs.KIT_REVIEW_SKILLS }}
     steps:
+      # The job's start, for the time budgets below: the checkout and the
+      # CLI download count against the job's limit too.
+      - name: Record the job's start
+        run: echo "AGENT_KIT_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       # anthropics/claude-code-action refused a pull request event whose
       # actor lacked write access, and any bot actor (docs/security.md at
       # v1.0.256); this step keeps that gate. The event's actor (who
@@ -2014,8 +2018,10 @@ jobs:
           # The review's own, after the loop and the checks it shares with
           # triage: a run that ended cleanly without posting its report is
           # asked for it once more, in the same session, with the steps it
-          # has left, while the job's time limit less the reserve still has
-          # time left. The turn limit check below fails a run whose steps
+          # has left, while the job's time limit, counted from the job's
+          # first step, less the reserve still has time left; the reserve
+          # covers the steps after this one (the report check and the
+          # verdict). The turn limit check below fails a run whose steps
           # reach the limit, so of the left steps the ask may use one fewer:
           # left - 3 to read, one for the post_report call and one to end
           # the run. So it is asked only with three steps or more left
