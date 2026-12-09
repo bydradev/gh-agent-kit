@@ -364,29 +364,40 @@ jobs:
                         }
                       }
                       # A quoted title of a Markdown link may hold "<!--".
+                      # Raw HTML has no Markdown links.
                       lp = 0
-                      x = p - 2
-                      while (x >= 1) {
-                        if (substr(rest, x, 2) == "](") { lp = x + 1; break }
-                        if (substr(rest, x, 1) == ")") break
-                        x--
+                      if (!htmlblock) {
+                        x = p - 2
+                        while (x >= 1) {
+                          if (substr(rest, x, 2) == "](") { lp = x + 1; break }
+                          if (substr(rest, x, 1) == ")") break
+                          x--
+                        }
                       }
                       if (lp) {
-                        dq = 0
-                        sq = 0
-                        ti = 0
-                        for (x = lp + 1; x < p; x++) {
+                        # The destination, then the title delimiter.
+                        x = lp + 1
+                        depth = 0
+                        while (x <= length(rest)) {
                           c2 = substr(rest, x, 1)
-                          if (c2 == "\"") dq++
-                          if (c2 == "\047") sq++
-                          if (c2 == "(") ti = x
-                          if (c2 == ")") ti = 0
+                          if (c2 == " " || c2 == "\t") break
+                          if (c2 == "(") depth++
+                          else if (c2 == ")") { if (!depth) break; depth-- }
+                          x++
                         }
-                        gt = index(substr(rest, p), ")")
-                        if ((dq % 2 || sq % 2 || ti) && gt) {
-                          out = out substr(rest, 1, p + gt - 1)
-                          rest = substr(rest, p + gt)
-                          continue
+                        while (x <= length(rest) && (substr(rest, x, 1) == " " || substr(rest, x, 1) == "\t")) x++
+                        dlm = substr(rest, x, 1)
+                        if (dlm == "\"" || dlm == "\047" || dlm == "(") {
+                          closer = (dlm == "(") ? ")" : dlm
+                          y = index(substr(rest, x + 1), closer)
+                          if (y) {
+                            y = x + y
+                            if (p > x && p < y) {
+                              out = out substr(rest, 1, y)
+                              rest = substr(rest, y + 1)
+                              continue
+                            }
+                          }
                         }
                       }
                     }
