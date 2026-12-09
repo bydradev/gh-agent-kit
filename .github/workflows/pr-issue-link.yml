@@ -7,7 +7,8 @@ name: pr-issue-link
 # resolved) nor a "No issue:" line giving the reason, which is how a pull
 # request says the operator's request skipped the issue (the Work tracking
 # block in AGENTS.md). HTML comments, such as a pull request template's
-# hints, and fenced code do not count. Pull requests by Dependabot and by Release Please
+# hints, and fenced code do not count, and an unclosed comment hides the rest
+# of the body. Pull requests by Dependabot and by Release Please
 # are exempt. No model, no checkout and no write: the body is read from the
 # API, and an edit to it runs the check again. It runs only when
 # KIT_ISSUE_LINK_CHECK, a repository variable or a line of
