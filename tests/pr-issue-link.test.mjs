@@ -46,6 +46,7 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "Closes #12, see the `<!--\nexample` opener.",
     "Closes #12 while discussing `multi\nline` code.",
     "A literal \\<!-- Closes #12 -->",
+    "Describe the `<!--\n#literal` opener.\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -61,6 +62,7 @@ test("a No issue line with a reason passes, plain, bold, emphasised or as a list
     "No issue: **the operator asked to skip this**",
     "No issue: _the operator asked_",
     "**No issue:** *a typo*",
+    "No issue: `typo\nfix`",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -102,6 +104,8 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "A lone `\n<!--\n` Closes #12\n-->",
     "A literal \\` <!-- Closes #12 --> ` `",
     "A literal \\\\<!-- Closes #12 -->",
+    "Closes `example\ntext`#12",
+    "A lone `\n    \nx <!--\n` Closes #12\n-->",
     "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);

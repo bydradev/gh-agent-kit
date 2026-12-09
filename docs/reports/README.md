@@ -261,8 +261,9 @@ comment text. `pr-issue-link.yml` reads the same cases the same way since
 [#142](https://github.com/bydradev/gh-agent-kit/issues/142): it hides an
 unclosed comment to the end of the body, takes a `<!--` inside a fence as
 code, and a fence marker inside a comment as comment text. It differs in
-one case: a `<!--` inside inline code stays literal there, while this
-script has no code-span handling and opens a comment at it.
+two cases: a `<!--` inside inline code stays literal there, and a
+backslash-escaped opener is text, while this script has no code-span or
+escape handling and opens a comment at each.
 
 The baseline the script gave for 2026-10-21 to 2026-12-04 is in
 `docs/current-work.md`.

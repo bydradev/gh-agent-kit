@@ -260,7 +260,9 @@ jobs:
             # starts a block ends it.
             function inblock(l) {
               sub(/^ ? ? ?/, "", l)
-              if (l == "" || substr(l, 1, 1) == "<" || substr(l, 1, 1) == "#" || substr(l, 1, 1) == ">") return 0
+              if (l ~ /^[ \t]*$/) return 0
+              if (l ~ /^#{1,6}([ \t]|$)/ || l ~ /^>/) return 0
+              if (l ~ /^<(!--|\?|!|script|pre|style|textarea|(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)([ \t>]|$))/) return 0
               if (l ~ /^(`{3,}|~{3,})/) return 0
               if (l ~ /^([-*+]|[0-9]+[.)])[ \t]/) return 0
               if (l ~ /^([-*_] ?){3,}$/) return 0
@@ -334,7 +336,14 @@ jobs:
                             if (r == n) { found = 1; break }
                             from = m + r
                           }
-                          if (found) { out = out substr(rest, 1, q - 1); i = j; rest = substr(lines[j], m + n); break }
+                          if (found) {
+                            span = substr(rest, q)
+                            for (k2 = i + 1; k2 < j; k2++) span = span "\n" lines[k2]
+                            out = out substr(rest, 1, q - 1) span "\n" substr(lines[j], 1, m + n - 1)
+                            i = j
+                            rest = substr(lines[j], m + n)
+                            break
+                          }
                         }
                         if (!found) {
                           # No closer: the run is literal text.

@@ -361,8 +361,9 @@ export function closingRefs(body, repo) {
 // - The text kept is never scanned again, so "<!<!-- x -->--" keeps "<!"
 //   and "--", and what follows is read.
 // pr-issue-link.yml reads these cases the same way since #142, except
-// inline code: it keeps a "<!--" inside a code span literal, while this
-// function has no code-span handling and opens a comment at it.
+// inline code and escapes: it keeps a "<!--" inside a code span literal
+// and treats a backslash-escaped opener as text, while this function has
+// no code-span or escape handling and opens a comment at each.
 export function linkedText(body) {
   const kept = [];
   let fence = null;
