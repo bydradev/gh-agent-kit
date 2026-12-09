@@ -122,6 +122,52 @@ test("model_traps resumes workflow commands before its annotation, and model_sto
   assert.equal(started.stdout, "gone\nalive\n");
 });
 
+// Review R2-01: the CLI and the scan's server share one 5 s deadline, so
+// two that ignore SIGTERM are both killed inside the runner's 7.5 s.
+// R1-03: a descendant in a group of its own below a child in a group of
+// its own is killed too, once its ancestor is.
+test("model_stop ends model_wait's command and model_also under one deadline, and their descendants' groups", (t) => {
+  const dir = tempDir(t);
+  const pids = path.join(dir, "pids");
+  // A process that ignores SIGTERM, with a child in a group of its own
+  // whose own child leads another: their pids in pids.
+  const tree = path.join(dir, "tree.js");
+  fs.writeFileSync(
+    tree,
+    `const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+process.on("SIGTERM", () => {});
+const [, , file, depth] = process.argv;
+if (Number(depth) > 0) {
+  const child = spawn(process.execPath, [__filename, file, String(Number(depth) - 1)], { detached: true, stdio: "ignore" });
+  child.unref();
+}
+fs.appendFileSync(file, process.pid + "\\n");
+setInterval(() => {}, 1000);
+`,
+  );
+  const started = Date.now();
+  const r = guard(
+    t,
+    [
+      "model_traps",
+      `set -m; node ${JSON.stringify(tree)} ${JSON.stringify(pids)} 2 & set +m; model_also=$!`,
+      `(while [ "$(wc -l < ${JSON.stringify(pids)} 2>/dev/null || echo 0)" -lt 4 ]; do sleep 0.1; done; kill -TERM $$) &`,
+      `model_wait node ${JSON.stringify(tree)} ${JSON.stringify(pids)} 0`,
+    ].join("\n"),
+  );
+  const ms = Date.now() - started;
+  assert.equal(r.status, 143, r.stdout + r.stderr);
+  assert.ok(ms < 7500, `took ${ms} ms`);
+  const all = fs.readFileSync(pids, "utf8").trim().split("\n").map(Number);
+  assert.equal(all.length, 4, all.join(" "));
+  for (let i = 0; i < 20 && all.some((p) => !gone(p)); i++) spawnSync("sleep", ["0.1"]);
+  assert.deepEqual(
+    all.filter((p) => !gone(p)),
+    [],
+  );
+});
+
 // --- The steps -------------------------------------------------------
 
 // Review R1-07: a result the CLI was killed while writing is no result,
