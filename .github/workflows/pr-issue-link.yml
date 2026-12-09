@@ -234,24 +234,44 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          # HTML comments go first (in the API's jq, so no other tool is
-          # needed), so a template's hint that shows the syntax is not taken
-          # for the real thing; then fenced code, where GitHub links nothing.
-          body=$(gh api "repos/$REPO/pulls/$PR" --jq '(.body // "") | gsub("\r"; "") | gsub("<!--[\\s\\S]*?-->"; "")')
+          # One pass over the body: a comment hides its text (an unclosed
+          # one to the end, as it renders), and fenced code, where GitHub
+          # links nothing, is dropped without opening a comment.
+          body=$(gh api "repos/$REPO/pulls/$PR" --jq '(.body // "") | gsub("\r"; "")')
           text=$(awk '
             {
-              l = $0
+              if (fence) {
+                l = $0
+                sub(/^ ? ? ?/, "", l)
+                c = substr(l, 1, 1)
+                n = 0
+                if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
+                if (c == fc && n >= fl && substr(l, n + 1) ~ /^[ \t]*$/) fence = 0
+                next
+              }
+              out = ""
+              rest = $0
+              while (rest != "") {
+                if (incomment) {
+                  p = index(rest, "-->")
+                  if (!p) { rest = ""; break }
+                  rest = substr(rest, p + 3)
+                  incomment = 0
+                } else {
+                  p = index(rest, "<!--")
+                  if (!p) { out = out rest; break }
+                  out = out substr(rest, 1, p - 1)
+                  rest = substr(rest, p + 4)
+                  incomment = 1
+                }
+              }
+              l = out
               sub(/^ ? ? ?/, "", l)
               c = substr(l, 1, 1)
               n = 0
               if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
-              rest = substr(l, n + 1)
-              if (fence) {
-                if (c == fc && n >= fl && rest ~ /^[ \t]*$/) fence = 0
-                next
-              }
-              if (n >= 3 && !(c == "`" && index(rest, "`"))) { fence = 1; fc = c; fl = n; next }
-              print
+              if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; next }
+              print out
             }
           ' <<< "$body")
           name='[A-Za-z0-9_.-]+'

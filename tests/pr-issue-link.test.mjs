@@ -38,6 +38,8 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "```sh\nnpm test\n```\n\nFixes #6",
     // Backticks with a backtick after them open no fence.
     "``` not`a fence\nCloses #12",
+    "<!-- hint -->\nCloses #12",
+    "```\n<!-- example\n```\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -88,6 +90,8 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "~~~ a`b\nCloses #12\n~~~",
     "```Closes #12\ncode\n```",
     "<!--\nCloses #12\n-->\nNo issue:",
+    "<!-- hint\nCloses #12",
+    "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 1, `${JSON.stringify(body)} passed: ${r.stdout}`);
