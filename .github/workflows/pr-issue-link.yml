@@ -247,12 +247,12 @@ jobs:
               from = start + n
               while (from <= length(s)) {
                 k = index(substr(s, from), ticks)
-                if (!k) return length(s) + 1
+                if (!k) return 0
                 m = from + k - 1
                 if (substr(s, m + n, 1) != "`") return m + n
                 from = m + n
               }
-              return length(s) + 1
+              return 0
             }
             {
               if (fence) {
@@ -263,6 +263,16 @@ jobs:
                 if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
                 if (c == fc && n >= fl && substr(l, n + 1) ~ /^[ \t]*$/) fence = 0
                 next
+              }
+              if (!incomment) {
+                # A fence opens only at the start of a line, and its info
+                # string is code: comments in it do not count.
+                l = $0
+                sub(/^ ? ? ?/, "", l)
+                c = substr(l, 1, 1)
+                n = 0
+                if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
+                if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; next }
               }
               out = ""
               rest = $0
@@ -277,6 +287,14 @@ jobs:
                   q = index(rest, "`")
                   if (q && (!p || q < p)) {
                     e = coderun(rest, q)
+                    if (!e) {
+                      # Unmatched backticks are literal: copy the run and go on.
+                      n = 0
+                      while (substr(rest, q + n, 1) == "`") n++
+                      out = out substr(rest, 1, q + n - 1)
+                      rest = substr(rest, q + n)
+                      continue
+                    }
                     out = out substr(rest, 1, e - 1)
                     rest = substr(rest, e)
                     continue
@@ -287,12 +305,6 @@ jobs:
                   incomment = 1
                 }
               }
-              l = out
-              sub(/^ ? ? ?/, "", l)
-              c = substr(l, 1, 1)
-              n = 0
-              if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
-              if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; next }
               print out
             }
           ' <<< "$body")
