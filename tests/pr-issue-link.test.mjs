@@ -107,6 +107,8 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "Closes `example\ntext`#12",
     "A lone `\n    \nx <!--\n` Closes #12\n-->",
     "A lone `\n</details> <!--\n` Closes #12\n-->",
+    "<div>\n\\<!--\nCloses #12\n-->\n</div>",
+    "A lone `\n</DETAILS> <!--\n` Closes #12\n-->",
     "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);
