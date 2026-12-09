@@ -485,14 +485,34 @@ test("a repository read in part is reported as partial, and its data still count
   const result = aggregate({
     window: windowOf("2026-10-21", "2026-12-04"),
     repos: [
-      { repo: "acme/widgets", partial: "issues (HTTP 500)", absent: [], pulls: [], closedPulls: [], issues: [], comments: [], runs: {} },
+      { repo: "acme/widgets", partial: "issues (HTTP 500)", absent: [], pulls: [{ number: 4, created_at: T(5), updated_at: T(5) }], closedPulls: [], issues: [], comments: [], runs: {} },
     ],
   });
   assert.equal(result.total.partial.repos, 1);
   assert.equal(result.total.unreadable, 0);
+  assert.equal(result.total.pulls, 1);
   const out = formatReport(result);
   assert.match(out, /Repositories: 1; unreadable with this token: 0; read in part: 1\./);
   assert.match(formatReport(result, { perRepo: true }), /\| acme\/widgets \| yes \(in part: issues \(HTTP 500\)\) \|/);
+});
+
+test("collect keeps a repository's pulls when its issues listing fails, and marks it partial", async () => {
+  const fetch = async (url) => {
+    const p = new URL(url).pathname;
+    if (p === "/repos/acme/widgets") return response(200, { full_name: "acme/widgets" });
+    if (p === "/repos/acme/widgets/pulls") return response(200, [{ number: 7, created_at: T(5), updated_at: T(5), state: "open" }]);
+    if (p === "/repos/acme/widgets/issues") return response(500, { message: "boom" });
+    return response(200, []);
+  };
+  const api = makeApi({ token: "t", fetch, wait: noWait });
+  const { repos } = await collect({ repos: ["acme/widgets"], since: "2026-10-21", until: "2026-12-04", api });
+  assert.equal(repos[0].partial, "issues (HTTP 500)");
+  assert.equal(repos[0].unreadable, undefined);
+  assert.equal(repos[0].pulls.length, 1);
+  const result = aggregate({ window: windowOf("2026-10-21", "2026-12-04"), repos });
+  assert.equal(result.total.partial.repos, 1);
+  assert.equal(result.total.unreadable, 0);
+  assert.equal(result.total.pulls, 1);
 });
 
 test("a model step with no completion time is counted and said", () => {
