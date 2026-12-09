@@ -284,7 +284,7 @@ exit \${exits[$i]}
         ["the turn limit", { reply: { subtype: "error_max_turns", is_error: true, num_turns: 1 }, exit: 1 }, undefined, "turn limit"],
       ];
       if (job.file !== "security-scan.yml")
-        for (const posted of [{ report: true }, { comment: true }, { inline: 1 }, { issues: 1 }, "not json"])
+        for (const posted of [{ report: true }, { comment: true }, { inline: 1 }, { issues: 1 }])
           cases.push([`a post (${JSON.stringify(posted)})`, overload, posted, "provider overload or server error"]);
       for (const [why, first, state, cause] of cases) {
         const r = run(t, "anthropic", keys, "done", state, { replies: [first, { reply: {} }] });
@@ -292,6 +292,15 @@ exit \${exits[$i]}
         assert.equal(r.calls, 1, why);
         assert.deepEqual(r.slept, [], why);
         annotated(r.stdout, cause, why);
+      }
+      // A state file that cannot be read is the closed case: the step
+      // withholds the text and log instead of naming a class.
+      if (job.file !== "security-scan.yml") {
+        const cut = run(t, "anthropic", keys, "done", "not json", { replies: [overload, { reply: {} }] });
+        assert.equal(cut.status, 1);
+        assert.equal(cut.calls, 1);
+        assert.match(cut.stdout, /withheld/);
+        assert.match(cut.stderr, /could not be read; treating the run as closed/);
       }
       annotated(run(t, "anthropic", keys, "done", undefined, { reply: null, exit: 1 }).stdout, "other", "no result");
     });

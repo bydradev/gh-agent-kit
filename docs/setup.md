@@ -788,9 +788,12 @@ allows (all read 2026-10-26 unless a date is given):
   - The review and triage carry on in a new CLI process, with the steps
     the run has left. The new process's MCP server reads what the run has
     posted from a file the first one wrote (`STATE_FILE`, under the
-    runner's temporary directory), and the sweep's dispatches from its
-    log, so the run's one report or comment, its limits on inline comments
-    and issues, and the sweep's one dispatch per issue hold across it.
+    runner's temporary directory): it is replaced whole, so a kill cannot
+    leave it cut short, and one that cannot be read is treated as closed
+    (text and log withheld) and says so. The sweep's dispatches come from
+    its log, so the run's one report or comment, its limits on inline
+    comments and issues, and the sweep's one dispatch per issue hold
+    across it.
   - The scan and its verification carry on through the server, where each
     prompt has its own step budget, and the step limit check counts the
     steps after each carry-on as the run's.

@@ -1322,6 +1322,18 @@ jobs:
             [ "$1" = "provider overload or server error" ] || [ "$1" = "rate limit" ]
           }
 
+          # state_closed FILE: whether the run state is closed. An absent
+          # file is not closed; one that is not a parseable object is
+          # treated as closed, and says so.
+          state_closed() {
+            [ -e "$1" ] || { echo false; return 0; }
+            if jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+              jq -r '.closed == true' "$1"
+            else
+              echo "::warning::the run state file $1 could not be read; treating the run as closed" >&2
+              echo true
+            fi
+          }
           # claude_retry_class FILE STATUS: the class, when Claude Code's
           # answer in FILE, which exited with STATUS, is a run that ended in
           # error within its first turn, with nothing posted according to
@@ -1335,7 +1347,8 @@ jobs:
             jq -e --argjson status "$2" '$status != 0 or .is_error != false or .subtype != "success"' <<<"$result" >/dev/null 2>&1 || return 0
             jq -e '.num_turns | type == "number" and . <= 1' <<<"$result" >/dev/null 2>&1 || return 0
             if [ -e "$state" ]; then
-              jq -e '.report != true and .comment != true and (.inline // 0) == 0 and (.issues // 0) == 0 and .closed != true' "$state" >/dev/null 2>&1 || return 0
+              [ "$(state_closed "$state")" != true ] || return 0
+              jq -e '.report != true and .comment != true and (.inline // 0) == 0 and (.issues // 0) == 0' "$state" >/dev/null 2>&1 || return 0
             fi
             class=$(model_error_class <<<"$result")
             [ "$class" = "capacity refusal" ] || model_error_carries "$class" || return 0
@@ -1525,7 +1538,7 @@ jobs:
           # learned that a text held one, so its last message, its errors and
           # OpenCode's log stay out of this log, which a public repository
           # shows to anyone, and the run fails for the operator to look at.
-          closed=$(jq -r '.closed // false' "$RUNNER_TEMP/agent-kit-state.json" 2>/dev/null || echo false)
+          closed=$(state_closed "$RUNNER_TEMP/agent-kit-state.json")
           withheld="(withheld: the run closed on a private repository name)"
           [ "$closed" != true ] || result=$(jq -c --arg w "$withheld" '.result = $w | .errors = [$w]' <<<"$result")
           # Claude Code prices every model as Claude, so on Go its cost
@@ -1752,7 +1765,7 @@ jobs:
             left=$(( KIT_REVIEW_MAX_TURNS - $(jq -s 'map(select(.type == "step_start")) | length' "$RESULT") ))
             # A run the server closed on a private repository name is not
             # carried on, after any error: the check after the loop fails it.
-            closed=$(jq -r '.closed // false' "$RUNNER_TEMP/agent-kit-state.json" 2>/dev/null || echo false)
+            closed=$(state_closed "$RUNNER_TEMP/agent-kit-state.json")
             if [ "$closed" = true ] || [ -z "$session" ] || [ "$left" -le 0 ] || { [ -z "$pause" ] && ! model_error_carries "$cause"; }; then
               break
             fi
@@ -1799,7 +1812,7 @@ jobs:
           # learned that a text held one, so its last message, its errors and
           # OpenCode's log stay out of this log, which a public repository
           # shows to anyone, and the run fails for the operator to look at.
-          closed=$(jq -r '.closed // false' "$RUNNER_TEMP/agent-kit-state.json" 2>/dev/null || echo false)
+          closed=$(state_closed "$RUNNER_TEMP/agent-kit-state.json")
           withheld="(withheld: the run closed on a private repository name)"
           if [ -z "$events" ]; then
             if [ "$closed" = true ]; then
@@ -1926,7 +1939,7 @@ jobs:
                 errors: (map(select(.type == "error") | .error.data.message // .error.name // "error") | join("; ")),
                 result: (map(select(.type == "text") | .part.text // "") | last // "")
               }' "$RUNNER_TEMP/opencode-attempt-events.jsonl")
-              closed=$(jq -r '.closed // false' "$state" 2>/dev/null || echo false)
+              closed=$(state_closed "$state")
               [ "$closed" != true ] || asked=$(jq -c --arg w "$withheld" '.result = $w | if .errors == "" then . else .errors = $w end' <<<"$asked")
               # Its last message, with workflow commands stopped as above,
               # and its own steps, cost and tokens (the lines above are the

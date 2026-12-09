@@ -1074,6 +1074,18 @@ jobs:
             [ "$1" = "provider overload or server error" ] || [ "$1" = "rate limit" ]
           }
 
+          # state_closed FILE: whether the run state is closed. An absent
+          # file is not closed; one that is not a parseable object is
+          # treated as closed, and says so.
+          state_closed() {
+            [ -e "$1" ] || { echo false; return 0; }
+            if jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
+              jq -r '.closed == true' "$1"
+            else
+              echo "::warning::the run state file $1 could not be read; treating the run as closed" >&2
+              echo true
+            fi
+          }
           # claude_retry_class FILE STATUS: the class, when Claude Code's
           # answer in FILE, which exited with STATUS, is a run that ended in
           # error within its first turn, with nothing posted according to
@@ -1087,7 +1099,8 @@ jobs:
             jq -e --argjson status "$2" '$status != 0 or .is_error != false or .subtype != "success"' <<<"$result" >/dev/null 2>&1 || return 0
             jq -e '.num_turns | type == "number" and . <= 1' <<<"$result" >/dev/null 2>&1 || return 0
             if [ -e "$state" ]; then
-              jq -e '.report != true and .comment != true and (.inline // 0) == 0 and (.issues // 0) == 0 and .closed != true' "$state" >/dev/null 2>&1 || return 0
+              [ "$(state_closed "$state")" != true ] || return 0
+              jq -e '.report != true and .comment != true and (.inline // 0) == 0 and (.issues // 0) == 0' "$state" >/dev/null 2>&1 || return 0
             fi
             class=$(model_error_class <<<"$result")
             [ "$class" = "capacity refusal" ] || model_error_carries "$class" || return 0
