@@ -2111,7 +2111,9 @@ export function applyVerification(candidates, result) {
   const excluded = judged.filter((f) => f._excluded);
   return {
     findings: judged.filter((f) => !f._excluded),
-    excluded_findings: excluded.map(({ _excluded, ...f }) => f),
+    excluded_findings: excluded.map((f) =>
+      Object.fromEntries(Object.entries(f).filter(([key]) => key !== "_excluded")),
+    ),
     analysis_summary: candidates.analysis_summary,
     filtering_summary: {
       total_original_findings: judged.length,
