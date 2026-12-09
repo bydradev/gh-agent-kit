@@ -256,6 +256,16 @@ jobs:
               }
               return 0
             }
+            # A code span stays in its paragraph: a blank line or a line that
+            # starts a block ends it.
+            function inblock(l) {
+              sub(/^ ? ? ?/, "", l)
+              if (l == "" || substr(l, 1, 1) == "<" || substr(l, 1, 1) == "#" || substr(l, 1, 1) == ">") return 0
+              if (l ~ /^(`{3,}|~{3,})/) return 0
+              if (l ~ /^([-*+]|[0-9]+[.)])[ \t]/) return 0
+              if (l ~ /^([-*_] ?){3,}$/) return 0
+              return 1
+            }
             { lines[NR] = $0 }
             END {
               for (i = 1; i <= NR; i++) {
@@ -291,6 +301,14 @@ jobs:
                     p = index(rest, "<!--")
                     q = index(rest, "`")
                     if (q && (!p || q < p)) {
+                      b = 0
+                      while (q - b - 1 >= 1 && substr(rest, q - b - 1, 1) == "\\") b++
+                      if (b % 2) {
+                        # An escaped backtick is text, not a delimiter.
+                        out = out substr(rest, 1, q)
+                        rest = substr(rest, q + 1)
+                        continue
+                      }
                       e = coderun(rest, q)
                       if (!e) {
                         # A code span may cross line endings, not a blank line.
@@ -299,7 +317,7 @@ jobs:
                         while (substr(ticks, n + 1, 1) == "`") n++
                         ticks = substr(ticks, 1, n)
                         found = 0
-                        for (j = i + 1; j <= NR && lines[j] != ""; j++) {
+                        for (j = i + 1; j <= NR && inblock(lines[j]); j++) {
                           from = 1
                           while (from <= length(lines[j])) {
                             k = index(substr(lines[j], from), ticks)
@@ -310,7 +328,7 @@ jobs:
                             if (r == n) { found = 1; break }
                             from = m + r
                           }
-                          if (found) { i = j; rest = substr(lines[j], m + n); break }
+                          if (found) { out = out substr(rest, 1, q - 1); i = j; rest = substr(lines[j], m + n); break }
                         }
                         if (!found) {
                           # No closer: the run is literal text.
