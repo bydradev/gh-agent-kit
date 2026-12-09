@@ -1109,6 +1109,93 @@ jobs:
             [ "$class" = "capacity refusal" ] || model_error_carries "$class" || return 0
             printf '%s\n' "$class"
           }
+          # The runner ends a step by signalling the step's shell alone, when
+          # the job is cancelled (its time limit included) or the runner is
+          # shutting down: SIGINT, then SIGTERM 7.5 s later, then a kill
+          # 2.5 s after that (actions/runner, src/Runner.Sdk/
+          # ProcessInvoker.cs, read 2026-12-09). Two runs on 2026-12-06
+          # ended so, on the runner's "received a shutdown signal", at exit
+          # status 143 with no annotation of their own (#146). bash runs a
+          # trap only once the command in the foreground has ended, so a
+          # model step runs its long commands (the CLI, the scan's message,
+          # a carry-on's wait) through model_wait, which a trapped signal
+          # ends at once, and sets model_traps once the model is to run.
+
+          # model_wait CMD...: CMD in the background, in a process group of
+          # its own (bash job control, on only while it starts), waited
+          # for; its status is model_wait's. Redirect the call to redirect
+          # CMD; it does not get model_traps' copy of the step's output. A shell function as CMD runs its last command through
+          # $model_exec (exec while it starts, so that a command that makes a
+          # process group of its own, as timeout does, is the group's
+          # leader and model_stop reaches it). The group's id is in
+          # model_pid while it runs.
+          model_wait() {
+            local status=0
+            model_exec=exec
+            set -m
+            "$@" 8>&- &
+            model_pid=$!
+            set +m
+            model_exec=""
+            wait "$model_pid" || status=$?
+            model_pid=""
+            return "$status"
+          }
+
+          # model_end PID: SIGTERM to the process group PID leads, or to PID
+          # alone when it leads none, then SIGKILL to what is left after
+          # 5 s, inside the 7.5 s the runner gives between its two signals;
+          # nothing when it is gone.
+          model_end() {
+            local i target
+            [ -n "${1:-}" ] || return 0
+            target=-$1
+            kill -TERM -- "$target" 2>/dev/null || { target=$1 && kill -TERM -- "$target" 2>/dev/null; } || return 0
+            for ((i = 0; i < 50; i++)); do
+              kill -0 -- "$target" 2>/dev/null || return 0
+              sleep 0.1
+            done
+            kill -KILL -- "$target" 2>/dev/null || true
+          }
+
+          # model_stop: model_end on model_wait's group, which holds the CLI
+          # and what it started; nothing when none runs.
+          model_stop() {
+            local pid=${model_pid:-}
+            model_pid=""
+            model_end "$pid"
+          }
+
+          # model_traps: on SIGINT or SIGTERM the step stops model_wait's
+          # command, prints one annotation that names the signal and the
+          # class runner shutdown or cancel, and exits with 128 plus the
+          # signal's number; a step's EXIT trap still runs after it. The
+          # annotation goes to a copy of the step's output, file descriptor
+          # 8, made here: the signal can come while model_wait's output is
+          # redirected to a file.
+          model_traps() {
+            exec 8>&1
+            trap 'model_stopped SIGINT 130' INT
+            trap 'model_stopped SIGTERM 143' TERM
+          }
+          model_stopped() {
+            trap - INT TERM
+            model_stop
+            echo "::error::the step was stopped by $1, which the runner sends when it shuts down or the job is cancelled; cause: runner shutdown or cancel" >&8
+            exit "$2"
+          }
+
+          # model_signal STATUS: ", ended by SIG<name>" when STATUS is 128
+          # plus a signal's number (143 is SIGTERM, 137 SIGKILL), as bash
+          # gives for a command a signal ended; nothing otherwise.
+          model_signal() {
+            local name
+            case $1 in '' | *[!0-9]*) return 0 ;; esac
+            [ "$1" -gt 128 ] && [ "$1" -le 192 ] || return 0
+            name=$(kill -l "$(($1 - 128))" 2>/dev/null) || return 0
+            case $name in '' | *[!A-Z0-9+-]*) return 0 ;; esac
+            printf ', ended by SIG%s' "${name#SIG}"
+          }
           GUARD
       # The progress lines of the scan's model runs, written into the
       # run's temporary directory, never read from the checkout, and
@@ -1415,6 +1502,7 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           # The progress lines (see "Write the progress reporter"): Claude
           # Code's --output-format json gives nothing until the run is over,
           # so they show the phase, the times and the wrapper's own retries.
@@ -1427,7 +1515,7 @@ jobs:
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
-            /opt/agent-kit/claude -p "$prompt" \
+            model_wait /opt/agent-kit/claude -p "$prompt" \
               --output-format json \
               --json-schema "$(cat "$RUNNER_TEMP/scan-schema.json")" \
               --model "$KIT_SECURITY_MODEL" \
@@ -1462,14 +1550,14 @@ jobs:
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
             progress_retry 60
-            sleep 60
+            model_wait sleep 60
             progress_running
             run_claude
           fi
           progress_stop
           trap - EXIT
           if [ ! -s "$RESULT" ]; then
-            echo "::error::Claude Code exited with status $status and no result; cause: other"
+            echo "::error::Claude Code exited with status $status$(model_signal "$status") and no result; cause: other"
             exit 1
           fi
           # The result object (a stream would be an array; keep the last result).
@@ -1485,7 +1573,7 @@ jobs:
           jq -r --arg cost "$cost" '"subtype: \(.subtype)\nis_error: \(.is_error)\nturns: \(.num_turns)\n\($cost): \(.total_cost_usd)\ntokens: input \(.usage.input_tokens), cache read \(.usage.cache_read_input_tokens), cache write \(.usage.cache_creation_input_tokens), output \(.usage.output_tokens)\nerrors: \(.errors // [] | join("; "))\nresult: \((.result // "") | .[0:2000])"' <<<"$result" > "$HELD.summary"
           pc_emit "$HELD.summary" "$HELD" 5
           if [ "$status" -ne 0 ] || [ "$(jq -r '.is_error' <<<"$result")" != "false" ] || [ "$(jq -r '.subtype' <<<"$result")" != "success" ]; then
-            echo "::error::Claude Code's run ended in error (exit status $status); cause: $(model_error_class <<<"$result")"
+            echo "::error::Claude Code's run ended in error (exit status $status$(model_signal "$status")); cause: $(model_error_class <<<"$result")"
             exit 1
           fi
       # The same scan on OpenCode's CLI (the opencode runner), held to
@@ -1593,18 +1681,15 @@ jobs:
           progress_source=opencode
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
-          # and the kill below stops it.
+          # and model_end stops it (OpenCode starts its tools' processes in
+          # groups of their own). The classifier is sourced first, for
+          # model_end.
+          . "$RUNNER_TEMP/model-error-guard.sh"
           password=$(openssl rand -hex 32)
-          # Its own process group (bash job control), so a CLI that ends its
-          # group cannot take the step's shell with it, and the step's signal
-          # can stop the whole group.
-          set -m
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          set +m
-          trap 'progress_stop; kill -TERM -- -"$server" 2>/dev/null || kill "$server" 2>/dev/null || true' EXIT
-          trap 'kill -TERM -- -"$server" 2>/dev/null || true; exit 143' TERM INT
+          trap 'progress_stop; model_end "$server"' EXIT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
@@ -1620,7 +1705,9 @@ jobs:
             echo "::error::OpenCode's server did not start"
             exit 1
           fi
-          api() { curl -sS --noproxy '*' --fail-with-body -u "opencode:$password" -H 'content-type: application/json' "$@"; }
+          # Through $model_exec, so that under model_wait curl replaces the
+          # shell that starts it and holds none of the step's files open.
+          api() { ${model_exec:-} curl -sS --noproxy '*' --fail-with-body -u "opencode:$password" -H 'content-type: application/json' "$@"; }
           session=$(api -X POST -d '{}' "$url/session" | jq -r '.id')
           # A message with the text in $1.
           ask() {
@@ -1670,7 +1757,7 @@ jobs:
           # that fits, if there is one, in opencode-structured.json.
           send() {
             status=0
-            api -X POST -d "$(ask "$1")" "$url/session/$session/message" > "$RUNNER_TEMP/opencode-answer.json" || status=$?
+            model_wait api -X POST -d "$(ask "$1")" "$url/session/$session/message" > "$RUNNER_TEMP/opencode-answer.json" || status=$?
             # Through a file: an argument has a size limit.
             read_answer > "$RUNNER_TEMP/opencode-structured.json"
           }
@@ -1702,7 +1789,7 @@ jobs:
           # it. A refused key, no credit, an unknown model and any other
           # error fail at once. A wait that no longer fits stops the scan on
           # the time budget.
-          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
           reserve=300
@@ -1761,7 +1848,7 @@ jobs:
                 fi
                 echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
                 progress_retry "$delay"
-                sleep "$delay"
+                model_wait sleep "$delay"
                 progress_running
                 send "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
                 kinds+=("$2")
@@ -1778,7 +1865,7 @@ jobs:
               fi
               echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
               progress_retry "$delay"
-              sleep "$delay"
+              model_wait sleep "$delay"
               progress_running
               send "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
               kinds+=("$2")
@@ -1799,7 +1886,7 @@ jobs:
           # exported from OpenCode's store once the progress lines and the
           # server have stopped.
           progress_stop
-          kill "$server" 2>/dev/null || true
+          model_end "$server"
           wait "$server" 2>/dev/null || true
           if ! oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null \
             || ! jq -e '.messages | type == "array"' "$RUNNER_TEMP/opencode-session.json" >/dev/null 2>&1; then
@@ -1852,7 +1939,7 @@ jobs:
             # The class of the error the run ended on: the reply's, or the
             # server's own when the reply is not a message.
             cause=${stopped:-$(jq -c 'if .info == null then . else .info.error // {} end' "$RUNNER_TEMP/opencode-answer.json" | model_error_class)}
-            echo "::error::OpenCode's run ended in error or without an answer that fits the schema (curl status $status); cause: $cause"
+            echo "::error::OpenCode's run ended in error or without an answer that fits the schema (curl status $status$(model_signal "$status")); cause: $cause"
             exit 1
           fi
           # The step limit is the run's: the steps after the first prompt
@@ -1976,6 +2063,7 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           # The progress lines (see "Write the progress reporter"): Claude
           # Code's --output-format json gives nothing until the run is over,
           # so they show the phase, the times and the wrapper's own retries.
@@ -1988,7 +2076,7 @@ jobs:
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
-            /opt/agent-kit/claude -p "$prompt" \
+            model_wait /opt/agent-kit/claude -p "$prompt" \
               --output-format json \
               --json-schema "$(cat "$RUNNER_TEMP/verify-schema.json")" \
               --model "$KIT_SECURITY_MODEL" \
@@ -2023,14 +2111,14 @@ jobs:
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
             progress_retry 60
-            sleep 60
+            model_wait sleep 60
             progress_running
             run_claude
           fi
           progress_stop
           trap - EXIT
           if [ ! -s "$RESULT" ]; then
-            echo "::error::Claude Code exited with status $status and no result; cause: other"
+            echo "::error::Claude Code exited with status $status$(model_signal "$status") and no result; cause: other"
             exit 1
           fi
           result=$(jq -c '(if type == "array" then map(select(.type == "result")) | last else . end)' "$RESULT")
@@ -2043,7 +2131,7 @@ jobs:
           jq -r --arg cost "$cost" '"subtype: \(.subtype)\nis_error: \(.is_error)\nturns: \(.num_turns)\n\($cost): \(.total_cost_usd)\ntokens: input \(.usage.input_tokens), cache read \(.usage.cache_read_input_tokens), cache write \(.usage.cache_creation_input_tokens), output \(.usage.output_tokens)\nerrors: \(.errors // [] | join("; "))\nresult: \((.result // "") | .[0:2000])"' <<<"$result" > "$HELD.summary"
           pc_emit "$HELD.summary" "$HELD" 5
           if [ "$status" -ne 0 ] || [ "$(jq -r '.is_error' <<<"$result")" != "false" ] || [ "$(jq -r '.subtype' <<<"$result")" != "success" ]; then
-            echo "::error::Claude Code's run ended in error (exit status $status); cause: $(model_error_class <<<"$result")"
+            echo "::error::Claude Code's run ended in error (exit status $status$(model_signal "$status")); cause: $(model_error_class <<<"$result")"
             exit 1
           fi
       # The verification on OpenCode's CLI, the same way as "Run the scan on
@@ -2133,16 +2221,15 @@ jobs:
           progress_source=opencode
           # The server on a local port it picks, behind a password of its
           # own. A plain command, not oc, so that $! is the server itself
-          # and the kill below stops it.
+          # and model_end stops it (OpenCode starts its tools' processes in
+          # groups of their own). The classifier is sourced first, for
+          # model_end.
+          . "$RUNNER_TEMP/model-error-guard.sh"
           password=$(openssl rand -hex 32)
-          # Its own process group (bash job control), as in the scan step.
-          set -m
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          set +m
-          trap 'progress_stop; kill -TERM -- -"$server" 2>/dev/null || kill "$server" 2>/dev/null || true' EXIT
-          trap 'kill -TERM -- -"$server" 2>/dev/null || true; exit 143' TERM INT
+          trap 'progress_stop; model_end "$server"' EXIT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
@@ -2158,7 +2245,9 @@ jobs:
             echo "::error::OpenCode's server did not start"
             exit 1
           fi
-          api() { curl -sS --noproxy '*' --fail-with-body -u "opencode:$password" -H 'content-type: application/json' "$@"; }
+          # Through $model_exec, so that under model_wait curl replaces the
+          # shell that starts it and holds none of the step's files open.
+          api() { ${model_exec:-} curl -sS --noproxy '*' --fail-with-body -u "opencode:$password" -H 'content-type: application/json' "$@"; }
           session=$(api -X POST -d '{}' "$url/session" | jq -r '.id')
           # A message with the text in $1.
           ask() {
@@ -2208,7 +2297,7 @@ jobs:
           # that fits, if there is one, in opencode-structured.json.
           send() {
             status=0
-            api -X POST -d "$(ask "$1")" "$url/session/$session/message" > "$RUNNER_TEMP/opencode-answer.json" || status=$?
+            model_wait api -X POST -d "$(ask "$1")" "$url/session/$session/message" > "$RUNNER_TEMP/opencode-answer.json" || status=$?
             # Through a file: an argument has a size limit.
             read_answer > "$RUNNER_TEMP/opencode-structured.json"
           }
@@ -2240,7 +2329,7 @@ jobs:
           # it. A refused key, no credit, an unknown model and any other
           # error fail at once. A wait that no longer fits stops the scan on
           # the time budget.
-          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
           reserve=300
@@ -2299,7 +2388,7 @@ jobs:
                 fi
                 echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
                 progress_retry "$delay"
-                sleep "$delay"
+                model_wait sleep "$delay"
                 progress_running
                 send "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
                 kinds+=("$2")
@@ -2316,7 +2405,7 @@ jobs:
               fi
               echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
               progress_retry "$delay"
-              sleep "$delay"
+              model_wait sleep "$delay"
               progress_running
               send "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text."
               kinds+=("$2")
@@ -2337,7 +2426,7 @@ jobs:
           # exported from OpenCode's store once the progress lines and the
           # server have stopped.
           progress_stop
-          kill "$server" 2>/dev/null || true
+          model_end "$server"
           wait "$server" 2>/dev/null || true
           if ! oc "$config" export "$session" > "$RUNNER_TEMP/opencode-session.json" 2>/dev/null \
             || ! jq -e '.messages | type == "array"' "$RUNNER_TEMP/opencode-session.json" >/dev/null 2>&1; then
@@ -2390,7 +2479,7 @@ jobs:
             # The class of the error the run ended on: the reply's, or the
             # server's own when the reply is not a message.
             cause=${stopped:-$(jq -c 'if .info == null then . else .info.error // {} end' "$RUNNER_TEMP/opencode-answer.json" | model_error_class)}
-            echo "::error::OpenCode's run ended in error or without an answer that fits the schema (curl status $status); cause: $cause"
+            echo "::error::OpenCode's run ended in error or without an answer that fits the schema (curl status $status$(model_signal "$status")); cause: $cause"
             exit 1
           fi
           # The step limit is the run's: the steps after the first prompt

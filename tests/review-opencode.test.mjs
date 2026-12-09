@@ -1118,7 +1118,9 @@ test("pr-review.yml, Run the review on OpenCode: the ask runs under timeout for 
     const r = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, timeoutStub: mode });
     assert.equal(r.status, 1, mode + r.stdout + r.stderr);
     assert.match(r.stdout, /^OpenCode's log \(its stderr\), the last 50 lines:$/m, mode);
-    hasLine(r.stdout, `::error::OpenCode's run ended in error when asked again for its report (exit status ${status}); cause: ${cause}`, mode);
+    // timeout's 137 is its SIGKILL, and the line says so.
+    const signal = status === 137 ? ", ended by SIGKILL" : "";
+    hasLine(r.stdout, `::error::OpenCode's run ended in error when asked again for its report (exit status ${status}${signal}); cause: ${cause}`, mode);
     oneError(r.stdout);
   }
 });
