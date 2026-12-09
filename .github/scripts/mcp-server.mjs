@@ -201,11 +201,33 @@ function fail(message) {
 // refusal in a new CLI process, which starts a new server.
 // closed, once set, means a text held a private repository name.
 const runState = { report: false, inline: 0, issues: 0, comment: false };
-if (env.STATE_FILE && fs.existsSync(env.STATE_FILE))
-  Object.assign(runState, JSON.parse(fs.readFileSync(env.STATE_FILE, "utf8")));
+// Replaced whole: a reader sees the old state or the new one, never a write
+// cut short by a kill.
+function writeState() {
+  if (!env.STATE_FILE) return;
+  const temp = `${env.STATE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(runState) + "\n");
+  fs.renameSync(temp, env.STATE_FILE);
+}
+if (env.STATE_FILE && fs.existsSync(env.STATE_FILE)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(env.STATE_FILE, "utf8"));
+    if (!saved || typeof saved !== "object" || Array.isArray(saved))
+      throw new Error("not an object");
+    Object.assign(runState, saved);
+  } catch {
+    // A cut or empty file is the safe case: nothing is taken as posted, and
+    // what the run writes is withheld.
+    runState.closed = true;
+    process.stderr.write(
+      `agent-kit: the run state file ${env.STATE_FILE} could not be read; the run is treated as closed\n`,
+    );
+    writeState();
+  }
+}
 function record(change) {
   Object.assign(runState, change);
-  if (env.STATE_FILE) fs.writeFileSync(env.STATE_FILE, JSON.stringify(runState) + "\n");
+  writeState();
 }
 
 // The repository's public-content check, for a public repository that ships
@@ -244,9 +266,9 @@ const POSTS_CLOSED =
   "the repository's public-content check found something this run may not post, so nothing was posted, and this run posts nothing more; the operator has to look at the job";
 // Why the texts must not be posted, or null. texts: [[label, text], ...].
 function contentProblem(texts) {
+  if (runState.closed) return POSTS_CLOSED;
   const check = env.PUBLIC_CONTENT_CHECK;
   if (!check) return null;
-  if (runState.closed) return POSTS_CLOSED;
   const cannot = (why) => {
     // To the job log as well, where the operator can find it.
     process.stderr.write(`agent-kit: the public-content check could not run (${why})\n`);

@@ -278,3 +278,13 @@ test("claude_retry_class: a first-turn error a wait can fix, with nothing posted
   ])
     assert.equal(retry(answer, status, files), "", why);
 });
+
+test("state_closed: absent is false, a parseable object is its closed, a cut file is closed", (t) => {
+  const closed = (content) =>
+    call(t, `state_closed "$RUNNER_TEMP/state.json"`, "", content === undefined ? {} : { "state.json": content }).trim();
+  assert.equal(closed(undefined), "false");
+  assert.equal(closed("{}"), "false");
+  assert.equal(closed('{"closed":true}'), "true");
+  assert.equal(closed('{"closed":false,"report":true}'), "false");
+  for (const cut of ["{", "", "[]", "null"]) assert.match(closed(cut), /true$/, JSON.stringify(cut));
+});

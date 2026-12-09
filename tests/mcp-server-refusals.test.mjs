@@ -160,6 +160,32 @@ test("triage's tools refuse bad arguments, labels it may not move and a second c
   ]);
 });
 
+test("a cut state file at start-up is closed, rewritten whole and named", async (t) => {
+  for (const cut of ["{", ""]) {
+    const state = path.join(tempDir(t), "state.json");
+    fs.writeFileSync(state, cut);
+    const server = await startServer(t, {
+      mode: "triage",
+      env: { TRIAGE_ISSUE: "8", TRIAGE_EVENT: "issues", STATE_FILE: state },
+      rules: [triageIssue()],
+    });
+    // A text tool refuses even with no public-content check configured.
+    const r = await server.call("comment", { body: "## Triage\n\nAgain." });
+    assert.equal(r.isError, true, r.text);
+    assert.match(r.text, /posts nothing more/);
+    // The safe state was written back whole, with no temporary file left.
+    assert.deepEqual(JSON.parse(fs.readFileSync(state, "utf8")), {
+      report: false,
+      inline: 0,
+      issues: 0,
+      comment: false,
+      closed: true,
+    });
+    assert.deepEqual(fs.readdirSync(path.dirname(state)), ["state.json"]);
+    assert.match(server.stderr(), /the run state file .* could not be read; the run is treated as closed/);
+  }
+});
+
 test("triage refuses an empty comment", async (t) => {
   const server = await startServer(t, {
     mode: "triage",
