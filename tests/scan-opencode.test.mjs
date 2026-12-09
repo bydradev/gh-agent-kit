@@ -449,6 +449,26 @@ for (const step of ["Run the scan on OpenCode", "Verify the candidate findings o
   });
 }
 
+// The guard is sourced after the model run, so a missing one fails the step
+// before it prints the model's summary (bash 4 in tests fails on the source;
+// the ordering test above holds bash 3.2.57 to the same order).
+for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+  test(`security-scan.yml, ${step}: without the public-content guard the step fails and prints no model text`, (t) => {
+    const s = scanSetup(t, {
+      step,
+      candidates: "1",
+      baseFiles: {
+        ".github/scripts/public-content.mjs": fs.readFileSync(path.join(root, ".github/scripts/public-content.mjs"), "utf8"),
+      },
+    });
+    assert.ok(fs.existsSync(path.join(s.env.RUNNER_TEMP, "public-content-guard.sh")));
+    fs.rmSync(path.join(s.env.RUNNER_TEMP, "public-content-guard.sh"));
+    const r = s.finish(runStep(s.dir, s.script, s.env));
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /^result: /m);
+  });
+}
+
 // As in a job: the scan, then the verification in the same runner temp
 // folder and so the same home. The seed is as written once the scan has
 // ended, and the verification, seeding over it, starts with it unchanged.
