@@ -1771,7 +1771,9 @@ its `pr-issue-link` check fails when the body has neither
   skipped the issue (the *Work tracking* block).
 
 Text inside HTML comments, such as a pull request template's hints, and
-inside fenced code does not count. Pull requests by Dependabot and by
+inside fenced code does not count. An unclosed comment hides the rest of
+the body, as it renders, so a closing keyword after it does not count.
+Pull requests by Dependabot and by
 Release Please are exempt and skip the check, and a required check that is
 skipped counts as passed (GitHub's "About protected branches", read
 2026-11-17). So that a broken

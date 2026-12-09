@@ -38,6 +38,21 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "```sh\nnpm test\n```\n\nFixes #6",
     // Backticks with a backtick after them open no fence.
     "``` not`a fence\nCloses #12",
+    "<!-- hint -->\nCloses #12",
+    "```\n<!-- example\n```\nCloses #12",
+    "Describe the `<!--` opener.\n\nCloses #12",
+    "~~~ <!-- example\ncode\n~~~\nCloses #12",
+    "Describe the `<!--\nexample` opener.\n\nCloses #12",
+    "Closes #12, see the `<!--\nexample` opener.",
+    "Closes #12 while discussing `multi\nline` code.",
+    "A literal \\<!-- Closes #12 -->",
+    "Describe the `<!--\n#literal` opener.\n\nCloses #12",
+    "<pre></pre>\nDescribe the `<!--` opener.\n\nCloses #12",
+    "See <span title=\"<!--\">label</span>.\n\nCloses #12",
+    "[Example](https://example.com \"<!--\")\n\nCloses #12",
+    "See <span title='<!--'>label</span>.\n\nCloses #12",
+    "[Example](https://example.com '<!--')\n\nCloses #12",
+    "[Example](https://example.com (<!--))\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -53,6 +68,8 @@ test("a No issue line with a reason passes, plain, bold, emphasised or as a list
     "No issue: **the operator asked to skip this**",
     "No issue: _the operator asked_",
     "**No issue:** *a typo*",
+    "No issue: <!-- hidden\nhint -->a typo",
+    "No issue: `typo\nfix`",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -88,6 +105,24 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "~~~ a`b\nCloses #12\n~~~",
     "```Closes #12\ncode\n```",
     "<!--\nCloses #12\n-->\nNo issue:",
+    "<!-- hint\nCloses #12",
+    "A lone ` <!--\nCloses #12\n-->",
+    "A lone ` <!-- ``\nCloses #12\n-->",
+    "A lone `\n<!--\n` Closes #12\n-->",
+    "A literal \\` <!-- Closes #12 --> ` `",
+    "A literal \\\\<!-- Closes #12 -->",
+    "Closes `example\ntext`#12",
+    "a < b <!-- Closes #12 -->",
+    "A lone `\n    \nx <!--\n` Closes #12\n-->",
+    "A lone `\n</details> <!--\n` Closes #12\n-->",
+    "<div>\n\\<!--\nCloses #12\n-->\n</div>",
+    "A lone `\n</DETAILS> <!--\n` Closes #12\n-->",
+    "<pre>\n\n\\<!--\nCloses #12\n-->\n</pre>",
+    "They wrote \"a < b\" <!-- Closes #12 -->",
+    "[Example](see https://example.com/don't <!-- Closes #12 --> )",
+    "<div>\n[Example](https://example.com \"<!-- Closes #12 -->\")\n</div>",
+    "See <span \" <!-- Closes #12 -->",
+    "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 1, `${JSON.stringify(body)} passed: ${r.stdout}`);

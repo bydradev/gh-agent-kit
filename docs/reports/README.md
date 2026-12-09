@@ -261,13 +261,13 @@ An issue counts as closed by a merged pull request when a closing keyword
 names it in the body outside HTML comments and fenced code, read in one
 pass as GitHub renders the body: a comment never closed hides the rest,
 a `<!--` inside a fence is code, and a fence marker inside a comment is
-comment text. `pr-issue-link.yml` differs in two cases
-([#142](https://github.com/bydradev/gh-agent-kit/issues/142) tracks the
-workflow's side). It removes only closed comments, so after a `<!--` that
-never closes, a closing keyword still counts there but not here. And it
-removes comments from the whole body before it looks for fences, so where
-a comment and a fence overlap, a `<!--` inside a fence hides text after
-the fence there but not here.
+comment text. `pr-issue-link.yml` reads the same cases the same way since
+[#142](https://github.com/bydradev/gh-agent-kit/issues/142): it hides an
+unclosed comment to the end of the body, takes a `<!--` inside a fence as
+code, and a fence marker inside a comment as comment text. It differs
+where inline code, escapes, tag attributes or link titles keep a `<!--`
+literal there: this script has no handling for those and opens a comment
+at each.
 
 The baseline the script gave for 2026-10-21 to 2026-12-04 is in
 `docs/current-work.md`.

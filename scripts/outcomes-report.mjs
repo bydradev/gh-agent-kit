@@ -360,12 +360,10 @@ export function closingRefs(body, repo) {
 //   body.
 // - The text kept is never scanned again, so "<!<!-- x -->--" keeps "<!"
 //   and "--", and what follows is read.
-// pr-issue-link.yml differs in two cases (#142 tracks the workflow's
-// side). It removes only closed comments, so after a "<!--" that never
-// closes a closing keyword still counts there, not here. And it removes
-// comments from the whole body before fences, so where the two overlap a
-// "<!--" inside a fence hides text after the fence there, not here, and a
-// fence marker inside a comment is not seen here.
+// pr-issue-link.yml reads these cases the same way since #142, except
+// inline code, escapes, tag attributes and link titles: it keeps a "<!--"
+// literal in each, while this function has no such handling and opens a
+// comment at the opener.
 export function linkedText(body) {
   const kept = [];
   let fence = null;
