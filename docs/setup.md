@@ -114,8 +114,8 @@ change, and so does the weekly update check ([Updates](#updates)).
 ### Maintaining an installation
 
 - **File ownership.** Change this block and kit-owned workflows, MCP server,
-  skills and label script upstream in gh-agent-kit, including issue forms when
-  `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
+  skills, the local security scan command and label script upstream in
+  gh-agent-kit, including issue forms when `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
   Each repository owns its [security review instructions](#the-scans-instructions-file).
 - **Workflow pins.** Merge Dependabot bumps through the normal PR process.
   The next [kit update](#updates) restores the release's pins.
@@ -1116,7 +1116,7 @@ stalls, such as a shorter time limit, is the operator's decision.
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
 packages), git 2.41 or later (for `git --attr-source`, which Git 2.41.0's
-release notes introduce), the CLI version the kit pins on the path (Claude
+release notes introduce, read 2026-12-07), the CLI version the kit pins on the path (Claude
 Code, or OpenCode on the `opencode` runner; `--claude` or `--opencode`
 names another path) and the provider's key in `ANTHROPIC_API_KEY` or
 `OPENCODE_API_KEY` (for a run that stands in for the hosted scan, a key
@@ -1180,6 +1180,8 @@ first.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
+`--no-fetch` skips fetching the base from `origin` (the checkout must already
+hold it), and a result from it cannot stand in.
 It follows the workflow step by step: it fetches the base from `origin`,
 refuses a diff past the scan's limits, writes the head into a temporary
 directory with no `.git`, removes every `CLAUDE.md` and `CLAUDE.local.md`,
@@ -1939,4 +1941,5 @@ npm pack "opencode-linux-x64@$v" && tar -xzf "opencode-linux-x64-$v.tgz" package
 ```
 
 Then change `VERSION` and `SHA256` in the three *Install OpenCode* steps in
-one pull request.
+one pull request, and check the seed that skips the plugin install again
+when this pin moves (above).
