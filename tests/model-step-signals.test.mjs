@@ -168,6 +168,27 @@ setInterval(() => {}, 1000);
   );
 });
 
+// Review R3-01: a process in the step's own group (the scan's server)
+// that exits on SIGTERM and leaves its child running: the child, in the
+// step's group too, is killed by its pid.
+test("model_stop kills a child model_also leaves behind in the step's own group", (t) => {
+  const dir = tempDir(t);
+  const pid = path.join(dir, "child");
+  const r = guard(
+    t,
+    [
+      "model_traps",
+      `bash -c '/bin/sleep 60 & echo $! > ${JSON.stringify(pid)}; wait' & model_also=$!`,
+      `(while [ ! -s ${JSON.stringify(pid)} ]; do sleep 0.1; done; kill -TERM $$) &`,
+      "model_wait sleep 30",
+    ].join("\n"),
+  );
+  assert.equal(r.status, 143, r.stdout + r.stderr);
+  const child = Number(fs.readFileSync(pid, "utf8"));
+  for (let i = 0; i < 20 && !gone(child); i++) spawnSync("sleep", ["0.1"]);
+  assert.ok(gone(child), `child ${child} outlived the step`);
+});
+
 // --- The steps -------------------------------------------------------
 
 // Review R1-07: a result the CLI was killed while writing is no result,

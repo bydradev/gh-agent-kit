@@ -913,10 +913,13 @@ jobs:
           # SIGKILL to the process groups their descendants lead, as they
           # were before the SIGTERM and before the SIGKILL: OpenCode starts
           # its tools' processes in groups of their own, which it stops
-          # itself on SIGTERM but not when it is killed. Only groups, so a
-          # descendant that has gone leaves nothing a reused pid could be.
+          # itself on SIGTERM but not when it is killed. A descendant in the
+          # step's own group (a child of the scan's server, which the server
+          # can leave behind) is killed by its pid; any other only through
+          # the group it leads, so a descendant that has gone leaves nothing
+          # a reused pid could be.
           model_end() {
-            local pid i kids="" targets="" alive
+            local pid i kids="" targets="" alive own
             for pid in "$@"; do
               [ -n "$pid" ] || continue
               kids="$kids $(model_tree "$pid")"
@@ -939,8 +942,12 @@ jobs:
               kids="$kids $(model_tree "${pid#-}")"
               kill -KILL -- "$pid" 2>/dev/null || true
             done
+            own=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
             for pid in $kids; do
               kill -KILL -- "-$pid" 2>/dev/null || true
+              if [ -n "$own" ] && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$own" ]; then
+                kill -KILL -- "$pid" 2>/dev/null || true
+              fi
             done
           }
 
