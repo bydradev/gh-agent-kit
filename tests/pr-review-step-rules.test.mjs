@@ -230,6 +230,9 @@ test("the verdict and start steps write what the later steps read", (t) => {
   assert.equal(some.env.LAST_COMMENT_ID, "205");
   assert.match(some.env.STARTED, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   assert.equal(started([]).env.LAST_COMMENT_ID, "0");
+  const jobStart = run(t, "Record the job's start");
+  assert.equal(jobStart.status, 0, jobStart.stdout + jobStart.stderr);
+  assert.match(jobStart.env.AGENT_KIT_STARTED, /^\d+$/);
 });
 
 test("a review that did not finish completes its pending verdict as action_required", (t) => {

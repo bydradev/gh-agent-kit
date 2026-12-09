@@ -781,8 +781,9 @@ allows (all read 2026-10-26 unless a date is given):
   a step was served starts the row again, so a long run that makes
   progress between refusals is not ended by them. The run carries on
   while the wait fits in the job's time limit, counted from the start of
-  the job's first OpenCode step and less five minutes for the steps around
-  it; past that, the refusal fails the step with a warning that says so.
+  the job's first step and less five minutes for the steps after the model
+  step (the report check and the verdict); past that, the refusal fails the
+  step with a warning that says so.
   The refused step is left out of what the model is sent next, and the
   steps before it stay.
   - The review and triage carry on in a new CLI process, with the steps
