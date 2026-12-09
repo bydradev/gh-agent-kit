@@ -240,7 +240,7 @@ jobs:
           # links nothing, is dropped without opening a comment.
           body=$(gh api "repos/$REPO/pulls/$PR" --jq '(.body // "") | gsub("\r"; "")')
           text=$(awk '
-            function coderun(s, start,    n, ticks, from, k, m) {
+            function coderun(s, start,    n, ticks, from, k, m, r) {
               n = 0
               while (substr(s, start + n, 1) == "`") n++
               ticks = substr(s, start, n)
@@ -249,63 +249,89 @@ jobs:
                 k = index(substr(s, from), ticks)
                 if (!k) return 0
                 m = from + k - 1
-                if (substr(s, m + n, 1) != "`") return m + n
-                from = m + n
+                r = 0
+                while (substr(s, m + r, 1) == "`") r++
+                if (r == n) return m + n
+                from = m + r
               }
               return 0
             }
-            {
-              if (fence) {
-                l = $0
-                sub(/^ ? ? ?/, "", l)
-                c = substr(l, 1, 1)
-                n = 0
-                if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
-                if (c == fc && n >= fl && substr(l, n + 1) ~ /^[ \t]*$/) fence = 0
-                next
-              }
-              if (!incomment) {
-                # A fence opens only at the start of a line, and its info
-                # string is code: comments in it do not count.
-                l = $0
-                sub(/^ ? ? ?/, "", l)
-                c = substr(l, 1, 1)
-                n = 0
-                if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
-                if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; next }
-              }
-              out = ""
-              rest = $0
-              while (rest != "") {
-                if (incomment) {
-                  p = index(rest, "-->")
-                  if (!p) { rest = ""; break }
-                  rest = substr(rest, p + 3)
-                  incomment = 0
-                } else {
-                  p = index(rest, "<!--")
-                  q = index(rest, "`")
-                  if (q && (!p || q < p)) {
-                    e = coderun(rest, q)
-                    if (!e) {
-                      # Unmatched backticks are literal: copy the run and go on.
-                      n = 0
-                      while (substr(rest, q + n, 1) == "`") n++
-                      out = out substr(rest, 1, q + n - 1)
-                      rest = substr(rest, q + n)
+            { lines[NR] = $0 }
+            END {
+              for (i = 1; i <= NR; i++) {
+                $0 = lines[i]
+                if (fence) {
+                  l = $0
+                  sub(/^ ? ? ?/, "", l)
+                  c = substr(l, 1, 1)
+                  n = 0
+                  if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
+                  if (c == fc && n >= fl && substr(l, n + 1) ~ /^[ \t]*$/) fence = 0
+                  continue
+                }
+                if (!incomment) {
+                  # A fence opens only at the start of a line, and its info
+                  # string is code: comments in it do not count.
+                  l = $0
+                  sub(/^ ? ? ?/, "", l)
+                  c = substr(l, 1, 1)
+                  n = 0
+                  if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
+                  if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; continue }
+                }
+                out = ""
+                rest = $0
+                while (rest != "") {
+                  if (incomment) {
+                    p = index(rest, "-->")
+                    if (!p) { rest = ""; break }
+                    rest = substr(rest, p + 3)
+                    incomment = 0
+                  } else {
+                    p = index(rest, "<!--")
+                    q = index(rest, "`")
+                    if (q && (!p || q < p)) {
+                      e = coderun(rest, q)
+                      if (!e) {
+                        # A code span may cross line endings, not a blank line.
+                        ticks = substr(rest, q)
+                        n = 0
+                        while (substr(ticks, n + 1, 1) == "`") n++
+                        ticks = substr(ticks, 1, n)
+                        found = 0
+                        for (j = i + 1; j <= NR && lines[j] != ""; j++) {
+                          from = 1
+                          while (from <= length(lines[j])) {
+                            k = index(substr(lines[j], from), ticks)
+                            if (!k) break
+                            m = from + k - 1
+                            r = 0
+                            while (substr(lines[j], m + r, 1) == "`") r++
+                            if (r == n) { found = 1; break }
+                            from = m + r
+                          }
+                          if (found) { i = j; rest = substr(lines[j], m + n); break }
+                        }
+                        if (!found) {
+                          # No closer: the run is literal text.
+                          out = out substr(rest, 1, q + n - 1)
+                          rest = substr(rest, q + n)
+                          continue
+                        }
+                        continue
+                      }
+                      out = out substr(rest, 1, e - 1)
+                      rest = substr(rest, e)
                       continue
                     }
-                    out = out substr(rest, 1, e - 1)
-                    rest = substr(rest, e)
-                    continue
+                    if (!p) { out = out rest; break }
+                    out = out substr(rest, 1, p - 1)
+                    rest = substr(rest, p + 4)
+                    incomment = 1
                   }
-                  if (!p) { out = out rest; break }
-                  out = out substr(rest, 1, p - 1)
-                  rest = substr(rest, p + 4)
-                  incomment = 1
                 }
+                print out
               }
-              print out
             }
           ' <<< "$body")
           name='[A-Za-z0-9_.-]+'

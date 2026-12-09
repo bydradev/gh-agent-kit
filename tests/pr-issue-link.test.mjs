@@ -42,6 +42,7 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "```\n<!-- example\n```\nCloses #12",
     "Describe the `<!--` opener.\n\nCloses #12",
     "~~~ <!-- example\ncode\n~~~\nCloses #12",
+    "Describe the `<!--\nexample` opener.\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
@@ -94,6 +95,7 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "<!--\nCloses #12\n-->\nNo issue:",
     "<!-- hint\nCloses #12",
     "A lone ` <!--\nCloses #12\n-->",
+    "A lone ` <!-- ``\nCloses #12\n-->",
     "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);
