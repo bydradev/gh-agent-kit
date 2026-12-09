@@ -1034,7 +1034,10 @@ jobs:
           model_error_class() {
             local class
             class=$(jq -rs '
-              (last // {}) | (if type == "object" then . else {} end) as $e
+              (last // {}) | (if type == "object" then . else {} end)
+              | .data = (.data | if type == "object" then . else {} end)
+              | .data.metadata = (.data.metadata | if type == "object" then . else {} end)
+              | . as $e
               | ([$e.data.message?, $e.data.responseBody?, $e.data.metadata.code?, $e.message?,
                   ($e.errors? | if type == "array" then .[] else empty end),
                   (if $e.is_error == true then $e.result else empty end)]
