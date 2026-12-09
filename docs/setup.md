@@ -1058,7 +1058,7 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   that step's run and `total` from the start of the job's first model run.
   Between the two, *Collect the scan's candidate findings* prints
   `progress: phase=verification transition=from-scan candidates=<n>
-  total=<s>s`, or `phase=complete` when there is nothing to verify.
+  total=<n>s|unknown`, or `phase=complete` when there is nothing to verify.
 - `wrapper` is `running` while the model runs and `waiting` while the
   workflow waits to retry; a line at all says the step is still running.
 - `turns` is the steps the model has finished, `since_event` the seconds
