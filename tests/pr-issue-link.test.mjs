@@ -40,6 +40,7 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "``` not`a fence\nCloses #12",
     "<!-- hint -->\nCloses #12",
     "```\n<!-- example\n```\nCloses #12",
+    "Describe the `<!--` opener.\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);

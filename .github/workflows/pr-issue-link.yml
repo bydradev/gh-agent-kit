@@ -239,6 +239,20 @@ jobs:
           # links nothing, is dropped without opening a comment.
           body=$(gh api "repos/$REPO/pulls/$PR" --jq '(.body // "") | gsub("\r"; "")')
           text=$(awk '
+            function coderun(s, start,    n, ticks, from, k, m) {
+              n = 0
+              while (substr(s, start + n, 1) == "`") n++
+              ticks = substr(s, start, n)
+              from = start + n
+              while (from <= length(s)) {
+                k = index(substr(s, from), ticks)
+                if (!k) return length(s) + 1
+                m = from + k - 1
+                if (substr(s, m + n, 1) != "`") return m + n
+                from = m + n
+              }
+              return length(s) + 1
+            }
             {
               if (fence) {
                 l = $0
@@ -259,6 +273,13 @@ jobs:
                   incomment = 0
                 } else {
                   p = index(rest, "<!--")
+                  q = index(rest, "`")
+                  if (q && (!p || q < p)) {
+                    e = coderun(rest, q)
+                    out = out substr(rest, 1, e - 1)
+                    rest = substr(rest, e)
+                    continue
+                  }
                   if (!p) { out = out rest; break }
                   out = out substr(rest, 1, p - 1)
                   rest = substr(rest, p + 4)
