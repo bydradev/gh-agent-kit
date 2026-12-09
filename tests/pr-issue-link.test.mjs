@@ -107,6 +107,7 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "A literal \\` <!-- Closes #12 --> ` `",
     "A literal \\\\<!-- Closes #12 -->",
     "Closes `example\ntext`#12",
+    "a < b <!-- Closes #12 -->",
     "A lone `\n    \nx <!--\n` Closes #12\n-->",
     "A lone `\n</details> <!--\n` Closes #12\n-->",
     "<div>\n\\<!--\nCloses #12\n-->\n</div>",

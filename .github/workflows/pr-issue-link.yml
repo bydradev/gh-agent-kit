@@ -348,8 +348,10 @@ jobs:
                         x--
                       }
                       if (lt) {
+                        dq = 0
+                        for (x = lt + 1; x < p; x++) if (substr(rest, x, 1) == "\"") dq++
                         gt = index(substr(rest, p), ">")
-                        if (gt) {
+                        if (dq % 2 && gt) {
                           out = out substr(rest, 1, p + gt - 1)
                           rest = substr(rest, p + gt)
                           continue
