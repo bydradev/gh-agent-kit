@@ -47,6 +47,8 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "Closes #12 while discussing `multi\nline` code.",
     "A literal \\<!-- Closes #12 -->",
     "Describe the `<!--\n#literal` opener.\n\nCloses #12",
+    "<pre></pre>\nDescribe the `<!--` opener.\n\nCloses #12",
+    "See <span title=\"<!--\">label</span>.\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);

@@ -311,10 +311,19 @@ jobs:
                   if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; continue }
                 }
                 if (htmlblock && $0 ~ /^[ \t]*$/) htmlblock = 0
+                if (htmlblock == 1 && htmltag != "" && index(tolower($0), "</" htmltag)) htmlblock = 0
                 if (!htmlblock && !incomment) {
                   l = $0
                   sub(/^ ? ? ?/, "", l)
-                  if (htmlstart(l)) htmlblock = (substr(l, 1, 4) == "<!--") ? 2 : 1
+                  if (htmlstart(l)) {
+                    htmlblock = (substr(l, 1, 4) == "<!--") ? 2 : 1
+                    htmltag = ""
+                    if (htmlblock == 1 && tolower(l) ~ /^<(script|pre|style|textarea)([ \t>]|$)/) {
+                      htmltag = tolower(substr(l, 2))
+                      sub(/[ \t>].*$/, "", htmltag)
+                    }
+                    if (htmlblock == 1 && htmltag != "" && index(tolower(l), "</" htmltag)) htmlblock = 0
+                  }
                 }
                 out = ""
                 rest = $0
@@ -328,6 +337,25 @@ jobs:
                   } else {
                     p = htmlblock ? index(rest, "<!--") : unescaped(rest, "<!--")
                     q = htmlblock ? 0 : unescaped(rest, "`")
+                    if (p && (!q || p < q)) {
+                      # A quoted attribute of a complete tag may hold "<!--".
+                      lt = 0
+                      x = p - 1
+                      while (x >= 1) {
+                        c2 = substr(rest, x, 1)
+                        if (c2 == ">") break
+                        if (c2 == "<") { lt = x; break }
+                        x--
+                      }
+                      if (lt) {
+                        gt = index(substr(rest, p), ">")
+                        if (gt) {
+                          out = out substr(rest, 1, p + gt - 1)
+                          rest = substr(rest, p + gt)
+                          continue
+                        }
+                      }
+                    }
                     if (q && (!p || q < p)) {
                       e = coderun(rest, q)
                       if (!e) {
