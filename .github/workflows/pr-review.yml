@@ -1376,9 +1376,12 @@ jobs:
           # $model_exec (exec while it starts, so that a command that makes a
           # process group of its own, as timeout does, is the group's
           # leader and model_stop reaches it). The group's id is in
-          # model_pid while it runs.
+          # model_pid while it runs; model_last is the background command
+          # before it, so that a signal between the start and model_pid
+          # still finds the group in $!.
           model_wait() {
             local status=0
+            model_last=${!:-}
             model_exec=exec
             set -m
             "$@" 8>&- &
@@ -1387,29 +1390,39 @@ jobs:
             model_exec=""
             wait "$model_pid" || status=$?
             model_pid=""
+            unset model_last
             return "$status"
           }
 
           # model_end PID: SIGTERM to the process group PID leads, or to PID
           # alone when it leads none, then SIGKILL to what is left after
           # 5 s, inside the 7.5 s the runner gives between its two signals;
-          # nothing when it is gone.
+          # nothing when it is gone. Then SIGKILL to the groups of PID's
+          # own children, and to the children, as they were before the
+          # SIGTERM: OpenCode starts its tools' processes in groups of their
+          # own, which it stops itself on SIGTERM but not when it is killed.
           model_end() {
-            local i target
+            local i target kids kid
             [ -n "${1:-}" ] || return 0
+            kids=$(pgrep -P "$1" 2>/dev/null || true)
             target=-$1
             kill -TERM -- "$target" 2>/dev/null || { target=$1 && kill -TERM -- "$target" 2>/dev/null; } || return 0
             for ((i = 0; i < 50; i++)); do
-              kill -0 -- "$target" 2>/dev/null || return 0
+              kill -0 -- "$target" 2>/dev/null || break
               sleep 0.1
             done
             kill -KILL -- "$target" 2>/dev/null || true
+            for kid in $kids; do
+              kill -KILL -- "-$kid" 2>/dev/null || true
+              kill -KILL -- "$kid" 2>/dev/null || true
+            done
           }
 
           # model_stop: model_end on model_wait's group, which holds the CLI
           # and what it started; nothing when none runs.
           model_stop() {
             local pid=${model_pid:-}
+            if [ -z "$pid" ] && [ -n "${model_last+set}" ] && [ "${!:-}" != "$model_last" ]; then pid=$!; fi
             model_pid=""
             model_end "$pid"
           }
@@ -1420,7 +1433,11 @@ jobs:
           # signal's number; a step's EXIT trap still runs after it. The
           # annotation goes to a copy of the step's output, file descriptor
           # 8, made here: the signal can come while model_wait's output is
-          # redirected to a file.
+          # redirected to a file. A signal that comes while workflow
+          # commands are stopped would leave the annotation as plain text,
+          # so the step's last token (stop, as every step names it) is
+          # printed first: after a block has ended it is a plain line, which
+          # the runner prints masked.
           model_traps() {
             exec 8>&1
             trap 'model_stopped SIGINT 130' INT
@@ -1429,6 +1446,7 @@ jobs:
           model_stopped() {
             trap - INT TERM
             model_stop
+            [ -z "${stop:-}" ] || echo "::$stop::" >&8
             echo "::error::the step was stopped by $1, which the runner sends when it shuts down or the job is cancelled; cause: runner shutdown or cancel" >&8
             exit "$2"
           }
@@ -1619,7 +1637,8 @@ jobs:
             model_wait sleep 60
             run_claude
           fi
-          if [ ! -s "$RESULT" ]; then
+          # A result cut off (a CLI killed as it wrote it) is none either.
+          if [ ! -s "$RESULT" ] || ! jq empty "$RESULT" >/dev/null 2>&1; then
             echo "::error::Claude Code exited with status $status$(model_signal "$status") and no result; cause: other"
             exit 1
           fi
@@ -1771,9 +1790,13 @@ jobs:
           # The model's entry in the pinned CLI's own model list (no newer
           # list is fetched), and the effort level as one of its variants:
           # OpenCode runs a variant the model lacks without any, silently.
+          # The workflow's classifier and its signal handling (see "Write
+          # the model-error classifier"), before the CLI first runs.
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           list=$(jq -cn '{provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}"}}}}')
           listed=0
-          oc "$list" models opencode-go --verbose > "$RUNNER_TEMP/opencode-models" \
+          model_wait oc "$list" models opencode-go --verbose > "$RUNNER_TEMP/opencode-models" \
             2> "$RUNNER_TEMP/opencode-models-stderr" || listed=$?
           if [ "$listed" -ne 0 ]; then
             tail -n 20 "$RUNNER_TEMP/opencode-models-stderr" >&2
@@ -1823,8 +1846,6 @@ jobs:
           # it. A refused key, no credit, an unknown model and any other
           # error fail at once. A wait that no longer fits stops the run on
           # the time budget.
-          . "$RUNNER_TEMP/model-error-guard.sh"
-          model_traps
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
           reserve=300

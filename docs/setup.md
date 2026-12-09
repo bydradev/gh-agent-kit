@@ -439,9 +439,11 @@ name.
 | runner shutdown or cancel | the workflow's own: the runner stopped the step with SIGINT or SIGTERM, as it does when the job is cancelled (its time limit included) or the runner is shutting down. Not carried on, since the runner is going away: re-run the failed job ([#184](https://github.com/bydradev/gh-agent-kit/issues/184) would do that once, automatically) |
 | other | anything else, an unknown model included |
 
-A step the runner stops ends its CLI (on the scan and its verification
-on OpenCode, also OpenCode's server) and what the CLI started. It sends
-them SIGTERM and then, after 5 s, SIGKILL to what is left. It then annotates
+From the CLI's first call on, a step the runner stops ends its CLI (on
+the scan and its verification on OpenCode, also OpenCode's server) and
+what the CLI started. It sends them SIGTERM and then, after 5 s, SIGKILL
+to what is left, including the groups that the processes it started
+directly lead. It then annotates
 *runner shutdown or cancel* with the signal, as in `the step was stopped
 by SIGTERM`, and exits with 128 plus the signal's number. The runner
 signals the step's shell alone: SIGINT, then SIGTERM 7.5 s later, then a

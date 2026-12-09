@@ -19,6 +19,7 @@ import {
   modelErrorGuard,
   progressReporter,
   publicContentGuard,
+  runStep,
   spawnStep,
   stepScript,
 } from "./helpers/workflow.mjs";
@@ -89,7 +90,56 @@ test("model_wait gives its command's status, and a command that ends its own pro
   assert.equal(r.stdout, "status 7\nstatus 143, ended by SIGTERM\nfunction 3 .\npid=.\n");
 });
 
+// Review R1-04: a signal while workflow commands are stopped resumes them
+// first, so the annotation is one. R1-05: a signal between a command's
+// start and model_pid finds the command in $!.
+test("model_traps resumes workflow commands before its annotation, and model_stop finds a command just started", (t) => {
+  const r = guard(
+    t,
+    [
+      "model_traps",
+      'stop=abc123; echo "::stop-commands::$stop"',
+      "(sleep 0.5; kill -TERM $$) &",
+      "model_wait sleep 30",
+    ].join("\n"),
+  );
+  assert.equal(r.status, 143, r.stdout + r.stderr);
+  assert.equal(r.stdout, "::stop-commands::abc123\n::abc123::\n" + stopped("SIGTERM") + "\n");
+  const started = guard(
+    t,
+    [
+      // As model_wait has it once the command has started and before
+      // model_pid: model_last is the background command before it.
+      "model_last=${!:-}",
+      "set -m; sleep 30 & set +m",
+      'pid=$!; model_stop; sleep 0.2; kill -0 "$pid" 2>/dev/null && echo alive || echo gone',
+      // With no command starting, $! (the one before) is left alone.
+      "unset model_last; set -m; sleep 30 & set +m",
+      'pid=$!; model_stop; kill -0 "$pid" 2>/dev/null && echo alive || echo gone; kill "$pid"',
+    ].join("\n"),
+  );
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  assert.equal(started.stdout, "gone\nalive\n");
+});
+
 // --- The steps -------------------------------------------------------
+
+// Review R1-07: a result the CLI was killed while writing is no result,
+// and the line names the signal.
+test("a Claude Code result cut off by a kill is no result, and the line names the signal", (t) => {
+  for (const step of CLAUDE) {
+    const s = claudeStep(t, step, "stop");
+    fs.writeFileSync(s.cli.stub, `#!/bin/bash\nprintf '{"type":"res'\nexit 137\n`);
+    const r = runStep(s.dir, s.script, s.env);
+    assert.equal(r.status, 1, step[1] + r.stdout + r.stderr);
+    const errors = r.stdout.split("\n").filter((l) => l.startsWith("::error::"));
+    assert.deepEqual(
+      errors,
+      ["::error::Claude Code exited with status 137, ended by SIGKILL and no result; cause: other"],
+      step[1],
+    );
+  }
+});
 
 const SIGNALS = { SIGINT: 2, SIGTERM: 15 };
 const stopped = (signal) =>
@@ -109,8 +159,9 @@ const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
 // child's to `pids`. On SIGTERM it stops (mode stop), stops a second later
 // (late), or ignores it, its child too (ignore), so only a SIGKILL ends
 // them. `before`, when given, is a run that comes first: it prints those
-// events and exits 0, copying `state` to the state file.
-function cliStub(dir, mode, { before, stateFile } = {}) {
+// events and exits 0, copying `state` to the state file. With `at`
+// "models", it is the model list that runs until it is stopped.
+function cliStub(dir, mode, { before, stateFile, at } = {}) {
   const stub = path.join(dir, "cli");
   const pids = path.join(dir, "pids");
   fs.writeFileSync(path.join(dir, "models.txt"), MODELS);
@@ -134,7 +185,7 @@ fi`;
   fs.writeFileSync(
     stub,
     `#!/bin/bash
-if [ "$1" = models ]; then cat "${dir}/models.txt"; exit 0; fi
+${at === "models" ? "" : `if [ "$1" = models ]; then cat "${dir}/models.txt"; exit 0; fi`}
 ${first}
 ${onTerm}
 /bin/sleep 60 &
@@ -311,9 +362,13 @@ function opencodeStep(t, [file, step, kind, allowedName, allowed], mode, options
 }
 
 // The scan's stub server: `models` lists, `serve` answers the session and
-// never the message, as a model still running, and writes its pid; on
-// SIGTERM it stops, stops a second later or ignores it, as for the CLI.
-function scanStep(t, step, mode) {
+// never the message, as a model still running, and writes its pid and that
+// of a child it starts in a group of its own, as OpenCode starts its
+// tools' processes, which it does not stop. On SIGTERM it stops, stops a
+// second later or ignores it, as for the CLI. With `at` "session" the
+// session is never answered either, and with "models" the model list runs
+// until it is stopped, the same way.
+function scanStep(t, step, mode, at = "message") {
   const b = base(t, "security-scan.yml", mode);
   const stub = path.join(b.dir, "opencode");
   const pids = path.join(b.dir, "server-pids");
@@ -328,15 +383,28 @@ function scanStep(t, step, mode) {
     `#!/usr/bin/env node
 const fs = require("node:fs");
 const http = require("node:http");
+const { spawn } = require("node:child_process");
 const [command, ...rest] = process.argv.slice(2);
-if (command === "models") {
+const at = ${JSON.stringify(at)};
+const hold = () => {
+  process.on("SIGTERM", () => { ${onTerm} });
+  const child = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
+  child.unref();
+  fs.writeFileSync(${JSON.stringify(pids)}, process.pid + " " + child.pid);
+};
+if (command === "models" && at === "models") {
+  hold();
+  fs.writeFileSync(${JSON.stringify(asked)}, "");
+  setInterval(() => {}, 1000);
+} else if (command === "models") {
   process.stdout.write(fs.readFileSync(${JSON.stringify(path.join(b.dir, "models.txt"))}, "utf8"));
 } else if (command === "serve") {
-  process.on("SIGTERM", () => { ${onTerm} });
+  hold();
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
+      if (req.method === "POST" && req.url === "/session" && at === "session") return fs.writeFileSync(${JSON.stringify(asked)}, "");
       if (req.method === "POST" && req.url === "/session") {
         res.writeHead(200, { "content-type": "application/json" });
         return res.end(JSON.stringify({ id: "ses_1" }));
@@ -347,7 +415,6 @@ if (command === "models") {
     });
   });
   server.listen(0, "127.0.0.1", () => {
-    fs.writeFileSync(${JSON.stringify(pids)}, String(process.pid));
     console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
   });
 }
@@ -374,7 +441,9 @@ if (command === "models") {
       KIT_SECURITY_TIMEOUT_MINUTES: "30",
     },
     ready: () =>
-      fs.existsSync(asked) && fs.existsSync(pids) ? [Number(fs.readFileSync(pids, "utf8"))] : null,
+      fs.existsSync(asked) && fs.existsSync(pids)
+        ? fs.readFileSync(pids, "utf8").trim().split(" ").map(Number)
+        : null,
   };
 }
 
@@ -422,6 +491,20 @@ describe(
           const s = scanStep(t, step, mode);
           const r = await interrupt(s, signal, s.ready);
           checkStopped(r, signal, step);
+        });
+
+    // Review R1-01: before the model's run, while OpenCode lists its
+    // models or the scan's server opens its session.
+    for (const step of OPENCODE_CLI)
+      test(`${step[0]}, ${step[1]}: SIGTERM while the models are listed`, async (t) => {
+        const s = opencodeStep(t, step, "ignore", { at: "models" });
+        checkStopped(await interrupt(s, "SIGTERM", s.cli.pids), "SIGTERM", step[1]);
+      });
+    for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"])
+      for (const at of ["models", "session"])
+        test(`security-scan.yml, ${step}: SIGINT at its ${at}`, async (t) => {
+          const s = scanStep(t, step, "late", at);
+          checkStopped(await interrupt(s, "SIGINT", s.ready), "SIGINT", `${step} at ${at}`);
         });
   },
 );
