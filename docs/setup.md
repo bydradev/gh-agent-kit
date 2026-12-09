@@ -436,7 +436,31 @@ name.
 | key or credit | a refused key (401, 403), no credit (402), a used-up balance or usage allowance (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
+| runner shutdown or cancel | the workflow's own: the runner stopped the step with SIGINT or SIGTERM, as it does when the job is cancelled (its time limit included) or the runner is shutting down. Not carried on, since the runner is going away: re-run the failed job ([#184](https://github.com/bydradev/gh-agent-kit/issues/184) would do that once, automatically) |
 | other | anything else, an unknown model included |
+
+From the CLI's first call on, a step the runner stops ends its CLI (on
+the scan and its verification on OpenCode, also OpenCode's server) and
+what the CLI started. It sends them SIGTERM and then, after 3 s, SIGKILL
+to what is left, including the groups that the processes it started
+directly lead. It then annotates
+*runner shutdown or cancel* with the signal, as in `the step was stopped
+by SIGTERM`, and exits with 128 plus the signal's number. The runner
+signals the step's shell alone: SIGINT, then SIGTERM 7.5 s later, then a
+kill 2.5 s after that (`src/Runner.Sdk/ProcessInvoker.cs` in
+actions/runner, read 2026-12-09). Before this, the step's shell held
+SIGINT until the CLI's run was over, then died on SIGTERM with no
+annotation. The CLI was left running until the runner's clean-up at the
+end of the job. A shutdown also shows as
+the runner's own `The runner has received a shutdown signal` line in the
+job's log. The check-run annotations leave that line out. The job then
+ends as failed, not cancelled, and its later steps are skipped, `always()`
+steps included. That is how two runs on 2026-12-06 ended, at exit status
+143 ([#146](https://github.com/bydradev/gh-agent-kit/issues/146)).
+
+When the CLI itself ends by a signal, its annotation gives the signal
+after the exit status, as in `exit status 137, ended by SIGKILL`, and the
+class is the classifier's.
 
 A `data` or `data.metadata` field that is not an object is ignored, as if
 it were absent, so the error's other fields decide its class.

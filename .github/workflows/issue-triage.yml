@@ -860,6 +860,146 @@ jobs:
             [ "$class" = "capacity refusal" ] || model_error_carries "$class" || return 0
             printf '%s\n' "$class"
           }
+          # The runner ends a step by signalling the step's shell alone, when
+          # the job is cancelled (its time limit included) or the runner is
+          # shutting down: SIGINT, then SIGTERM 7.5 s later, then a kill
+          # 2.5 s after that (actions/runner, src/Runner.Sdk/
+          # ProcessInvoker.cs, read 2026-12-09). Two runs on 2026-12-06
+          # ended so, on the runner's "received a shutdown signal", at exit
+          # status 143 with no annotation of their own (#146). bash runs a
+          # trap only once the command in the foreground has ended, so a
+          # model step runs its long commands (the CLI, the scan's message,
+          # a carry-on's wait) through model_wait, which a trapped signal
+          # ends at once, and sets model_traps once the model is to run.
+
+          # model_wait CMD...: CMD in the background, in a process group of
+          # its own (bash job control, on only while it starts), waited
+          # for; its status is model_wait's. Redirect the call to redirect
+          # CMD; it does not get model_traps' copy of the step's output. A shell function as CMD runs its last command through
+          # $model_exec (exec while it starts, so that a command that makes a
+          # process group of its own, as timeout does, is the group's
+          # leader and model_stop reaches it). The group's id is in
+          # model_pid while it runs; model_last is the background command
+          # before it, so that a signal between the start and model_pid
+          # still finds the group in $!.
+          model_wait() {
+            local status=0
+            model_last=${!:-}
+            model_exec=exec
+            set -m
+            "$@" 8>&- &
+            model_pid=$!
+            set +m
+            model_exec=""
+            wait "$model_pid" || status=$?
+            model_pid=""
+            unset model_last
+            return "$status"
+          }
+
+          # model_tree PID: PID's descendants, one a line.
+          model_tree() {
+            local kid
+            for kid in $(pgrep -P "$1" 2>/dev/null || true); do
+              echo "$kid"
+              model_tree "$kid"
+            done
+          }
+
+          # model_end PID...: SIGTERM to the process group each PID leads,
+          # or to the PID alone when it leads none, then SIGKILL to what is
+          # left of them after 3 s in all, well inside the 7.5 s the runner
+          # gives between its two signals, under load too; nothing for one
+          # that is gone. Then
+          # SIGKILL to the process groups their descendants lead, as they
+          # were before the SIGTERM and before the SIGKILL: OpenCode starts
+          # its tools' processes in groups of their own, which it stops
+          # itself on SIGTERM but not when it is killed. A descendant in the
+          # step's own group (a child of the scan's server, which the server
+          # can leave behind) is killed by its pid; any other only through
+          # the group it leads, so a descendant that has gone leaves nothing
+          # a reused pid could be.
+          model_end() {
+            local pid i kids="" targets="" alive own
+            for pid in "$@"; do
+              [ -n "$pid" ] || continue
+              kids="$kids $(model_tree "$pid")"
+              if kill -TERM -- "-$pid" 2>/dev/null; then
+                targets="$targets -$pid"
+              elif kill -TERM -- "$pid" 2>/dev/null; then
+                targets="$targets $pid"
+              fi
+            done
+            [ -n "$targets" ] || return 0
+            for ((i = 0; i < 30; i++)); do
+              alive=""
+              for pid in $targets; do
+                if kill -0 -- "$pid" 2>/dev/null; then alive="$alive $pid"; fi
+              done
+              [ -n "$alive" ] || break
+              sleep 0.1
+            done
+            for pid in $targets; do
+              kids="$kids $(model_tree "${pid#-}")"
+              kill -KILL -- "$pid" 2>/dev/null || true
+            done
+            own=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
+            for pid in $kids; do
+              kill -KILL -- "-$pid" 2>/dev/null || true
+              if [ -n "$own" ] && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$own" ]; then
+                kill -KILL -- "$pid" 2>/dev/null || true
+              fi
+            done
+          }
+
+          # model_stop: model_end on model_wait's group, which holds the CLI
+          # and what it started, and on model_also, a step's other model
+          # process (the scan's server), under the one deadline; nothing
+          # when none runs.
+          model_stop() {
+            local pid=${model_pid:-}
+            if [ -z "$pid" ] && [ -n "${model_last+set}" ] && [ "${!:-}" != "$model_last" ]; then pid=$!; fi
+            model_pid=""
+            model_end "$pid" "${model_also:-}"
+          }
+
+          # model_traps: on SIGINT or SIGTERM the step stops model_wait's
+          # command, prints one annotation that names the signal and the
+          # class runner shutdown or cancel, and exits with 128 plus the
+          # signal's number; a step's EXIT trap still runs after it. A
+          # second signal (the runner's SIGTERM after its SIGINT) is
+          # ignored meanwhile, so that it cannot cut that short. The
+          # annotation goes to a copy of the step's output, file descriptor
+          # 8, made here: the signal can come while model_wait's output is
+          # redirected to a file. A signal that comes while workflow
+          # commands are stopped would leave the annotation as plain text,
+          # so the step's last token (stop, as every step names it) is
+          # printed first: after a block has ended it is a plain line, which
+          # the runner prints masked.
+          model_traps() {
+            exec 8>&1
+            trap 'model_stopped SIGINT 130' INT
+            trap 'model_stopped SIGTERM 143' TERM
+          }
+          model_stopped() {
+            trap '' INT TERM
+            model_stop
+            [ -z "${stop:-}" ] || echo "::$stop::" >&8
+            echo "::error::the step was stopped by $1, which the runner sends when it shuts down or the job is cancelled; cause: runner shutdown or cancel" >&8
+            exit "$2"
+          }
+
+          # model_signal STATUS: ", ended by SIG<name>" when STATUS is 128
+          # plus a signal's number (143 is SIGTERM, 137 SIGKILL), as bash
+          # gives for a command a signal ended; nothing otherwise.
+          model_signal() {
+            local name
+            case $1 in '' | *[!0-9]*) return 0 ;; esac
+            [ "$1" -gt 128 ] && [ "$1" -le 192 ] || return 0
+            name=$(kill -l "$(($1 - 128))" 2>/dev/null) || return 0
+            case $name in '' | *[!A-Z0-9+-]*) return 0 ;; esac
+            printf ', ended by SIG%s' "${name#SIG}"
+          }
           GUARD
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB needs bubblewrap on Linux, or Claude
       # Code exits at startup (anthropics/claude-code#96664, open 2026-10-21).
@@ -1022,10 +1162,11 @@ jobs:
           # The workflow's classifier (see "Write the model-error
           # classifier"), before the model runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           # The CLI, its answer in RESULT and its exit status in status.
           run_claude() {
             status=0
-            /opt/agent-kit/claude -p "$PROMPT" \
+            model_wait /opt/agent-kit/claude -p "$PROMPT" \
               --output-format json \
               --model "$KIT_TRIAGE_MODEL" \
               "${effort[@]}" \
@@ -1051,11 +1192,12 @@ jobs:
           retry=$(claude_retry_class "$RESULT" "$status")
           if [ -n "$retry" ]; then
             echo "::warning::Claude Code's run ended in error in its first turn with nothing posted ($retry), so it runs once more in 60 s"
-            sleep 60
+            model_wait sleep 60
             run_claude
           fi
-          if [ ! -s "$RESULT" ]; then
-            echo "::error::Claude Code exited with status $status and no result; cause: other"
+          # A result cut off (a CLI killed as it wrote it) is none either.
+          if [ ! -s "$RESULT" ] || ! jq empty "$RESULT" >/dev/null 2>&1; then
+            echo "::error::Claude Code exited with status $status$(model_signal "$status") and no result; cause: other"
             exit 1
           fi
           # The result object (a stream would be an array; keep the last result).
@@ -1083,7 +1225,7 @@ jobs:
             exit 1
           fi
           if [ "$status" -ne 0 ] || [ "$(jq -r '.is_error' <<<"$result")" != "false" ] || [ "$(jq -r '.subtype' <<<"$result")" != "success" ]; then
-            echo "::error::Claude Code's run ended in error (exit status $status); cause: $(model_error_class <<<"$result")"
+            echo "::error::Claude Code's run ended in error (exit status $status$(model_signal "$status")); cause: $(model_error_class <<<"$result")"
             exit 1
           fi
       # OpenCode's grep and glob tools take a path inside the checkout and
@@ -1199,7 +1341,7 @@ jobs:
           oc() {
             local config=$1
             shift
-            HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+            ${model_exec:-} env HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
               XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state" \
               OPENCODE_CONFIG_CONTENT="$config" \
               OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_PURE=1 OPENCODE_DISABLE_CLAUDE_CODE=1 \
@@ -1211,9 +1353,13 @@ jobs:
           # The model's entry in the pinned CLI's own model list (no newer
           # list is fetched), and the effort level as one of its variants:
           # OpenCode runs a variant the model lacks without any, silently.
+          # The workflow's classifier and its signal handling (see "Write
+          # the model-error classifier"), before the CLI first runs.
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
           list=$(jq -cn '{provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}"}}}}')
           listed=0
-          oc "$list" models opencode-go --verbose > "$RUNNER_TEMP/opencode-models" \
+          model_wait oc "$list" models opencode-go --verbose > "$RUNNER_TEMP/opencode-models" \
             2> "$RUNNER_TEMP/opencode-models-stderr" || listed=$?
           if [ "$listed" -ne 0 ]; then
             tail -n 20 "$RUNNER_TEMP/opencode-models-stderr" >&2
@@ -1263,7 +1409,6 @@ jobs:
           # it. A refused key, no credit, an unknown model and any other
           # error fail at once. A wait that no longer fits stops the run on
           # the time budget.
-          . "$RUNNER_TEMP/model-error-guard.sh"
           started=${AGENT_KIT_STARTED:-$(date +%s)}
           [ -n "${AGENT_KIT_STARTED:-}" ] || [ -z "${GITHUB_ENV:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
           reserve=300
@@ -1278,7 +1423,7 @@ jobs:
           text=$PROMPT
           while :; do
             status=0
-            oc "$run_config" run --print-logs --format json -m "opencode-go/$KIT_TRIAGE_MODEL" "${variant[@]}" "${resume[@]}" "$text" \
+            model_wait oc "$run_config" run --print-logs --format json -m "opencode-go/$KIT_TRIAGE_MODEL" "${variant[@]}" "${resume[@]}" "$text" \
               > "$RUNNER_TEMP/opencode-attempt.jsonl" 2> "$RUNNER_TEMP/opencode-stderr" || status=$?
             # One JSON event a line; anything else on stdout is left out.
             jq -cR 'fromjson? | objects' "$RUNNER_TEMP/opencode-attempt.jsonl" > "$RUNNER_TEMP/opencode-attempt-events.jsonl"
@@ -1317,7 +1462,7 @@ jobs:
                 break
               fi
               echo "::warning::OpenCode Go's request failed ($cause), so the run carries on in the same session in $delay s (carry-on $carried of 3)"
-              sleep "$delay"
+              model_wait sleep "$delay"
               run_config=$(jq -c --argjson steps "$left" '.agent.build.steps = $steps' <<<"$config")
               resume=(--session "$session")
               text="OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again."
@@ -1333,7 +1478,7 @@ jobs:
               break
             fi
             echo "::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in $delay s (refusal $refusals in a row)"
-            sleep "$delay"
+            model_wait sleep "$delay"
             run_config=$(jq -c --argjson steps "$left" '.agent.build.steps = $steps' <<<"$config")
             resume=(--session "$session")
             text="OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again."
@@ -1354,7 +1499,7 @@ jobs:
               tail -n 50 "$RUNNER_TEMP/opencode-stderr" | awk 1
               echo "::$stop::"
             fi
-            echo "::error::OpenCode exited with status $status and no events; cause: other"
+            echo "::error::OpenCode exited with status $status$(model_signal "$status") and no events; cause: other"
             exit 1
           fi
           summary=$(jq -s --slurpfile last "$RUNNER_TEMP/opencode-attempt-events.jsonl" '{
@@ -1390,7 +1535,7 @@ jobs:
             echo "OpenCode's log (its stderr), the last 50 lines:"
             tail -n 50 "$RUNNER_TEMP/opencode-stderr" | awk 1
             echo "::$stop::"
-            echo "::error::OpenCode's run ended in error (exit status $status); cause: ${stopped:-$cause}"
+            echo "::error::OpenCode's run ended in error (exit status $status$(model_signal "$status")); cause: ${stopped:-$cause}"
             exit 1
           fi
           if [ "$(jq -r '.steps' <<<"$summary")" -ge "$KIT_TRIAGE_MAX_TURNS" ]; then

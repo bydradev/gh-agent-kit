@@ -8,6 +8,18 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### A model step the runner stops (2026-12-09)
+
+[#146](https://github.com/bydradev/gh-agent-kit/issues/146): the two
+exit-143 failures of 2026-12-06 were the GitHub-hosted runner shutting
+down, not the model's CLI. The runner logged `The runner has received a
+shutdown signal` just before the exit code, a line the check-run
+annotations leave out. Each model step now stops its CLI when the runner
+signals it, and annotates `cause: runner shutdown or cancel`
+(`docs/setup.md`, *When a model run fails*). That annotation has not yet
+been seen on a real shutdown, so check the next one's log. An automatic
+re-run is [#184](https://github.com/bydradev/gh-agent-kit/issues/184).
+
 ### Skipping OpenCode's plugin install (2026-12-07)
 
 [#153](https://github.com/bydradev/gh-agent-kit/issues/153): every
