@@ -261,7 +261,7 @@ exit 0;
 // EARLY_EXIT). Every call is recorded
 // in dir/opencode-calls.jsonl with its arguments, environment, working
 // directory, home and, for serve, the working tree; every request to the
-// server too.
+// server too. tests/security-scan-local.test.mjs uses it; tests/scan-opencode.test.mjs keeps a copy of its own.
 export function opencodeServerStub(dir, { models = MODELS, answers, session, version = "1.19.3", modelsError = "Error: no provider\n", exportError = "", exportSignal = null, log: logLine = "", early = false }) {
   const spec = path.join(dir, "opencode-spec.json");
   fs.writeFileSync(spec, JSON.stringify({ models, answers: [answers].flat(), session, version, modelsError, exportError, exportSignal, logLine, early }));

@@ -1467,6 +1467,16 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
     assert.ok(at < script.indexOf("\nprogress_start\n"), step);
     const trap = script.search(/^trap /m);
     assert.ok(trap !== -1 && at < trap, step);
+    const me = '. "$RUNNER_TEMP/model-error-guard.sh"';
+    assert.equal(script.split(`\n${me}\n`).length, 2, step);
+    assert.ok(script.indexOf(me) < trap, step);
+    if (source === "opencode") {
+      const pc = '. "$RUNNER_TEMP/public-content-guard.sh"';
+      const pcAt = script.indexOf(pc);
+      assert.notEqual(pcAt, -1, step);
+      const clear = script.indexOf("\ntrap - EXIT\n");
+      assert.ok(clear !== -1 && clear < pcAt, step);
+    }
     assert.ok(script.includes(`\nprogress_source=${source}\n`), step);
     assert.equal(stepPhase(step), phase);
     assert.ok(text.indexOf("name: Write the progress reporter\n") < text.indexOf(`name: ${step}\n`), step);
