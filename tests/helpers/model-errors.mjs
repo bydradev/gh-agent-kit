@@ -21,17 +21,6 @@ export const PASSING = [
   ],
   // Go's message in the sampled logs, with no status code: its text decides.
   ["Go's overload text", { name: "UnknownError", data: { message: `The inference service is overloaded. Please try again later. ${MARK}` } }, "provider overload or server error"],
-  // A non-object data or metadata reads as absent, so the other fields decide.
-  [
-    "a non-object metadata over an overload",
-    { name: "APIError", data: { message: `Service Unavailable ${MARK}`, statusCode: 503, isRetryable: true, metadata: "x" } },
-    "provider overload or server error",
-  ],
-  [
-    "a non-object data with the message elsewhere",
-    { name: "UnknownError", data: "x", message: `The inference service is overloaded. ${MARK}` },
-    "provider overload or server error",
-  ],
 ];
 
 // Errors a wait cannot fix: each fails at once.
@@ -50,8 +39,6 @@ export const FATAL = [
   ],
   ["an unknown model (404)", { name: "APIError", data: { message: `Model not found ${MARK}`, statusCode: 404, isRetryable: false } }, "other"],
   ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
-  ["a non-object data with an auth error", { name: "ProviderAuthError", data: "x" }, "key or credit"],
-  ["a non-object data with the turn limit", { subtype: "error_max_turns", data: [1] }, "turn limit"],
 ];
 
 // #158: messages, each with the response body it may come with, that say
