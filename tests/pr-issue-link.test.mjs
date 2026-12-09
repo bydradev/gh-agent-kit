@@ -51,6 +51,8 @@ test("a closing keyword before an issue passes, in each form GitHub links", (t) 
     "See <span title=\"<!--\">label</span>.\n\nCloses #12",
     "[Example](https://example.com \"<!--\")\n\nCloses #12",
     "See <span title='<!--'>label</span>.\n\nCloses #12",
+    "[Example](https://example.com '<!--')\n\nCloses #12",
+    "[Example](https://example.com (<!--))\n\nCloses #12",
   ]) {
     const r = check(t, body);
     assert.equal(r.status, 0, `${JSON.stringify(body)}: ${r.stdout}${r.stderr}`);
