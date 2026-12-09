@@ -310,7 +310,7 @@ jobs:
                   if (c == "`" || c == "~") while (substr(l, n + 1, 1) == c) n++
                   if (n >= 3 && !(c == "`" && index(substr(l, n + 1), "`"))) { fence = 1; fc = c; fl = n; continue }
                 }
-                if (htmlblock && $0 ~ /^[ \t]*$/) htmlblock = 0
+                if (htmlblock == 1 && htmltag == "" && $0 ~ /^[ \t]*$/) htmlblock = 0
                 if (htmlblock == 1 && htmltag != "" && index(tolower($0), "</" htmltag)) htmlblock = 0
                 if (!htmlblock && !incomment) {
                   l = $0
@@ -325,7 +325,8 @@ jobs:
                     if (htmlblock == 1 && htmltag != "" && index(tolower(l), "</" htmltag)) htmlblock = 0
                   }
                 }
-                out = ""
+                out = carry
+                carry = ""
                 rest = $0
                 while (rest != "") {
                   if (incomment) {
@@ -349,8 +350,32 @@ jobs:
                       }
                       if (lt) {
                         dq = 0
-                        for (x = lt + 1; x < p; x++) if (substr(rest, x, 1) == "\"") dq++
+                        sq = 0
+                        for (x = lt + 1; x < p; x++) {
+                          c2 = substr(rest, x, 1)
+                          if (c2 == "\"") dq++
+                          if (c2 == "\047") sq++
+                        }
                         gt = index(substr(rest, p), ">")
+                        if ((dq % 2 || sq % 2) && gt && substr(rest, lt + 1, 1) ~ /[A-Za-z\/!?]/) {
+                          out = out substr(rest, 1, p + gt - 1)
+                          rest = substr(rest, p + gt)
+                          continue
+                        }
+                      }
+                      # A quoted title of a Markdown link may hold "<!--".
+                      lp = 0
+                      x = p - 1
+                      while (x >= 1) {
+                        c2 = substr(rest, x, 1)
+                        if (c2 == ")") break
+                        if (c2 == "(") { lp = x; break }
+                        x--
+                      }
+                      if (lp && substr(rest, lp - 1, 1) == "]") {
+                        dq = 0
+                        for (x = lp + 1; x < p; x++) if (substr(rest, x, 1) == "\"") dq++
+                        gt = index(substr(rest, p), ")")
                         if (dq % 2 && gt) {
                           out = out substr(rest, 1, p + gt - 1)
                           rest = substr(rest, p + gt)
@@ -405,8 +430,10 @@ jobs:
                     incomment = 1
                   }
                 }
-                print out
+                if (incomment) carry = out
+                else print out
               }
+              if (carry != "") print carry
             }
           ' <<< "$body")
           name='[A-Za-z0-9_.-]+'
