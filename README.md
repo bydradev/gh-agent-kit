@@ -3,15 +3,17 @@
 GitHub Issues as the backlog for coding agents, with AI triage, pull
 request review and security scanning in GitHub Actions.
 
-The kit is five GitHub Actions workflows, an MCP server, five skills, issue
-forms, a label script and the *Work tracking* rules for your `AGENTS.md`.
+The kit is five GitHub Actions workflows, an MCP server, five skills, the
+local security scan command, issue forms, a label script and the *Work
+tracking* rules for your `AGENTS.md`.
 `install.sh` copies them into your repository as plain files, pinned to a
 commit of this one, so you review them like any other change. Until a
 setting turns a workflow on, it runs only a short settings check.
 
 The kit was extracted from a working pilot and ships as tagged releases.
-It runs on GitHub-hosted Ubuntu runners; [How it runs](#how-it-runs) says
-which program and which model each workflow uses.
+Its workflows run on GitHub-hosted Ubuntu runners; [How it runs](#how-it-runs)
+says which program and which model each workflow uses. The local security
+scan runs on your own macOS or Linux checkout.
 
 ## What you get
 
@@ -189,7 +191,9 @@ In the review and triage runs the model has no shell, no file writes, no
 network, no subagents and no scheduling, worktree or messaging tools. Its
 GitHub reads and writes are named tools of the kit's MCP server, which
 limits writes to the one issue or pull request the run is for and refuses
-a review's writes once the head moves. The reviewer may also file up to
+a review's writes once the pull request changes under the run (closed, back
+in draft, retargeted, a new head, or a base move that changes its diff:
+[`docs/setup.md`](docs/setup.md#reads-and-writes)). The reviewer may also file up to
 five backlog issues for findings outside the change, and the sweep only
 dispatches triage runs. The scan's model has no GitHub access at all: it
 reads the checkout and the diff the workflow wrote, and the workflow posts
@@ -215,6 +219,8 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
 - An Anthropic API key with credit (or an OpenCode Go key for the review,
   the scan and triage), `git` for the install and `gh` for the label
   script.
+- For the local security scan, on your own machine: Node, `git` 2.41 or
+  later, `gh`, the pinned Claude Code or OpenCode CLI, and a provider key.
 
 ## Documentation
 

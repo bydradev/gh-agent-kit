@@ -49,6 +49,7 @@
 // base's public-content check passes its text, and exits 0 when it posted
 // and 3 when it did not. The kit's setup guide (docs/setup.md, "The local
 // security scan") says when a result may stand in for the hosted scan.
+// `post --dry-run` prints the comment and exits 0 without posting.
 //
 // The workflow's steps this follows are named where each part is. The
 // workflow is not changed to share this code; tests in
@@ -1295,18 +1296,14 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : null);
 
 // model_error_class: the class of an error, OpenCode's error object or
-// Claude Code's result (any other value is {}). jq's ? catches only the
-// last step of a path, so $e.data.metadata.code? fails the program on a
-// data that is not an object, and the class is then other; an APIError
-// whose metadata is not an object makes jq's test empty, which is other
-// too, as is a data that is not an object where isRetryable is read.
+// Claude Code's result (any other value is {}). A data or metadata field
+// that is not an object reads as absent, as the workflows' jq normalizes it,
+// so an APIError with a non-object metadata falls through to the text checks.
 export function modelErrorClass(value) {
   const e = isObject(value) ? value : {};
-  const data = own(e, "data");
-  if (data !== null && !isObject(data)) return "other";
-  const d = data ?? {};
+  const d = isObject(own(e, "data")) ? own(e, "data") : {};
   const meta = own(d, "metadata");
-  const metaCode = meta === null ? null : isObject(meta) ? own(meta, "code") : undefined;
+  const metaCode = isObject(meta) ? own(meta, "code") : null;
   const errors = own(e, "errors");
   const text = [
     own(d, "message"),
@@ -1335,7 +1332,6 @@ export function modelErrorClass(value) {
   if (code !== null && code >= 500) return OVERLOAD;
   if (code !== null) return "other";
   if (name === "APIError") {
-    if (metaCode === undefined) return "other";
     if (TRANSPORT.includes(metaCode) && retryable !== false && !allowance) return OVERLOAD;
   }
   if (ERROR_RE.apiKey.test(text)) return "key or credit";

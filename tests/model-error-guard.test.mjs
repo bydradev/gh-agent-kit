@@ -288,3 +288,10 @@ test("state_closed: absent is false, a parseable object is its closed, a cut fil
   assert.equal(closed('{"closed":false,"report":true}'), "false");
   for (const cut of ["{", "", "[]", "null"]) assert.equal(closed(cut), "true", JSON.stringify(cut));
 });
+
+test("a non-object data or metadata is classed by the other fields", (t) => {
+  assert.equal(classOf(t, { name: "ProviderAuthError", data: "x" }), "key or credit");
+  assert.equal(classOf(t, { subtype: "error_max_turns", data: [1] }), "turn limit");
+  assert.equal(classOf(t, { name: "APIError", data: { message: "Service Unavailable", statusCode: 503, isRetryable: true, metadata: "x" } }), "provider overload or server error");
+  assert.equal(classOf(t, { name: "UnknownError", data: "x", message: "The inference service is overloaded." }), "provider overload or server error");
+});
