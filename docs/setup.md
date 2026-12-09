@@ -783,9 +783,10 @@ allows (all read 2026-10-26 unless a date is given):
   row (the seconds the refusal names when they are more, an hour at most). A refusal after
   a step was served starts the row again, so a long run that makes
   progress between refusals is not ended by them. The run carries on
-  while the wait fits in the job's time limit, counted from the start of
-  the job's first OpenCode step and less five minutes for the steps around
-  it; past that, the refusal fails the step with a warning that says so.
+  while the wait fits in the job's time limit, counted from the start the
+  workflow records (the review's first step; triage's and the scan's
+  first OpenCode step), less five minutes for the steps after the model
+  step; past that, the refusal fails the step with a warning that says so.
   The refused step is left out of what the model is sent next, and the
   steps before it stay.
   - The review and triage carry on in a new CLI process, with the steps
@@ -851,7 +852,7 @@ allows (all read 2026-10-26 unless a date is given):
   No skill names a verdict for an incomplete review; the message names
   those, as `review-guidelines` defines them. It is asked only once; only
   with three steps or more left (with three, it has none to read and can
-  only post); and only while the job's time limit less the same
+  only post); and only while the review job's time limit less the same
   five-minute reserve as the carry-on has time left (a warning says when
   either is short). The ask runs under `timeout` for that time, so it
   uses little of the reserve: only `timeout`'s 10-second grace before it
