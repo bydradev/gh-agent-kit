@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.11.4](https://github.com/bydradev/gh-agent-kit/compare/v0.11.3...v0.11.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* class an error by its other fields when data is no object ([#180](https://github.com/bydradev/gh-agent-kit/issues/180)) ([007a84a](https://github.com/bydradev/gh-agent-kit/commit/007a84ab11141e182099fde0b924f6d23ec2f60d))
+* count scan records at the window's end and report partial reads ([#182](https://github.com/bydradev/gh-agent-kit/issues/182)) ([816cdd1](https://github.com/bydradev/gh-agent-kit/commit/816cdd1b3c7ebc5bce296ac45a2cddd49f883a84))
+* count the review's time budget from the job's start ([#183](https://github.com/bydradev/gh-agent-kit/issues/183)) ([54dc417](https://github.com/bydradev/gh-agent-kit/commit/54dc4171d9c81311ff631b76c30e2738e0928d5c))
+* drop the unused binding that fails a Next.js target's lint ([#190](https://github.com/bydradev/gh-agent-kit/issues/190)) ([7f2419c](https://github.com/bydradev/gh-agent-kit/commit/7f2419c2df11ff0e725ebada8c21eb9ccf9f255b))
+* fail the issue link after an unclosed HTML comment ([#179](https://github.com/bydradev/gh-agent-kit/issues/179)) ([5d7c779](https://github.com/bydradev/gh-agent-kit/commit/5d7c779da8d91ea2586b0602687b5149c2bc64eb))
+* replace the run state file whole and fail safe on a cut one ([d398f84](https://github.com/bydradev/gh-agent-kit/commit/d398f84ad52bc305a71d5f11fc8342e320f0516a))
+* replace the run state file whole and fail safe on a cut one ([#176](https://github.com/bydradev/gh-agent-kit/issues/176)) ([d398f84](https://github.com/bydradev/gh-agent-kit/commit/d398f84ad52bc305a71d5f11fc8342e320f0516a))
+* source the scan guards before the EXIT trap ([#181](https://github.com/bydradev/gh-agent-kit/issues/181)) ([0f49b81](https://github.com/bydradev/gh-agent-kit/commit/0f49b8193f1eef742ba1651c354269f33492c342))
+* stop the model and say so when the runner signals a model step ([#185](https://github.com/bydradev/gh-agent-kit/issues/185)) ([25ffe9b](https://github.com/bydradev/gh-agent-kit/commit/25ffe9bebc467b0278e4179d8e9ecea7a1873c71))
+
 ## [0.11.3](https://github.com/bydradev/gh-agent-kit/compare/v0.11.2...v0.11.3) (2026-12-08)
 
 
