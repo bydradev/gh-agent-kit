@@ -1592,10 +1592,16 @@ jobs:
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.
           password=$(openssl rand -hex 32)
+          # Its own process group (bash job control), so a CLI that ends its
+          # group cannot take the step's shell with it, and the step's signal
+          # can stop the whole group.
+          set -m
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          trap 'progress_stop; kill "$server" 2>/dev/null || true' EXIT
+          set +m
+          trap 'progress_stop; kill -TERM -- -"$server" 2>/dev/null || kill "$server" 2>/dev/null || true' EXIT
+          trap 'kill -TERM -- -"$server" 2>/dev/null || true; exit 143' TERM INT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
@@ -2126,10 +2132,14 @@ jobs:
           # own. A plain command, not oc, so that $! is the server itself
           # and the kill below stops it.
           password=$(openssl rand -hex 32)
+          # Its own process group (bash job control), as in the scan step.
+          set -m
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 > "$RUNNER_TEMP/opencode-serve.log" 2>&1 &
           server=$!
-          trap 'progress_stop; kill "$server" 2>/dev/null || true' EXIT
+          set +m
+          trap 'progress_stop; kill -TERM -- -"$server" 2>/dev/null || kill "$server" 2>/dev/null || true' EXIT
+          trap 'kill -TERM -- -"$server" 2>/dev/null || true; exit 143' TERM INT
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-serve.log" || true)
