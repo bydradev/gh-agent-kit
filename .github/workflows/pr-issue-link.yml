@@ -349,15 +349,19 @@ jobs:
                         x--
                       }
                       if (lt) {
-                        dq = 0
-                        sq = 0
+                        # Is the opener inside a quoted attribute value?
+                        inq = 0
                         for (x = lt + 1; x < p; x++) {
                           c2 = substr(rest, x, 1)
-                          if (c2 == "\"") dq++
-                          if (c2 == "\047") sq++
+                          if (inq) { if (c2 == inq) inq = 0 }
+                          else if (c2 == "\"" || c2 == "\047") {
+                            y = x - 1
+                            while (y > lt && (substr(rest, y, 1) == " " || substr(rest, y, 1) == "\t")) y--
+                            if (substr(rest, y, 1) == "=") inq = c2
+                          }
                         }
                         gt = index(substr(rest, p), ">")
-                        if ((dq % 2 || sq % 2) && gt && substr(rest, lt + 1, 1) ~ /[A-Za-z\/!?]/) {
+                        if (inq && gt && substr(rest, lt + 1, 1) ~ /[A-Za-z]/) {
                           out = out substr(rest, 1, p + gt - 1)
                           rest = substr(rest, p + gt)
                           continue

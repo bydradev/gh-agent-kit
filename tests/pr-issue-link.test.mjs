@@ -121,6 +121,7 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
     "They wrote \"a < b\" <!-- Closes #12 -->",
     "[Example](see https://example.com/don't <!-- Closes #12 --> )",
     "<div>\n[Example](https://example.com \"<!-- Closes #12 -->\")\n</div>",
+    "See <span \" <!-- Closes #12 -->",
     "<!-- hint\nNo issue: a typo",
   ]) {
     const r = check(t, body);
