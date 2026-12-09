@@ -266,6 +266,20 @@ jobs:
               if (l ~ /^([-*_] ?){3,}$/) return 0
               return 1
             }
+            # The next k for which tok starts at an unescaped character: a
+            # backslash before it makes it text, an even run does not.
+            function unescaped(s, tok,    from, k, b) {
+              from = 1
+              while (1) {
+                k = index(substr(s, from), tok)
+                if (!k) return 0
+                k = from + k - 1
+                b = 0
+                while (k - b - 1 >= 1 && substr(s, k - b - 1, 1) == "\\") b++
+                if (b % 2 == 0) return k
+                from = k + 1
+              }
+            }
             { lines[NR] = $0 }
             END {
               for (i = 1; i <= NR; i++) {
@@ -298,17 +312,9 @@ jobs:
                     rest = substr(rest, p + 3)
                     incomment = 0
                   } else {
-                    p = index(rest, "<!--")
-                    q = index(rest, "`")
+                    p = unescaped(rest, "<!--")
+                    q = unescaped(rest, "`")
                     if (q && (!p || q < p)) {
-                      b = 0
-                      while (q - b - 1 >= 1 && substr(rest, q - b - 1, 1) == "\\") b++
-                      if (b % 2) {
-                        # An escaped backtick is text, not a delimiter.
-                        out = out substr(rest, 1, q)
-                        rest = substr(rest, q + 1)
-                        continue
-                      }
                       e = coderun(rest, q)
                       if (!e) {
                         # A code span may cross line endings, not a blank line.
