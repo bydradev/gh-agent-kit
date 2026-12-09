@@ -49,6 +49,7 @@
 // base's public-content check passes its text, and exits 0 when it posted
 // and 3 when it did not. The kit's setup guide (docs/setup.md, "The local
 // security scan") says when a result may stand in for the hosted scan.
+// `post --dry-run` prints the comment and exits 0 without posting.
 //
 // The workflow's steps this follows are named where each part is. The
 // workflow is not changed to share this code; tests in
