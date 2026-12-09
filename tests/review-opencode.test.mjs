@@ -689,6 +689,11 @@ test("pr-review.yml, Run the review on OpenCode: a run closed on a private name 
   assert.equal(empty.status, 1);
   assert.ok(!empty.stdout.includes(LOG_LINE));
   assert.match(empty.stdout, /^OpenCode's log: \(withheld: the run closed on a private repository name\)$/m);
+  // A cut state file is the closed case too, and says so.
+  const cut = run(t, { state: "{" });
+  assert.equal(cut.status, 1);
+  assert.match(cut.stdout, /^result: \(withheld: the run closed on a private repository name\)$/m);
+  assert.match(cut.stderr, /the run state file .* could not be read; treating the run as closed/);
 });
 
 test("pr-review.yml, Run the review on OpenCode: the server gets the public-content check and the names file", (t) => {

@@ -833,7 +833,7 @@ jobs:
             if jq -e 'type == "object"' "$1" >/dev/null 2>&1; then
               jq -r '.closed == true' "$1"
             else
-              echo "::warning::the run state file $1 could not be read; treating the run as closed"
+              echo "::warning::the run state file $1 could not be read; treating the run as closed" >&2
               echo true
             fi
           }

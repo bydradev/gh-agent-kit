@@ -286,5 +286,5 @@ test("state_closed: absent is false, a parseable object is its closed, a cut fil
   assert.equal(closed("{}"), "false");
   assert.equal(closed('{"closed":true}'), "true");
   assert.equal(closed('{"closed":false,"report":true}'), "false");
-  for (const cut of ["{", "", "[]", "null"]) assert.match(closed(cut), /true$/, JSON.stringify(cut));
+  for (const cut of ["{", "", "[]", "null"]) assert.equal(closed(cut), "true", JSON.stringify(cut));
 });
