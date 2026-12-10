@@ -603,10 +603,11 @@ jobs:
     concurrency:
       group: pr-review-${{ github.event.pull_request.number || github.event.inputs.pr }}
       # With the timeout as a repository variable the settings job is
-      # skipped, so a push is not filtered before this job starts: it must
-      # not cancel a review in flight that it may then leave unreplaced (a
-      # push in mode open skips once a review succeeded).
-      cancel-in-progress: ${{ github.event.action != 'edited' && (vars.KIT_REVIEW_TIMEOUT_MINUTES == '' || github.event.action != 'synchronize') }}
+      # skipped, so a push is not filtered before this job starts: in mode
+      # open (or when the mode is only in the settings file) it must not
+      # cancel a review it may then leave unreplaced. In push mode it still
+      # does, as before.
+      cancel-in-progress: ${{ github.event.action != 'edited' && (github.event.action != 'synchronize' || (vars.KIT_REVIEW_MODE != '' && vars.KIT_REVIEW_MODE != 'open')) }}
     needs: settings
     # Also when the settings job failed: the first steps then fail this
     # job (see "Fail when the settings job failed").

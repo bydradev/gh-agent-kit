@@ -3,7 +3,10 @@
 // each of its conditions true and false while the others let it decide.
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import path from "node:path";
 import { ifOf, runs } from "./helpers/expression.mjs";
+import { root } from "./helpers/server.mjs";
 
 const FILE = "pr-review.yml";
 
@@ -320,4 +323,19 @@ test("the evaluator reads expressions as GitHub does", () => {
   assert.equal(runs("startsWith('Release-Please--x', 'release-please--')", {}), true);
   assert.equal(runs("!Cancelled() && true", { status: "failure" }), true);
   assert.equal(runs("Success()", { status: "failure" }), false);
+});
+
+test("a push cancels an in-flight review only when it cannot be the one that skips", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
+  const main = text.slice(text.indexOf("\n  review:\n"));
+  const cond = main.match(/cancel-in-progress: (.*)/)[1];
+  const run = (action, mode) =>
+    runs(cond, { github: { event: { action } }, vars: { KIT_REVIEW_MODE: mode } });
+  // Open mode, or a mode only in the settings file, may skip on a push.
+  assert.equal(run("synchronize", "open"), false);
+  assert.equal(run("synchronize", ""), false);
+  // Push mode always reviews the new head, so it cancels as before.
+  assert.equal(run("synchronize", "push"), true);
+  assert.equal(run("opened", "open"), true);
+  assert.equal(run("edited", "push"), false);
 });
