@@ -502,13 +502,16 @@ jobs:
           # request changed during its review, so it left the verdict to
           # the next run) passed without a review that stands: it counts as
           # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -1278,13 +1281,16 @@ jobs:
           # request changed during its review, so it left the verdict to
           # the next run) passed without a review that stands: it counts as
           # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -1381,13 +1387,16 @@ jobs:
           # request changed during its review, so it left the verdict to
           # the next run) passed without a review that stands: it counts as
           # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0

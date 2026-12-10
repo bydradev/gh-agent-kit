@@ -456,12 +456,12 @@ function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE } = {}) {
         })),
       },
     },
-    ...runs.map(({ id, review }) => ({
+    ...runs.map(({ id, review, steps }) => ({
       match: `^api repos/acme/widgets/actions/runs/${id}/jobs `,
       json: {
         jobs: [
           { name: "pr-review settings", conclusion: "success" },
-          ...(review ? [{ name: "pr-review", conclusion: review }] : []),
+          ...(review ? [{ name: "pr-review", conclusion: review, ...(steps ? { steps } : {}) }] : []),
         ],
       },
     })),
@@ -515,6 +515,20 @@ test("a run whose review job was skipped does not stand for a review", (t) => {
   ], { reviewedBase: "c".repeat(40) });
   assert.ok(!moved.skipped, moved.stdout);
   assert.match(moved.stdout, /reviewing this head/);
+  // A review job that succeeded but skipped its model step stands for no
+  // review: the older failure is not hidden behind it.
+  const noop = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "failure", review: "failure" },
+    {
+      id: 2,
+      updated: "2026-10-26T02:00:00Z",
+      conclusion: "success",
+      review: "success",
+      steps: [{ name: "Run the review", conclusion: "skipped" }],
+    },
+  ]);
+  assert.ok(!noop.skipped, noop.stdout);
+  assert.match(noop.stdout, /concluded 'failure'; reviewing this head/);
   assert.match(none.stdout, /concluded 'none'/);
 });
 
@@ -653,4 +667,12 @@ test("the main job's timeout reads the variable, then the settings output, then 
       file,
     );
   }
+});
+
+test("the three review_conclusion copies agree", () => {
+  const text = workflow("pr-review.yml");
+  const copies = [...text.matchAll(/ {10}review_conclusion\(\) \{\n([\s\S]*?)\n {10}\}\n/g)].map((m) => m[1]);
+  assert.equal(copies.length, 3);
+  assert.equal(copies[1], copies[0]);
+  assert.equal(copies[2], copies[0]);
 });
