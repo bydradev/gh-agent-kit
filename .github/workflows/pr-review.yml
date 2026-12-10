@@ -1369,6 +1369,7 @@ jobs:
           # This workflow's file name, so the lookup cannot match a job of
           # the same name in another workflow of the repository.
           WORKFLOW_FILE: ${{ github.workflow_ref }}
+          BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
           # The conclusion of the review job in this workflow's latest
@@ -1394,12 +1395,31 @@ jobs:
             done
             echo none
           }
-          # The newest report's own head line (one base64 line per report).
-          last_head=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+          # The newest report's own head and base lines (one base64 line per
+          # report): a report against an older base does not stand for this
+          # push, whose pending base-change run it may have replaced.
+          newest=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
-            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^Head reviewed: [0-9a-f]{40}$' || true; } | head -n 1 | sed 's/^Head reviewed: //')
+            | tail -n 1)
+          last=""
+          if [ -n "$newest" ]; then
+            last=$(printf '%s' "$newest" | base64 -d 2>/dev/null | { grep -E '^(Base|Head) reviewed:' || true; })
+          fi
+          last_head=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' | head -n 1 || true)
+          last_base=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' | head -n 1 || true)
           if [ -z "$last_head" ]; then
             echo "mode open: no report, or the newest one names no head (its run failed); reviewing this head"
+            exit 0
+          fi
+          # The base branch's commit from the API, not the checkout.
+          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
+          # The server puts a zero-width space after each @ it posts; compare
+          # both sides without them, as the body-edit skip does.
+          zwsp=$(printf '\342\200\213')
+          last_base=${last_base//"$zwsp"/}
+          base_cmp=${BASE//"$zwsp"/}
+          if [ "$last_base" != "$base_cmp at $base_now" ]; then
+            echo "mode open: the last report reviewed base '$last_base', not $base_cmp at $base_now; reviewing this head"
             exit 0
           fi
           earlier=$(review_conclusion "$last_head")

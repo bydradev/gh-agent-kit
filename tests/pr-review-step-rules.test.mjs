@@ -12,6 +12,7 @@ import { runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "pr-review.yml";
 const HEAD = "a".repeat(40);
+const BASE = "b".repeat(40);
 
 // A step run with a gh stub, GITHUB_ENV read back as an object.
 function run(t, name, { rules = [], env = {}, dir = tempDir(t) } = {}) {
@@ -95,12 +96,13 @@ test("KIT_REVIEW_SKILLS must be skill names joined by commas, and is written to 
 const PUSH_SKIP = 'Skip a push in mode "open" once a review succeeded';
 const report = (login = "github-actions[bot]", heading = "## Review R1: No blocking findings") => ({
   user: { login },
-  body: `${heading}\n\nHead reviewed: ${HEAD}\n`,
+  body: `${heading}\n\nBase reviewed: main at ${BASE}\nHead reviewed: ${HEAD}\n`,
 });
 function pushSkip(t, comments, runs) {
   const r = run(t, PUSH_SKIP, {
     rules: [
       { match: "^api --paginate repos/acme/widgets/issues/7/comments ", json: comments },
+      { match: "^api --method GET repos/acme/widgets/git/ref/heads/main --jq ", json: { object: { sha: BASE } } },
       {
         match: `^api --method GET repos/acme/widgets/actions/workflows/pr-review\\.yml/runs\\?head_sha=${HEAD}&per_page=100 `,
         json: {
@@ -122,6 +124,7 @@ function pushSkip(t, comments, runs) {
       REPO: "acme/widgets",
       PR: "7",
       WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge",
+      BASE: "main",
     },
   });
   return { ...r, skipped: r.envText.includes("RUN=false") };
@@ -143,8 +146,12 @@ test("the push skip fails when it cannot list the runs or read a run's jobs", (t
     ],
   ]) {
     const r = run(t, PUSH_SKIP, {
-      rules: [{ match: "^api --paginate repos/acme/widgets/issues/7/comments ", json: [report()] }, ...rules],
-      env: { GITHUB_RUN_ID: "99", REPO: "acme/widgets", PR: "7", WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge" },
+      rules: [
+        { match: "^api --paginate repos/acme/widgets/issues/7/comments ", json: [report()] },
+        { match: "^api --method GET repos/acme/widgets/git/ref/heads/main --jq ", json: { object: { sha: BASE } } },
+        ...rules,
+      ],
+      env: { GITHUB_RUN_ID: "99", REPO: "acme/widgets", PR: "7", WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge", BASE: "main" },
     });
     assert.notEqual(r.status, 0, `${name}: ${r.stdout}`);
     assert.ok(!r.envText.includes("RUN=false"), name);

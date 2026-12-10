@@ -432,13 +432,18 @@ test("each settings job hands on every value its pass step wrote", (t) => {
 // concludes "success", so the skip steps look at the review job itself.
 const PUSH_SKIP = 'Skip a push in mode "open" once a review succeeded';
 const HEAD = "a".repeat(40);
-function pushSkip(t, runs) {
+const BASE = "b".repeat(40);
+function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE } = {}) {
   const dir = tempDir(t);
-  const report = `## Review R1: Approve\n\nHead reviewed: ${HEAD}\n`;
+  const report = `## Review R1: Approve\n\nBase reviewed: main at ${reviewedBase}\nHead reviewed: ${HEAD}\n`;
   const rules = [
     {
       match: "^api --paginate repos/acme/widgets/issues/7/comments ",
       json: [{ user: { login: "github-actions[bot]" }, body: report }],
+    },
+    {
+      match: "^api --method GET repos/acme/widgets/git/ref/heads/main --jq ",
+      json: { object: { sha: baseNow } },
     },
     {
       match: `^api --method GET repos/acme/widgets/actions/workflows/pr-review\\.yml/runs\\?head_sha=${HEAD}&per_page=100 `,
@@ -473,6 +478,7 @@ function pushSkip(t, runs) {
     REPO: "acme/widgets",
     PR: "7",
     WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge",
+    BASE: "main",
   });
   return { ...r, skipped: fs.readFileSync(envFile, "utf8").includes("RUN=false") };
 }
@@ -501,6 +507,14 @@ test("a run whose review job was skipped does not stand for a review", (t) => {
     { id: 2, updated: "2026-10-26T02:00:00Z", conclusion: "success", review: "skipped" },
   ]);
   assert.ok(!none.skipped);
+
+  // A report against an older base does not stand for a push: its pending
+  // base-change run may have been replaced.
+  const moved = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { reviewedBase: "c".repeat(40) });
+  assert.ok(!moved.skipped, moved.stdout);
+  assert.match(moved.stdout, /reviewing this head/);
   assert.match(none.stdout, /concluded 'none'/);
 });
 
