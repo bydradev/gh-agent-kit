@@ -433,9 +433,10 @@ test("each settings job hands on every value its pass step wrote", (t) => {
 const PUSH_SKIP = 'Skip a push in mode "open" once a review succeeded';
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
-function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE } = {}) {
+const TITLE = "feat: a title";
+function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE, reviewedTitle = TITLE, body = "" } = {}) {
   const dir = tempDir(t);
-  const report = `## Review R1: Approve\n\nBase reviewed: main at ${reviewedBase}\nHead reviewed: ${HEAD}\n`;
+  const report = `## Review R1: Approve\n\nCloses reviewed: none\nBase reviewed: main at ${reviewedBase}\nTitle reviewed: ${reviewedTitle}\nHead reviewed: ${HEAD}\n`;
   const rules = [
     {
       match: "^api --paginate repos/acme/widgets/issues/7/comments ",
@@ -469,6 +470,8 @@ function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE } = {}) {
   const stub = stubGh(dir, rules);
   const envFile = path.join(dir, "github-env");
   fs.writeFileSync(envFile, "");
+  const event = path.join(dir, "event.json");
+  fs.writeFileSync(event, JSON.stringify({ pull_request: { title: TITLE, body } }));
   const r = runStep(dir, stepScript("pr-review.yml", PUSH_SKIP), {
     PATH: `${stub.bin}${path.delimiter}${process.env.PATH}`,
     GH_STUB_RULES: stub.rulesFile,
@@ -479,6 +482,7 @@ function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE } = {}) {
     PR: "7",
     WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge",
     BASE: "main",
+    GITHUB_EVENT_PATH: event,
   });
   return { ...r, skipped: fs.readFileSync(envFile, "utf8").includes("RUN=false") };
 }
@@ -530,6 +534,17 @@ test("a run whose review job was skipped does not stand for a review", (t) => {
   assert.ok(!noop.skipped, noop.stdout);
   assert.match(noop.stdout, /concluded 'failure'; reviewing this head/);
   assert.match(none.stdout, /concluded 'none'/);
+  // A title or closing-reference change the report did not review reviews.
+  const title = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { reviewedTitle: "feat: another title" });
+  assert.ok(!title.skipped, title.stdout);
+  assert.match(title.stdout, /the title differs/);
+  const closes = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { body: "Closes #1" });
+  assert.ok(!closes.skipped, closes.stdout);
+  assert.match(closes.stdout, /the closing references differ/);
 });
 
 // A failed settings job must not leave the review or the scan skipped,

@@ -255,10 +255,8 @@ function readersFinding(t, text) {
 test("every reader in the table is the code's", () => {
   for (const r of GREP_READERS)
     for (const source of r.in) assert.ok(source.includes(r.as), r.as);
-  // The two edit skip copies, and the push skip, which reads the Head and
-  // Base patterns.
-  assert.equal(WORKFLOW.split("grep -E '^(Closes|Base|Title|Head) reviewed:'").length, 3);
-  assert.ok(WORKFLOW.includes("grep -E '^(Base|Head) reviewed:'"));
+  // The two edit skip copies and the push skip all read the four lines.
+  assert.equal(WORKFLOW.split("grep -E '^(Closes|Base|Title|Head) reviewed:'").length, 4);
 });
 
 // The model's text holding reviewed lines and run markers in every form a

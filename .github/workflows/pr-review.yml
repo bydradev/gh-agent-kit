@@ -1007,6 +1007,122 @@ jobs:
         run: |
           echo "::error::the settings job failed (its log names the setting and where it came from); not reviewed"
           exit 1
+      - name: Skip a body edit that changed no closing reference
+        if: github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.title == null
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          # This workflow's file name, so the lookup cannot match a job of
+          # the same name in another workflow of the repository.
+          WORKFLOW_FILE: ${{ github.workflow_ref }}
+          MODE: ${{ env.KIT_REVIEW_MODE }}
+        run: |
+          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
+          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
+          # The issue numbers a closing keyword references, in the forms
+          # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
+          refs() {
+            printf '%s' "$1" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E "s#^$repo_re\##\##I" | sort -u || true
+          }
+          # The repository name as a regex literal (a dot would match any
+          # character).
+          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
+          # --paginate runs the filter once per page, in order, so the last
+          # line is the latest report's.
+          WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
+          # The conclusion of the review job in this workflow's latest
+          # completed run on a head, other than this run, or "none". A run
+          # whose review job was skipped (the review was off, or the
+          # settings job failed) counts as none, as a skipped run does: with
+          # the settings job ahead of it, such a run concludes "success" or
+          # "failure", not "skipped". A run that ended superseded (the pull
+          # request changed during its review, so it left the verdict to
+          # the next run) passed without a review that stands: it counts as
+          # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
+          review_conclusion() {
+            local ids id conclusion
+            ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
+              --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
+            for id in $ids; do
+              conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
+              if [ "$conclusion" != skipped ]; then
+                echo "$conclusion"
+                return 0
+              fi
+            done
+            echo none
+          }
+          # The newest report alone (one base64 line per report, so a
+          # multi-line body cannot mix with another's): a report that lacks
+          # one of the four lines failed its run and must not borrow the
+          # line from an earlier report.
+          last=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
+            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
+          # The base branch's commit from the API, not the checkout: the
+          # settings job runs this script too, with no checkout. The branch
+          # name is in the path: each segment URL-encoded, the slashes kept
+          # (a name may hold a character the URL would cut it at).
+          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
+          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
+          base_reviewed=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' || true)
+          title_reviewed=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' || true)
+          # The server puts a zero-width space after each @ it posts, so a
+          # mention in the title notifies no one. Each value is compared
+          # without them, once taken from its line, on both sides: the
+          # title or base branch may hold one already.
+          zwsp=$(printf '\342\200\213')
+          base_reviewed=${base_reviewed//"$zwsp"/}
+          title_reviewed=${title_reviewed//"$zwsp"/}
+          base_cmp=${BASE//"$zwsp"/}
+          title_now=${TITLE//"$zwsp"/}
+          # A title may hold leading or trailing whitespace the report's
+          # line cannot show; trim both sides before comparing.
+          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
+          if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
+            echo "no earlier report records what it reviewed against; reviewing"
+          elif [ "$head_reviewed" != "$HEAD" ] && [ "$MODE" != "open" ]; then
+            echo "the head is $HEAD but the last report reviewed $head_reviewed (that review may have failed); reviewing"
+          elif [ "$base_reviewed" != "$base_cmp at $base_now" ]; then
+            echo "the base is $BASE at $base_now but the last report reviewed against $base_reviewed; reviewing"
+          elif [ "$title_reviewed" != "$title_now" ]; then
+            echo "the title differs from the one the last report reviewed; reviewing"
+          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
+            echo "the closing references differ from the ones the last report reviewed; reviewing"
+          else
+            # The latest completed run of this workflow on the reviewed
+            # head, other than this one (a dispatched run has the dispatch
+            # ref as its head, so it counts as none). In mode "open" a later head is not
+            # reviewed on a push, so an edit must not review it either: the
+            # last report's head is the one whose run has to have succeeded.
+            lookup=$HEAD
+            if [ "$head_reviewed" != "$HEAD" ]; then
+              lookup=$head_reviewed
+              echo "mode open: the head is $HEAD, reviewed up to $head_reviewed; a push is not reviewed, so neither is an edit of it"
+            fi
+            earlier=$(review_conclusion "$lookup")
+            if [ "$earlier" = "success" ]; then
+              echo "RUN=false" >> "$GITHUB_ENV"
+              echo "closing references, base and title unchanged since the last report, which a successful run posted on $lookup; nothing to review"
+            else
+              echo "the last report matches, but the latest completed review of $lookup concluded '$earlier'; reviewing"
+            fi
+          fi
       # The model reads the checkout only (its reads outside it and in .git
       # are denied below), but the job token is still never persisted by
       # git (checkout v6+ would store it in a file under RUNNER_TEMP and
@@ -1018,12 +1134,13 @@ jobs:
       # that moved since the branch forked cannot shift the line numbers.
       # A dispatch checks out the head itself below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN != 'false'
         with:
           ref: ${{ github.event.pull_request.head.sha || '' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the pull request head (dispatch only)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && env.RUN != 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -1070,6 +1187,7 @@ jobs:
       # adoption, which keeps the head's copy) is refused, so root never
       # copies a file it points to.
       - name: Use the base branch's reviewer rules
+        if: env.RUN != 'false'
         env:
           BASE: ${{ env.BASE || github.event.pull_request.base.ref || 'main' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1240,122 +1358,6 @@ jobs:
       # The settings job runs this same script first, when no other review
       # is in flight, so this step decides only an edit that one deferred
       # or could not decide.
-      - name: Skip a body edit that changed no closing reference
-        if: github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.title == null
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE: ${{ github.event.pull_request.base.ref }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
-          # This workflow's file name, so the lookup cannot match a job of
-          # the same name in another workflow of the repository.
-          WORKFLOW_FILE: ${{ github.workflow_ref }}
-          MODE: ${{ env.KIT_REVIEW_MODE }}
-        run: |
-          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
-          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
-          # The issue numbers a closing keyword references, in the forms
-          # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL. grep runs in the C locale, so the result is
-          # the same whatever the runner's (\b, [[:space:]] and -i are
-          # ASCII only), as the MCP server's closingRefs reads it; what it
-          # prints is ASCII, so the seds after it read it the same in any.
-          refs() {
-            printf '%s' "$1" \
-              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
-              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
-              | sed -E "s#^$repo_re\##\##I" | sort -u || true
-          }
-          # The repository name as a regex literal (a dot would match any
-          # character).
-          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
-          # --paginate runs the filter once per page, in order, so the last
-          # line is the latest report's.
-          WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
-          # The conclusion of the review job in this workflow's latest
-          # completed run on a head, other than this run, or "none". A run
-          # whose review job was skipped (the review was off, or the
-          # settings job failed) counts as none, as a skipped run does: with
-          # the settings job ahead of it, such a run concludes "success" or
-          # "failure", not "skipped". A run that ended superseded (the pull
-          # request changed during its review, so it left the verdict to
-          # the next run) passed without a review that stands: it counts as
-          # "superseded", read from its "Mark the review superseded" step.
-          # A run that succeeded but skipped its model step (an early skip)
-          # counts as none too, so a later push does not take it for a
-          # review.
-          review_conclusion() {
-            local ids id conclusion
-            ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
-              --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
-            for id in $ids; do
-              conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
-              if [ "$conclusion" != skipped ]; then
-                echo "$conclusion"
-                return 0
-              fi
-            done
-            echo none
-          }
-          # The newest report alone (one base64 line per report, so a
-          # multi-line body cannot mix with another's): a report that lacks
-          # one of the four lines failed its run and must not borrow the
-          # line from an earlier report.
-          last=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
-            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
-          # The base branch's commit from the API, not the checkout: the
-          # settings job runs this script too, with no checkout. The branch
-          # name is in the path: each segment URL-encoded, the slashes kept
-          # (a name may hold a character the URL would cut it at).
-          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
-          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
-          base_reviewed=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' || true)
-          title_reviewed=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' || true)
-          # The server puts a zero-width space after each @ it posts, so a
-          # mention in the title notifies no one. Each value is compared
-          # without them, once taken from its line, on both sides: the
-          # title or base branch may hold one already.
-          zwsp=$(printf '\342\200\213')
-          base_reviewed=${base_reviewed//"$zwsp"/}
-          title_reviewed=${title_reviewed//"$zwsp"/}
-          base_cmp=${BASE//"$zwsp"/}
-          title_now=${TITLE//"$zwsp"/}
-          # A title may hold leading or trailing whitespace the report's
-          # line cannot show; trim both sides before comparing.
-          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-          head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
-          if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
-            echo "no earlier report records what it reviewed against; reviewing"
-          elif [ "$head_reviewed" != "$HEAD" ] && [ "$MODE" != "open" ]; then
-            echo "the head is $HEAD but the last report reviewed $head_reviewed (that review may have failed); reviewing"
-          elif [ "$base_reviewed" != "$base_cmp at $base_now" ]; then
-            echo "the base is $BASE at $base_now but the last report reviewed against $base_reviewed; reviewing"
-          elif [ "$title_reviewed" != "$title_now" ]; then
-            echo "the title differs from the one the last report reviewed; reviewing"
-          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
-            echo "the closing references differ from the ones the last report reviewed; reviewing"
-          else
-            # The latest completed run of this workflow on the reviewed
-            # head, other than this one (a dispatched run has the dispatch
-            # ref as its head, so it counts as none). In mode "open" a later head is not
-            # reviewed on a push, so an edit must not review it either: the
-            # last report's head is the one whose run has to have succeeded.
-            lookup=$HEAD
-            if [ "$head_reviewed" != "$HEAD" ]; then
-              lookup=$head_reviewed
-              echo "mode open: the head is $HEAD, reviewed up to $head_reviewed; a push is not reviewed, so neither is an edit of it"
-            fi
-            earlier=$(review_conclusion "$lookup")
-            if [ "$earlier" = "success" ]; then
-              echo "RUN=false" >> "$GITHUB_ENV"
-              echo "closing references, base and title unchanged since the last report, which a successful run posted on $lookup; nothing to review"
-            else
-              echo "the last report matches, but the latest completed review of $lookup concluded '$earlier'; reviewing"
-            fi
-          fi
       # In mode "open" a push is reviewed only while the pull request has no
       # successful review: the opening review may have failed, or ended
       # superseded because a push or another change during it made the
@@ -1404,31 +1406,58 @@ jobs:
             done
             echo none
           }
-          # The newest report's own head and base lines (one base64 line per
-          # report): a report against an older base does not stand for this
-          # push, whose pending base-change run it may have replaced.
+          # The newest report's own lines (one base64 line per report): a
+          # report against an older base, title or closing-reference set
+          # does not stand for this push, whose pending base-change or edit
+          # run it may have replaced.
           newest=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
             | tail -n 1)
           last=""
           if [ -n "$newest" ]; then
-            last=$(printf '%s' "$newest" | base64 -d 2>/dev/null | { grep -E '^(Base|Head) reviewed:' || true; })
+            last=$(printf '%s' "$newest" | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
           fi
           last_head=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' | head -n 1 || true)
           last_base=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' | head -n 1 || true)
+          last_title=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' | head -n 1 || true)
+          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
           if [ -z "$last_head" ]; then
             echo "mode open: no report, or the newest one names no head (its run failed); reviewing this head"
             exit 0
           fi
+          # The title and body as the event holds them, never in step env
+          # (the runner prints that in the job log).
+          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
+          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
+          # The issue numbers a closing keyword references, as the body-edit
+          # skip reads them.
+          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
+          refs() {
+            printf '%s' "$1" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E "s#^$repo_re\##\##I" | sort -u || true
+          }
           # The base branch's commit from the API, not the checkout.
           base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
           # The server puts a zero-width space after each @ it posts; compare
-          # both sides without them, as the body-edit skip does.
+          # both sides without them, as the body-edit skip does, and trim a
+          # title's whitespace the report cannot show.
           zwsp=$(printf '\342\200\213')
           last_base=${last_base//"$zwsp"/}
           base_cmp=${BASE//"$zwsp"/}
+          last_title=${last_title//"$zwsp"/}
+          title_now=${TITLE//"$zwsp"/}
+          last_title=$(printf '%s' "$last_title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
           if [ "$last_base" != "$base_cmp at $base_now" ]; then
             echo "mode open: the last report reviewed base '$last_base', not $base_cmp at $base_now; reviewing this head"
+            exit 0
+          elif [ -z "$reviewed" ] || [ -z "$last_title" ] || [ "$last_title" != "$title_now" ]; then
+            echo "mode open: the title differs from the one the last report reviewed; reviewing this head"
+            exit 0
+          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
+            echo "mode open: the closing references differ from the ones the last report reviewed; reviewing this head"
             exit 0
           fi
           earlier=$(review_conclusion "$last_head")
