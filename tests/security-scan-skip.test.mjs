@@ -117,6 +117,17 @@ test("a push in mode open skips once a scan has completed, and scans before", (t
   const none = skipStep(t, { run: earlyScript, action: "synchronize", mode: "open" });
   assert.match(none.out, /no scan has completed/);
   assert.equal(none.env, "");
+  // A record against an older base no longer skips a push: a pending rescan
+  // for the new base may have been replaced by this job.
+  const moved = skipStep(t, {
+    run: earlyScript,
+    action: "synchronize",
+    mode: "open",
+    comments: [record(HEAD, BASE_SHA)],
+    baseNow: "c".repeat(40),
+  });
+  assert.match(moved.out, /no scan has completed against/);
+  assert.equal(moved.env, "");
 });
 
 // A record carrying the not-completed notice of this run (1001) or another.

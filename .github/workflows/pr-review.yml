@@ -597,7 +597,7 @@ jobs:
     # A body edit never cancels a review in flight: whether its closing
     # references changed is only known inside the job, and a no-op edit
     # that cancelled a real review would then skip itself and end green. It
-    # waits its turn instead; a later push cancels both. An edit the
+    # waits its turn instead; a later push cancels both in push mode. An edit the
     # settings job already skipped never starts this job; one it deferred,
     # because another review was in flight, waits here as before.
     concurrency:
@@ -1359,8 +1359,8 @@ jobs:
       # the last report's reviewed head and the conclusion of this
       # workflow's latest completed run on it (a dispatched run's workflow
       # run has the dispatch ref's commit as its head, so it counts as
-      # none and the push is reviewed). The push cancels a review in flight (job
-      # concurrency), so the new head's run takes over from it.
+      # none and the push is reviewed). In push mode the push cancels a review
+      # in flight (job concurrency), so the new head's run takes over from it.
       - name: Skip a push in mode "open" once a review succeeded
         if: github.event.action == 'synchronize' && env.KIT_REVIEW_MODE == 'open'
         env:
