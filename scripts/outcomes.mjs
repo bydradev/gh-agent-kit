@@ -621,7 +621,7 @@ export function addRepo(t, data, w) {
         }
         if (c.kind === "settings") {
           (t.settings[wf] ??= []).push(c);
-          hasSettings = true;
+          hasSettings ||= c.outcome !== "skipped";
           continue;
         }
         if (c.kind === "unrecognised") {
@@ -724,16 +724,20 @@ function summarise(t) {
     if (!list.length) continue;
     const byOutcome = {};
     const byRunner = {};
+    let ran = 0;
     let seconds = 0;
     let rounded = 0;
     for (const j of list) {
       inc(byOutcome, j.outcome);
       inc(byRunner, j.runner);
+      // A skipped job took no runner, so it is no saving.
+      if (j.outcome === "skipped") continue;
+      ran++;
       seconds += j.seconds ?? 0;
       rounded += Math.ceil((j.seconds ?? 0) / 60);
     }
     settings[wf] = {
-      count: list.length,
+      count: ran,
       runs: t.settingsRuns[wf] ?? 0,
       minutes: seconds / 60,
       rounded,
