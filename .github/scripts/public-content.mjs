@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 // something follows the folder: under /mnt/, /workspace/, /root/, a home or
 // user folder other than the runner's, Homebrew's or the placeholder `you`, a
 // macOS volume or temporary folder, a Claude scratch folder, or a folder under
-// `~/`.
+// `~/`, however many slashes follow the `~`.
 const PATTERNS = [
   [
     "a claude.ai link",
@@ -52,7 +52,7 @@ const PATTERNS = [
     new RegExp(
       String.raw`(?<![\w.-])(?:/mnt/|/workspace/|/root/|/home/(?!(?:runner|linuxbrew|you)\b)` +
         String.raw`|/Users/(?!you\b)|/Volumes/|(?:/private)?/var/folders/)[\w.-]` +
-        String.raw`|(?<![\w.-])(?:/tmp/claude|~/[\w.-]+/)` +
+        String.raw`|(?<![\w.-])(?:/tmp/claude|~/+[\w.-]+/)` +
         String.raw`|\b[A-Za-z]:\\Users\\(?!you\b)[\w.-]`,
     ),
   ],
