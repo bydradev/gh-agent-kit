@@ -582,3 +582,56 @@ test("the read step refuses a path that is not a file, and reads a last line wit
   assert.equal(last.status, 0, last.stdout + last.stderr);
   assert.equal(last.env.KIT_REVIEW_MODE, "open");
 });
+
+// Every copy of a step's run script, in file order.
+function stepScripts(text, name) {
+  const lines = text.split("\n");
+  const bodies = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== `- name: ${name}`) continue;
+    let at = -1;
+    for (let j = i + 1; j < lines.length && !/^ {6}- /.test(lines[j]); j++)
+      if (lines[j] === "        run: |") {
+        at = j;
+        break;
+      }
+    if (at < 0) continue;
+    const body = [];
+    for (let j = at + 1; j < lines.length && (lines[j] === "" || lines[j].startsWith("          ")); j++)
+      body.push(lines[j]);
+    while (body.length && body[body.length - 1] === "") body.pop();
+    bodies.push(body.join("\n"));
+  }
+  return bodies;
+}
+
+test("the main job's copy of each settings step matches the settings job's", () => {
+  for (const [file, validate] of [
+    ["pr-review.yml", "Read the review settings"],
+    ["security-scan.yml", "Read the scan settings"],
+    ["issue-triage.yml", "Read the triage settings"],
+  ]) {
+    const text = workflow(file);
+    for (const name of [READ, validate]) {
+      const copies = stepScripts(text, name);
+      assert.equal(copies.length, 2, `${file}: ${copies.length} copies of ${name}`);
+      assert.equal(copies[1], copies[0], `${file}: the in-job copy of ${name} differs`);
+    }
+  }
+});
+
+test("the main job's timeout reads the variable, then the settings output, then the default", () => {
+  for (const [file, name, fallback] of [
+    ["pr-review.yml", "KIT_REVIEW_TIMEOUT_MINUTES", "30"],
+    ["security-scan.yml", "KIT_SECURITY_TIMEOUT_MINUTES", "30"],
+    ["issue-triage.yml", "KIT_TRIAGE_TIMEOUT_MINUTES", "15"],
+  ]) {
+    const text = workflow(file);
+    assert.ok(
+      text.includes(
+        "timeout-minutes: ${{ fromJSON(vars." + name + " || needs.settings.outputs." + name + " || '" + fallback + "') }}",
+      ),
+      file,
+    );
+  }
+});

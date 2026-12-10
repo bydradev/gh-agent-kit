@@ -484,7 +484,11 @@ jobs:
     # leaves a scan in flight (a base-change rescan, say) to finish.
     concurrency:
       group: security-scan-${{ github.event.pull_request.number }}
-      cancel-in-progress: ${{ github.event.action != 'edited' }}
+      # With the timeout as a repository variable the settings job is
+      # skipped, so a push is not filtered before this job starts: it must
+      # not cancel a scan in flight that it may then leave unreplaced (a
+      # push in mode open skips once a scan record exists).
+      cancel-in-progress: ${{ github.event.action != 'edited' && (vars.KIT_SECURITY_TIMEOUT_MINUTES == '' || github.event.action != 'synchronize') }}
     needs: settings
     # Also when the settings job failed: the first step then fails this
     # job (see "Fail when the settings job failed").

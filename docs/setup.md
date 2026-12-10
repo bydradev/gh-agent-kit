@@ -370,7 +370,10 @@ Disabling a workflow in the repository's Actions settings is the operator's
 own action, which no workflow reads. Without these variables the settings
 job runs as before. A timeout value the settings check would refuse may
 fail when the job is created, with a less specific message, since
-`timeout-minutes` reads it before any step runs.
+`timeout-minutes` reads it before any step runs. A body edit the settings
+job would have skipped now starts the main job and its checkout before the
+job's own skip decides: that event runs no model, but gains no runner
+saving.
 
 The review's and the scan's settings jobs also decide their main job's
 skip early. A body edit that changed nothing the last review report
