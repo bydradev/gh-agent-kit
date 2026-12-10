@@ -775,6 +775,8 @@ test("an escape's address is found after a raw string, a \\x escape and an escap
   for (const text of [
     // A control escape ends a URL's user information, as a literal one does.
     '"https://user\\u0001sam@mailbox.test"',
+    // A separator either checker knows ends user information before an escape.
+    '"https://user\u0085\\u003csam@mailbox.test"',
     // A raw string ends at its own quote, so the next string's escapes count.
     'r"ab" + "\\nsam@mailbox.test"',
     // \x3c decodes to <, which no local part holds.

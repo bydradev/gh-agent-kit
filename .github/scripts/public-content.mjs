@@ -158,13 +158,13 @@ function escapeStarts(line) {
 // A URL's user information (scheme://user@host or scheme://user:password@host),
 // as tests of code that refuses credentials in URLs hold, is not an address:
 // a match whose text before it ends as
-// /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s/?#@:]*:)?$/ matches is skipped.
+// /[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s\u0085\u001c-\u001f/?#@:]*:)?$/ matches is skipped.
 // mailto: has no //, so an address after it is still found.
 // userinfoEnds finds those positions of a line in one pass: testing the
 // text before each match instead takes quadratic time on a line of many.
 // A position follows a `://` whose scheme run (letters, digits, `+`, `.`
 // and `-`) holds a letter, where the scheme can start, or follows that and
-// a run without whitespace, `/`, `?`, `#`, `@` or `:`, then a `:`. Neither
+// a run without a URL separator, `/`, `?`, `#`, `@` or `:`, then a `:`. Neither
 // run can hold a `://`, so each character is read a bounded number of
 // times.
 const SCHEME_CHAR = /[A-Za-z0-9+.-]/;
