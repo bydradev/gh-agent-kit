@@ -71,6 +71,31 @@ test("the settings are read, and the triage job runs, only while triage is on", 
     ["on", { needs: { settings: { outputs: { KIT_ISSUE_TRIAGE: "on" } } } }, true],
     ["off", { needs: { settings: { outputs: { KIT_ISSUE_TRIAGE: "off" } } } }, false],
     ["the settings job failed", { needs: { settings: { result: "failure", outputs: {} } }, status: "failure" }, false],
+    [
+      "the settings job was skipped for a timeout variable",
+      { needs: { settings: { result: "skipped", outputs: {} } }, github: { event_name: "schedule" } },
+      true,
+    ],
+    [
+      "the settings job was skipped, another bot's issue",
+      {
+        needs: { settings: { result: "skipped", outputs: {} } },
+        github: {
+          event_name: "issues",
+          event: {
+            action: "labeled",
+            label: { name: "needs-triage" },
+            issue: { state: "open", user: { login: "ci[bot]", type: "Bot" }, labels: [] },
+          },
+        },
+      },
+      false,
+    ],
+    [
+      "the settings job was skipped, off in a variable",
+      { needs: { settings: { result: "skipped", outputs: {} } }, vars: { KIT_ISSUE_TRIAGE: "off" } },
+      false,
+    ],
   ]);
 });
 
@@ -78,6 +103,11 @@ test("the gate runs for one issue, and the steps after it unless it skipped", ()
   check({ step: "Refuse an issue whose author, or an issue event whose actor, lacks write access" }, [
     ["one issue", { env: { TRIAGE_ISSUE: "7" } }, true],
     ["a sweep", { env: { TRIAGE_ISSUE: "" } }, false],
+    [
+      "a sweep with the triage off",
+      { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "off" }, needs: { settings: { result: "skipped" } } },
+      true,
+    ],
   ]);
   const gated = [
     { uses: "actions/checkout@" },
@@ -138,15 +168,17 @@ test("the state check runs for one issue, and the sweep's steps for a sweep", ()
   ]);
   for (const step of ["List the issues a sweep dispatches", "Fail when the sweep left an eligible issue undispatched"])
     check({ step }, [
-      ["a sweep", { env: { TRIAGE_ISSUE: "" } }, true],
-      ["one issue", { env: { TRIAGE_ISSUE: "7" } }, false],
-      ["a sweep after a failure", { env: { TRIAGE_ISSUE: "" }, status: "failure" }, false],
+      ["a sweep", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" } }, true],
+      ["a sweep with the triage off", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "off" } }, false],
+      ["one issue", { env: { TRIAGE_ISSUE: "7", KIT_ISSUE_TRIAGE: "on" } }, false],
+      ["a sweep after a failure", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" }, status: "failure" }, false],
     ]);
   check({ step: "Pass the sweep's dispatches on" }, [
-    ["a sweep", { env: { TRIAGE_ISSUE: "" } }, true],
-    ["a sweep after a failure", { env: { TRIAGE_ISSUE: "" }, status: "failure" }, true],
-    ["a cancelled sweep", { env: { TRIAGE_ISSUE: "" }, status: "cancelled" }, false],
-    ["one issue", { env: { TRIAGE_ISSUE: "7" } }, false],
+    ["a sweep", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" } }, true],
+    ["a sweep with the triage off", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "off" } }, false],
+    ["a sweep after a failure", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" }, status: "failure" }, true],
+    ["a cancelled sweep", { env: { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" }, status: "cancelled" }, false],
+    ["one issue", { env: { TRIAGE_ISSUE: "7", KIT_ISSUE_TRIAGE: "on" } }, false],
   ]);
 });
 

@@ -107,7 +107,9 @@ test("pr-review.yml: the settings job passes the runner to the review job", () =
   const text = workflow();
   assert.match(text, /^ {8}KIT_REVIEW_RUNNER$/m);
   assert.match(text, /^ {6}KIT_REVIEW_RUNNER: \$\{\{ steps\.pass\.outputs\.KIT_REVIEW_RUNNER \}\}$/m);
-  assert.match(text, /^ {6}KIT_REVIEW_RUNNER: \$\{\{ needs\.settings\.outputs\.KIT_REVIEW_RUNNER \}\}$/m);
+  assert.ok(
+    text.includes('          echo "KIT_REVIEW_RUNNER=${{ needs.settings.outputs.KIT_REVIEW_RUNNER }}" >> "$GITHUB_ENV"\n'),
+  );
   assert.match(text, /^ {10}RUNNER: \$\{\{ env\.KIT_REVIEW_RUNNER \}\}$/m);
 });
 

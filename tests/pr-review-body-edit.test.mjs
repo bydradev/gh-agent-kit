@@ -304,7 +304,9 @@ test("the review job does not start after an early skip, and the settings job ru
   const settings = text.slice(text.indexOf("\n  settings:\n"), text.indexOf("\n  review:\n"));
   const review = text.slice(text.indexOf("\n  review:\n"));
   assert.match(settings, /\n    runs-on: ubuntu-slim\n/);
-  assert.match(review, /\n    if: .*needs\.settings\.outputs\.SKIP != 'true'/);
+  // The condition is folded over several lines now.
+  const cond = review.slice(review.indexOf("\n    if: "), review.indexOf("\n    runs-on:"));
+  assert.match(cond, /needs\.settings\.outputs\.SKIP != 'true'/);
   assert.match(settings, /\n      SKIP: \$\{\{ steps\.pass\.outputs\.SKIP \}\}\n/);
 });
 

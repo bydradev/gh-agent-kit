@@ -96,26 +96,26 @@ test("the five workflows run the same read step, over names it knows", () => {
     for (const n of names) {
       assert.ok(known.includes(n), `${file}: ${n} is not in the known list`);
       // Each is an output of the settings job and, but for the update
-      // check and the issue-link check, which read only their switch, in
-      // the main job's env.
+      // check and the issue-link check, which read only their switch, taken
+      // by the main job's first step (or read there when the settings job
+      // was skipped).
       assert.ok(
         text.includes(`      ${n}: \${{ steps.pass.outputs.${n} }}\n`),
         `${file}: no output ${n}`,
       );
       if (file !== "kit-update-check.yml" && file !== "pr-issue-link.yml")
         assert.ok(
-          text.includes(`      ${n}: \${{ needs.settings.outputs.${n} }}\n`),
-          `${file}: ${n} not in the job env`,
+          text.includes(`          echo "${n}=\${{ needs.settings.outputs.${n} }}" >> "$GITHUB_ENV"\n`),
+          `${file}: the main job does not take ${n} from the settings job`,
         );
     }
     // The main job waits for the settings and takes its switch from them
-    // (the review and the scan also their early skip).
+    // (or reads it itself when the settings job was skipped).
     const main = text.slice(text.indexOf(`\n  ${job}:\n`));
-    assert.match(
-      main,
-      /\n {4}needs: settings\n(?: {4}#.*\n)* {4}if: (\$\{\{ !cancelled\(\) && \(needs\.settings\.result == 'failure' \|\| (\(needs\.settings\.outputs\.SKIP != 'true' && \()?)?needs\.settings\.outputs\./,
-      file,
-    );
+    assert.match(main, /\n {4}needs: settings\n(?: {4}#.*\n)* {4}if: /, file);
+    assert.match(main, /needs\.settings\.outputs\./, file);
+    if (file !== "kit-update-check.yml" && file !== "pr-issue-link.yml")
+      assert.match(main, /needs\.settings\.result == 'skipped'/, file);
     // A newer run cancels an older one still reading its settings, so the
     // older one's main job cannot start after the newer one's.
     if (file !== "kit-update-check.yml")
@@ -126,7 +126,19 @@ test("the five workflows run the same read step, over names it knows", () => {
         ),
         file,
       );
-    assert.doesNotMatch(text, /vars\.KIT_/, `${file} still reads a KIT_ variable directly`);
+    // The only KIT_ variables read directly are the switch and the timeout in
+    // job if:s, for the early skip and the consolidation; the rest go through
+    // the settings job.
+    const direct = [...new Set([...text.matchAll(/vars\.(KIT_[A-Z_]+)/g)].map((m) => m[1]))].sort();
+    assert.deepEqual(
+      direct,
+      {
+        "pr-review.yml": ["KIT_REVIEW_MODE", "KIT_REVIEW_TIMEOUT_MINUTES"],
+        "security-scan.yml": ["KIT_SECURITY_SCAN", "KIT_SECURITY_TIMEOUT_MINUTES"],
+        "issue-triage.yml": ["KIT_ISSUE_TRIAGE", "KIT_TRIAGE_TIMEOUT_MINUTES"],
+      }[file] ?? [],
+      file,
+    );
   }
   // Together the workflows read every name the step knows.
   const used = Object.keys(WORKFLOWS).flatMap((f) => settingsNames(workflow(f)));
@@ -507,14 +519,15 @@ test("the review, the scan and the issue-link check fail, rather than skip, when
   ]) {
     const text = workflow(file);
     const main = text.slice(text.indexOf(`\n  ${job}:\n`));
-    assert.match(
-      main,
-      /\n {4}if: \$\{\{ !cancelled\(\) && \(needs\.settings\.result == 'failure' \|\| /,
-      file,
-    );
+    const cond = main.slice(main.indexOf("\n    if: "), main.indexOf("\n    runs-on:")).replace(/\s+/g, " ");
+    assert.match(cond, /needs\.settings\.result == 'failure'/, file);
     const steps = [...main.matchAll(/^ {6}- (?:name|uses): (.*)$/gm)].map((m) => m[1]);
     const at = steps.indexOf("Fail when the settings job failed");
-    assert.equal(at, before ? steps.indexOf(before) + 1 : 0, `${file}: ${steps.slice(0, 3)}`);
+    assert.notEqual(at, -1, file);
+    if (before) assert.ok(at > steps.indexOf(before), `${file}: ${steps.slice(0, 3)}`);
+    // It still fails before the checkout, whatever reads the settings first.
+    const checkout = steps.findIndex((s) => s.startsWith("actions/checkout@"));
+    if (checkout !== -1) assert.ok(at < checkout, file);
     assert.match(
       main,
       /- name: Fail when the settings job failed\n {8}if: needs\.settings\.result == 'failure'\n/,

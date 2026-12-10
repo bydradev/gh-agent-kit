@@ -85,6 +85,8 @@ test("the review job runs after the settings job failed or chose a mode that rev
     status,
     needs: { settings: { result, outputs } },
   });
+  const skipped = (over = {}) =>
+    ctx({ needs: { settings: { result: "skipped", outputs: {} } }, ...over });
   check({ job: "review" }, [
     // A failed need makes the job's status a failure, so this case runs
     // only through the condition's own status function.
@@ -94,6 +96,11 @@ test("the review job runs after the settings job failed or chose a mode that rev
     ["mode open", needs("success", { SKIP: "", KIT_REVIEW_MODE: "open" }), true],
     ["mode off", needs("success", { SKIP: "", KIT_REVIEW_MODE: "off" }), false],
     ["the early skip", needs("success", { SKIP: "true", KIT_REVIEW_MODE: "push" }), false],
+    // The settings job was skipped because the timeout is a repository
+    // variable: the job still runs for the settings job's events.
+    ["the settings job was skipped for a timeout variable", skipped(), true],
+    ["the settings job was skipped, a draft", skipped({ pull: pr({ draft: true }) }), false],
+    ["the settings job was skipped, off in a variable", skipped({ vars: { KIT_REVIEW_MODE: "off" } }), false],
   ]);
 });
 

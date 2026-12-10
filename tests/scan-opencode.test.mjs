@@ -77,7 +77,9 @@ test("security-scan.yml: the settings job passes the runner to the scan job", ()
   const text = workflow();
   assert.match(text, /^ {8}KIT_SECURITY_RUNNER$/m);
   assert.match(text, /^ {6}KIT_SECURITY_RUNNER: \$\{\{ steps\.pass\.outputs\.KIT_SECURITY_RUNNER \}\}$/m);
-  assert.match(text, /^ {6}KIT_SECURITY_RUNNER: \$\{\{ needs\.settings\.outputs\.KIT_SECURITY_RUNNER \}\}$/m);
+  assert.ok(
+    text.includes('          echo "KIT_SECURITY_RUNNER=${{ needs.settings.outputs.KIT_SECURITY_RUNNER }}" >> "$GITHUB_ENV"\n'),
+  );
   assert.match(text, /^ {10}RUNNER: \$\{\{ env\.KIT_SECURITY_RUNNER \}\}$/m);
 });
 

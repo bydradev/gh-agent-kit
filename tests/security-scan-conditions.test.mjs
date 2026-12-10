@@ -87,6 +87,23 @@ test("the early skip looks at a body or title edit, and at a push in open mode, 
 
 test("the scan job runs while the scan is on and the early skip found something, and when the settings failed", () => {
   const settings = (result, outputs = {}) => ({ settings: { result, outputs } });
+  // The settings job was skipped because the timeout is a repository variable.
+  const skipped = (over = {}) => ({
+    needs: settings("skipped"),
+    github: {
+      event_name: "pull_request",
+      repository: "o/r",
+      head_ref: "fix/1-x",
+      event: {
+        pull_request: {
+          draft: false,
+          head: { repo: { full_name: "o/r" } },
+          user: { login: "dev", type: "User" },
+        },
+      },
+    },
+    ...over,
+  });
   check({ job: "security" }, [
     ["push mode", { needs: settings("success", { KIT_SECURITY_SCAN: "push" }) }, true],
     ["open mode", { needs: settings("success", { KIT_SECURITY_SCAN: "open" }) }, true],
@@ -94,6 +111,13 @@ test("the scan job runs while the scan is on and the early skip found something,
     ["the early skip", { needs: settings("success", { KIT_SECURITY_SCAN: "push", SKIP: "true" }) }, false],
     ["the settings job failed", { needs: settings("failure"), status: "failure" }, true],
     ["a cancelled run", { needs: settings("success", { KIT_SECURITY_SCAN: "push" }), status: "cancelled" }, false],
+    ["the settings job was skipped for a timeout variable", skipped(), true],
+    [
+      "the settings job was skipped, a draft",
+      skipped({ github: { event_name: "pull_request", event: { pull_request: { draft: true } } } }),
+      false,
+    ],
+    ["the settings job was skipped, off in a variable", skipped({ vars: { KIT_SECURITY_SCAN: "off" } }), false],
   ]);
   check({ step: "Fail when the settings job failed" }, [
     ["the settings job failed", { needs: settings("failure") }, true],
