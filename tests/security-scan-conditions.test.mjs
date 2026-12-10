@@ -3,7 +3,10 @@
 // hold each of its conditions true and false while the others let it decide.
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import path from "node:path";
 import { ifOf, runs } from "./helpers/expression.mjs";
+import { root } from "./helpers/server.mjs";
 
 const FILE = "security-scan.yml";
 
@@ -90,6 +93,7 @@ test("the scan job runs while the scan is on and the early skip found something,
   // The settings job was skipped because the timeout is a repository variable.
   const skipped = (over = {}) => ({
     needs: settings("skipped"),
+    status: "skipped",
     github: {
       event_name: "pull_request",
       repository: "o/r",
@@ -229,4 +233,19 @@ test("the not-completed record is written only when the job failed or was cancel
     ["a cancel", ctx({ status: "cancelled" }), true],
     ["a success", ctx(), false],
   ]);
+});
+
+test("a push cancels an in-flight scan only when it cannot be the one that skips", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/security-scan.yml"), "utf8");
+  const main = text.slice(text.indexOf("\n  security:\n"));
+  const cond = main.match(/cancel-in-progress: (.*)/)[1];
+  const run = (action, mode) =>
+    runs(cond, { github: { event: { action } }, vars: { KIT_SECURITY_SCAN: mode } });
+  // Open mode, or a mode only in the settings file, may skip on a push.
+  assert.equal(run("synchronize", "open"), false);
+  assert.equal(run("synchronize", ""), false);
+  // Push mode always scans the new head, so it cancels as before.
+  assert.equal(run("synchronize", "push"), true);
+  assert.equal(run("opened", "open"), true);
+  assert.equal(run("edited", "push"), false);
 });

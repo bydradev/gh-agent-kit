@@ -73,7 +73,7 @@ test("the settings are read, and the triage job runs, only while triage is on", 
     ["the settings job failed", { needs: { settings: { result: "failure", outputs: {} } }, status: "failure" }, false],
     [
       "the settings job was skipped for a timeout variable",
-      { needs: { settings: { result: "skipped", outputs: {} } }, github: { event_name: "schedule" } },
+      { needs: { settings: { result: "skipped", outputs: {} } }, status: "skipped", github: { event_name: "schedule" } },
       true,
     ],
     [

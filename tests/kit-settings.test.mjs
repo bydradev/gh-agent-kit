@@ -631,6 +631,11 @@ test("the main job's copy of each settings step matches the settings job's", () 
       assert.equal(copies.length, 2, `${file}: ${copies.length} copies of ${name}`);
       assert.equal(copies[1], copies[0], `${file}: the in-job copy of ${name} differs`);
     }
+    const lists = [...text.matchAll(/\n +SETTINGS: >-\n((?: +KIT_\w+\n)+)/g)].map((m) =>
+      m[1].trim().split(/\s+/),
+    );
+    assert.equal(lists.length, 2, `${file}: ${lists.length} SETTINGS lists`);
+    assert.deepEqual(lists[1], lists[0], `${file}: the in-job SETTINGS list differs`);
   }
 });
 

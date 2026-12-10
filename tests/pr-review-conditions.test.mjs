@@ -89,7 +89,7 @@ test("the review job runs after the settings job failed or chose a mode that rev
     needs: { settings: { result, outputs } },
   });
   const skipped = (over = {}) =>
-    ctx({ needs: { settings: { result: "skipped", outputs: {} } }, ...over });
+    ctx({ needs: { settings: { result: "skipped", outputs: {} } }, status: "skipped", ...over });
   check({ job: "review" }, [
     // A failed need makes the job's status a failure, so this case runs
     // only through the condition's own status function.
