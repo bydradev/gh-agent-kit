@@ -63,13 +63,15 @@ jobs:
     # and the pull_request trigger (which runs the head's workflow file)
     # does not widen it.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      vars.KIT_REVIEW_MODE != 'off' &&
+      vars.KIT_REVIEW_TIMEOUT_MINUTES == '' &&
+      (github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.draft == false &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.user.login != 'dependabot[bot]' &&
         !(startsWith(github.head_ref, 'release-please--') &&
           github.event.pull_request.user.type == 'Bot') &&
-        (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null))
+        (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null)))
     # One CPU is enough for reading settings and a few API calls, at a
     # third of the standard runner's per-minute price (GitHub's Actions
     # runner pricing and GitHub-hosted runners reference, read 2026-11-16:
@@ -500,13 +502,16 @@ jobs:
           # request changed during its review, so it left the verdict to
           # the next run) passed without a review that stands: it counts as
           # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -595,33 +600,371 @@ jobs:
     # A body edit never cancels a review in flight: whether its closing
     # references changed is only known inside the job, and a no-op edit
     # that cancelled a real review would then skip itself and end green. It
-    # waits its turn instead; a later push cancels both. An edit the
+    # waits its turn instead; a later push cancels both in push mode. An edit the
     # settings job already skipped never starts this job; one it deferred,
     # because another review was in flight, waits here as before.
     concurrency:
       group: pr-review-${{ github.event.pull_request.number || github.event.inputs.pr }}
-      cancel-in-progress: ${{ github.event.action != 'edited' }}
+      # With the timeout as a repository variable the settings job is
+      # skipped, so a push is not filtered before this job starts: in mode
+      # open (or when the mode is only in the settings file) it must not
+      # cancel a review it may then leave unreplaced. In push mode it still
+      # does, as before.
+      cancel-in-progress: ${{ github.event.action != 'edited' && (github.event.action != 'synchronize' || (vars.KIT_REVIEW_MODE != '' && vars.KIT_REVIEW_MODE != 'open')) }}
     needs: settings
     # Also when the settings job failed: the first steps then fail this
     # job (see "Fail when the settings job failed").
     # Not when the settings job's early skip found nothing to review.
-    if: ${{ !cancelled() && (needs.settings.result == 'failure' || (needs.settings.outputs.SKIP != 'true' && (needs.settings.outputs.KIT_REVIEW_MODE == 'push' || needs.settings.outputs.KIT_REVIEW_MODE == 'open'))) }}
+    if: >-
+      !cancelled() &&
+      vars.KIT_REVIEW_MODE != 'off' &&
+      (needs.settings.result == 'failure' ||
+        (needs.settings.result == 'skipped' &&
+          (github.event_name == 'workflow_dispatch' ||
+            (github.event.pull_request.draft == false &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.user.login != 'dependabot[bot]' &&
+              !(startsWith(github.head_ref, 'release-please--') &&
+                github.event.pull_request.user.type == 'Bot') &&
+              (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null)))) ||
+        (needs.settings.outputs.SKIP != 'true' &&
+          (needs.settings.outputs.KIT_REVIEW_MODE == 'push' || needs.settings.outputs.KIT_REVIEW_MODE == 'open')))
     runs-on: ubuntu-latest
     # Checked by the settings job, which fails on a value outside 1 to 360.
-    timeout-minutes: ${{ fromJSON(needs.settings.outputs.KIT_REVIEW_TIMEOUT_MINUTES || '30') }}
+    timeout-minutes: ${{ fromJSON(vars.KIT_REVIEW_TIMEOUT_MINUTES || needs.settings.outputs.KIT_REVIEW_TIMEOUT_MINUTES || '30') }}
     env:
       PR: ${{ github.event.pull_request.number || github.event.inputs.pr }}
-      KIT_REVIEW_MODE: ${{ needs.settings.outputs.KIT_REVIEW_MODE }}
-      KIT_REVIEW_PROVIDER: ${{ needs.settings.outputs.KIT_REVIEW_PROVIDER }}
-      KIT_REVIEW_RUNNER: ${{ needs.settings.outputs.KIT_REVIEW_RUNNER }}
-      KIT_REVIEW_MODEL: ${{ needs.settings.outputs.KIT_REVIEW_MODEL }}
-      KIT_REVIEW_EFFORT: ${{ needs.settings.outputs.KIT_REVIEW_EFFORT }}
-      KIT_REVIEW_MAX_TURNS: ${{ needs.settings.outputs.KIT_REVIEW_MAX_TURNS }}
-      KIT_REVIEW_TIMEOUT_MINUTES: ${{ needs.settings.outputs.KIT_REVIEW_TIMEOUT_MINUTES }}
-      KIT_REVIEW_MAX_FILES: ${{ needs.settings.outputs.KIT_REVIEW_MAX_FILES }}
-      KIT_REVIEW_MAX_LINES: ${{ needs.settings.outputs.KIT_REVIEW_MAX_LINES }}
-      KIT_REVIEW_SKILLS: ${{ needs.settings.outputs.KIT_REVIEW_SKILLS }}
     steps:
+      # The settings job read and checked the settings, unless its if: skipped
+      # it because the timeout is a repository variable (which resolves this
+      # job's timeout-minutes before a runner starts). Then this job reads and
+      # checks them itself, with the settings job's own steps, so an
+      # installation without the variable behaves exactly as before.
+      - name: Take the settings the settings job checked
+        if: needs.settings.result != 'skipped'
+        run: |
+          echo "KIT_REVIEW_MODE=${{ needs.settings.outputs.KIT_REVIEW_MODE }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_PROVIDER=${{ needs.settings.outputs.KIT_REVIEW_PROVIDER }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_RUNNER=${{ needs.settings.outputs.KIT_REVIEW_RUNNER }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_MODEL=${{ needs.settings.outputs.KIT_REVIEW_MODEL }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_EFFORT=${{ needs.settings.outputs.KIT_REVIEW_EFFORT }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_MAX_TURNS=${{ needs.settings.outputs.KIT_REVIEW_MAX_TURNS }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_TIMEOUT_MINUTES=${{ needs.settings.outputs.KIT_REVIEW_TIMEOUT_MINUTES }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_MAX_FILES=${{ needs.settings.outputs.KIT_REVIEW_MAX_FILES }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_MAX_LINES=${{ needs.settings.outputs.KIT_REVIEW_MAX_LINES }}" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_SKILLS=${{ needs.settings.outputs.KIT_REVIEW_SKILLS }}" >> "$GITHUB_ENV"
+      # Setting by setting, a repository variable wins over the file, so a
+      # variable still changes a setting at once, without a pull request.
+      # The same script in each of the kit's workflows.
+      - name: Read the settings file and variables
+        if: needs.settings.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VARS: ${{ toJSON(vars) }}
+          SETTINGS: >-
+            KIT_REVIEW_MODE
+            KIT_REVIEW_PROVIDER
+            KIT_REVIEW_RUNNER
+            KIT_REVIEW_MODEL
+            KIT_REVIEW_EFFORT
+            KIT_REVIEW_MAX_TURNS
+            KIT_REVIEW_TIMEOUT_MINUTES
+            KIT_REVIEW_MAX_FILES
+            KIT_REVIEW_MAX_LINES
+            KIT_REVIEW_SKILLS
+        run: |
+          # Every setting the kit reads, in any of its workflows; the file may
+          # set any of them, and a name outside this list fails the run.
+          # Secrets (ANTHROPIC_API_KEY, OPENCODE_API_KEY) are not settings.
+          known=(
+            KIT_REVIEW_MODE KIT_REVIEW_PROVIDER KIT_REVIEW_RUNNER KIT_REVIEW_MODEL
+            KIT_REVIEW_EFFORT KIT_REVIEW_MAX_TURNS KIT_REVIEW_TIMEOUT_MINUTES
+            KIT_REVIEW_MAX_FILES KIT_REVIEW_MAX_LINES KIT_REVIEW_SKILLS
+            KIT_SECURITY_SCAN KIT_SECURITY_PROVIDER KIT_SECURITY_RUNNER KIT_SECURITY_MODEL
+            KIT_SECURITY_EFFORT KIT_SECURITY_MAX_TURNS KIT_SECURITY_TIMEOUT_MINUTES
+            KIT_SECURITY_MAX_FILES KIT_SECURITY_MAX_LINES
+            KIT_ISSUE_TRIAGE KIT_TRIAGE_PROVIDER KIT_TRIAGE_RUNNER KIT_TRIAGE_MODEL
+            KIT_TRIAGE_EFFORT KIT_TRIAGE_MAX_TURNS KIT_TRIAGE_TIMEOUT_MINUTES
+            KIT_UPDATE_CHECK KIT_ISSUE_LINK_CHECK
+          )
+          file=.github/gh-agent-kit.yml
+          # The file on the default branch (the contents API's default ref),
+          # never a pull request's head: a pull request cannot change its own
+          # review or scan, and a change to the file applies once merged, as a
+          # variable's does. No file is no setting; any other failure to read
+          # it fails the run rather than running with the defaults.
+          err=$(mktemp)
+          if content=$(gh api "repos/$REPO/contents/$file" \
+            --jq 'if .type != "file" then error("not a file") elif .size > 16384 then error("larger than 16 KiB") else .content end' 2> "$err"); then
+            content=$(printf '%s' "$content" | base64 -d)
+            echo "read $file from the default branch"
+          elif grep -q 'HTTP 404' "$err"; then
+            content=""
+            echo "no $file on the default branch"
+          else
+            echo "::error::could not read $file from the default branch: $(head -c 300 "$err")"
+            exit 1
+          fi
+          # One "NAME: value" line per setting, a value being a word or a
+          # number, quoted or not; comments and blank lines are skipped. A
+          # list setting's value is words joined by commas instead, which
+          # the workflow that reads it checks further. Anything else fails
+          # the run naming the line, and a line is never printed: one that
+          # is not a setting could hold a secret.
+          declare -A value=() at=()
+          item='[A-Za-z0-9._,-]'
+          lists=" KIT_REVIEW_SKILLS "
+          shape() {
+            if [[ "$lists" == *" $1 "* ]]; then
+              printf 'names joined by commas, with no spaces'
+            else
+              printf 'one word or number'
+            fi
+          }
+          pair="^[[:space:]]+(\"($item*)\"|'($item*)'|($item+))([[:space:]]+#.*)?[[:space:]]*\$|^([[:space:]]+#.*)?[[:space:]]*\$"
+          n=0
+          while IFS= read -r l || [ -n "$l" ]; do
+            n=$((n + 1))
+            l=${l%$'\r'}
+            if [[ "$l" =~ ^[[:space:]]*(#.*)?$ ]] || { [ "$l" = "---" ] && [ "${#at[@]}" -eq 0 ]; }; then
+              continue
+            fi
+            if ! [[ "$l" =~ ^([A-Z][A-Z0-9_]*):(.*)$ ]]; then
+              echo "::error::$file line $n is not a NAME: value line"
+              exit 1
+            fi
+            name=${BASH_REMATCH[1]} rest=${BASH_REMATCH[2]}
+            if [[ " ${known[*]} " != *" $name "* ]]; then
+              case "$name" in
+                *KEY* | *TOKEN* | *SECRET* | *PASSWORD*)
+                  echo "::error::$file line $n names a secret; secrets go in the repository's Actions secrets, never in a committed file" ;;
+                KIT_*)
+                  echo "::error::$file line $n: $name is not a setting the kit reads (the kit's setup guide lists them)" ;;
+                *)
+                  echo "::error::$file line $n is not a kit setting" ;;
+              esac
+              exit 1
+            fi
+            if [ -n "${at[$name]:-}" ]; then
+              echo "::error::$file sets $name twice, on lines ${at[$name]} and $n"
+              exit 1
+            fi
+            if ! [[ "$rest" =~ $pair ]]; then
+              echo "::error::$file line $n: $name must be $(shape "$name"), quoted or not"
+              exit 1
+            fi
+            v=${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}
+            # Only a list setting may hold a comma.
+            if [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; then
+              echo "::error::$file line $n: $name must be $(shape "$name"), quoted or not"
+              exit 1
+            fi
+            value[$name]=$v
+            at[$name]=$n
+          done <<< "$content"
+          # Each setting this workflow reads: the repository variable when
+          # set, else the file's value, else unset (the kit's default). Every
+          # legitimate value is a word or a number, or for a list setting
+          # words joined by commas, so anything else fails here, before it
+          # reaches GITHUB_ENV, where a line break would set another
+          # variable.
+          for name in $SETTINGS; do
+            v=$(jq -r --arg name "$name" '.[$name] // ""' <<< "${VARS:-{\}}")
+            if [ -n "$v" ]; then
+              from="the repository variable"
+            elif [ -n "${value[$name]:-}" ]; then
+              v=${value[$name]}
+              from="$file line ${at[$name]}"
+            else
+              from="unset"
+            fi
+            if ! [[ "$v" =~ ^$item*$ ]] || { [[ "$v" == *,* ]] && [[ "$lists" != *" $name "* ]]; }; then
+              echo "::error::the setting $name must be $(shape "$name"), as the kit's setup guide lists ($from)"
+              exit 1
+            fi
+            # A switch takes only the values that name a state, so a typo
+            # fails the run instead of quietly leaving its workflow off.
+            case "$name" in
+              KIT_REVIEW_MODE | KIT_SECURITY_SCAN) states="push open off" ;;
+              KIT_ISSUE_TRIAGE | KIT_UPDATE_CHECK | KIT_ISSUE_LINK_CHECK) states="on off" ;;
+              *) states="" ;;
+            esac
+            if [ -n "$states" ] && [ -n "$v" ] && [[ " $states " != *" $v "* ]]; then
+              echo "::error::the setting $name must be ${states// /, } or unset, not '$v' ($from)"
+              exit 1
+            fi
+            echo "$name=$v" >> "$GITHUB_ENV"
+            echo "FROM_$name=$from" >> "$GITHUB_ENV"
+            echo "$name=${v:-(unset)} ($from)"
+          done
+      # Each setting the step above read, checked here and passed on with
+      # the kit's default when unset, only while the review is on; a value
+      # out of range fails the run, naming where it came from, rather than
+      # running with something else. The diff limits can
+      # only be lowered: past GitHub's, a run would read the change in part.
+      - name: Read the review settings
+        if: needs.settings.result == 'skipped' && (env.KIT_REVIEW_MODE == 'push' || env.KIT_REVIEW_MODE == 'open')
+        env:
+          PROVIDER: ${{ env.KIT_REVIEW_PROVIDER }}
+          RUNNER: ${{ env.KIT_REVIEW_RUNNER }}
+          MODEL: ${{ env.KIT_REVIEW_MODEL }}
+          EFFORT: ${{ env.KIT_REVIEW_EFFORT }}
+          MAX_TURNS: ${{ env.KIT_REVIEW_MAX_TURNS }}
+          TIMEOUT: ${{ env.KIT_REVIEW_TIMEOUT_MINUTES }}
+          MAX_FILES: ${{ env.KIT_REVIEW_MAX_FILES }}
+          MAX_LINES: ${{ env.KIT_REVIEW_MAX_LINES }}
+          SKILLS: ${{ env.KIT_REVIEW_SKILLS }}
+        run: |
+          # Where a setting's value came from, for the errors below.
+          from() { local v="FROM_$1"; printf '%s' "${!v:-unset}"; }
+          # A whole number from 1 to the maximum, or the default when unset.
+          number() {
+            local name=$1 value=$2 default=$3 max=$4
+            [ -n "$value" ] || value=$default
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -gt "$max" ]; then
+              echo "::error::the setting $name must be a whole number from 1 to $max, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
+          # A Claude model name, or the default when unset.
+          model() {
+            local name=$1 value=$2 default=$3
+            [ -n "$value" ] || value=$default
+            if ! [[ "$value" =~ ^claude-[a-z0-9.-]+$ ]]; then
+              echo "::error::the setting $name must be a Claude model name such as $default, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
+          # An OpenCode Go model id, or the default when unset. Claude Code
+          # speaks only the Anthropic Messages API, so the id must be one Go
+          # serves on its anthropic/v1/messages endpoint; another fails at
+          # the model step on the claude-code runner. OpenCode's CLI takes
+          # any of Go's endpoints, for the models its pinned release lists
+          # (the run fetches no newer list, so another fails at the model
+          # step). Go's endpoint table is not the whole list: the default
+          # answered on the Anthropic endpoint on 2026-10-25 though the table
+          # names only the OpenAI-style endpoint for it (the kit's setup
+          # guide,
+          # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go).
+          # Go's -contributor models train on prompts, so they are refused.
+          go_model() {
+            local name=$1 value=$2 default=$3
+            [ -n "$value" ] || value=$default
+            if ! [[ "$value" =~ ^[a-z0-9][a-z0-9.-]*$ ]]; then
+              echo "::error::the setting $name must be an OpenCode Go model id such as $default, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            if [[ "$value" == *-contributor ]]; then
+              echo "::error::the setting $name names a Go Contributor model, which trains on prompts (opencode.ai/docs/go); choose another, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
+          # The program that runs the skill. Unset, it follows the provider:
+          # OpenCode's CLI on OpenCode Go and Claude Code on the Anthropic
+          # API (OpenCode's CLI runs only on Go here). Claude Code can run on
+          # Go through Go's Anthropic endpoint, but it thinks far longer
+          # there: 10k to 34k tokens a turn and a review past the time limit,
+          # against under 2k a step on average and 7 minutes in OpenCode's
+          # CLI (the kit's setup guide,
+          # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go,
+          # measured 2026-10-28), so it warns. The runner is read first, so
+          # an opencode runner without the Go provider is named as such, not
+          # as a model the provider does not take. On OpenCode the effort
+          # level becomes the model's --variant, which the run step checks
+          # against the pinned CLI's model list.
+          case "$RUNNER" in
+            '')
+              runner=claude-code
+              [ "$PROVIDER" != opencode-go ] || runner=opencode ;;
+            claude-code)
+              runner=claude-code
+              if [ "$PROVIDER" = opencode-go ]; then
+                echo "::warning::the setting KIT_REVIEW_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI and reviews can hit the time limit; the kit recommends leaving it unset ($(from KIT_REVIEW_RUNNER))"
+              fi ;;
+            opencode)
+              if [ "$PROVIDER" != opencode-go ]; then
+                echo "::error::the setting KIT_REVIEW_RUNNER is opencode, which needs KIT_REVIEW_PROVIDER set to opencode-go, not '${PROVIDER:-unset}' ($(from KIT_REVIEW_RUNNER); KIT_REVIEW_PROVIDER: $(from KIT_REVIEW_PROVIDER))"
+                exit 1
+              fi
+              runner=opencode ;;
+            *)
+              echo "::error::the setting KIT_REVIEW_RUNNER must be claude-code, opencode or unset, not '$RUNNER' ($(from KIT_REVIEW_RUNNER))"
+              exit 1 ;;
+          esac
+          echo "KIT_REVIEW_RUNNER=$runner" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_RUNNER=$runner"
+          case "$PROVIDER" in
+            ''|anthropic)
+              echo "KIT_REVIEW_PROVIDER=anthropic" >> "$GITHUB_ENV"
+              echo "KIT_REVIEW_PROVIDER=anthropic"
+              model KIT_REVIEW_MODEL "$MODEL" claude-opus-5-5 ;;
+            opencode-go)
+              echo "KIT_REVIEW_PROVIDER=opencode-go" >> "$GITHUB_ENV"
+              echo "KIT_REVIEW_PROVIDER=opencode-go"
+              go_model KIT_REVIEW_MODEL "$MODEL" deepseek-v4.1-flash ;;
+            *)
+              echo "::error::the setting KIT_REVIEW_PROVIDER must be anthropic, opencode-go or unset, not '$PROVIDER' ($(from KIT_REVIEW_PROVIDER))"
+              exit 1 ;;
+          esac
+          # An effort level the CLI takes, or none when unset: the run then
+          # passes no --effort (no --variant on OpenCode) and the CLI's
+          # default for the model applies. Claude Code ignores an unknown
+          # level with a warning and OpenCode an unknown variant silently,
+          # so it fails here, and on OpenCode a level the model lacks fails
+          # the run step.
+          effort() {
+            local name=$1 value=$2
+            if [ -n "$value" ] && ! [[ "$value" =~ ^(low|medium|high|xhigh|max)$ ]]; then
+              echo "::error::the setting $name must be low, medium, high, xhigh or max, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=${value:-(unset, so the CLI default)}"
+          }
+          effort KIT_REVIEW_EFFORT "$EFFORT"
+          number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
+          # The review job's timeout-minutes; a value outside 1 to 360
+          # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
+          number KIT_REVIEW_TIMEOUT_MINUTES "$TIMEOUT" 30 360
+          number KIT_REVIEW_MAX_FILES "$MAX_FILES" 300 300
+          number KIT_REVIEW_MAX_LINES "$MAX_LINES" 20000 20000
+          # The repository's own review skills, which the review job restores
+          # from the base branch as it does review-guidelines: directory
+          # names under .agents/skills, joined by commas. A name is lowercase
+          # letters and digits in hyphen-separated runs, at most 64
+          # characters (the Agent Skills specification's name rule,
+          # https://agentskills.io/specification, read 2026-11-28), so none
+          # can be a path, "." or "..", or leave .agents/skills. Unset is
+          # none.
+          skill='[a-z0-9]+(-[a-z0-9]+)*'
+          if [ -n "$SKILLS" ]; then
+            if ! [[ "$SKILLS" =~ ^$skill(,$skill)*$ ]]; then
+              echo "::error::the setting KIT_REVIEW_SKILLS must be skill names (lowercase letters, digits and single hyphens) joined by commas, with no spaces, not '$SKILLS' ($(from KIT_REVIEW_SKILLS))"
+              exit 1
+            fi
+            IFS=, read -r -a names <<< "$SKILLS"
+            for s in "${names[@]}"; do
+              if [ "${#s}" -gt 64 ]; then
+                echo "::error::the setting KIT_REVIEW_SKILLS names a skill longer than 64 characters, '$s' ($(from KIT_REVIEW_SKILLS))"
+                exit 1
+              fi
+            done
+          fi
+          echo "KIT_REVIEW_SKILLS=$SKILLS" >> "$GITHUB_ENV"
+          echo "KIT_REVIEW_SKILLS=${SKILLS:-(unset, so none)}"
+      # The settings job was skipped (the timeout is a repository variable)
+      # and the review is off: nothing to review, and the steps below are
+      # gated on RUN.
+      - name: Stop when the review is off
+        if: needs.settings.result == 'skipped' && env.KIT_REVIEW_MODE != 'push' && env.KIT_REVIEW_MODE != 'open'
+        run: echo "RUN=false" >> "$GITHUB_ENV"
       # The job's start, for the time budgets below: the checkout and the
       # CLI download count against the job's limit too.
       - name: Record the job's start
@@ -639,7 +982,7 @@ jobs:
       # A dispatch is gated by GitHub itself: dispatching needs write access.
       # First, so a refused event costs no checkout or setup.
       - name: Refuse a pull request event from an author or actor without write access
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.RUN != 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -664,6 +1007,122 @@ jobs:
         run: |
           echo "::error::the settings job failed (its log names the setting and where it came from); not reviewed"
           exit 1
+      - name: Skip a body edit that changed no closing reference
+        if: github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.title == null
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          # This workflow's file name, so the lookup cannot match a job of
+          # the same name in another workflow of the repository.
+          WORKFLOW_FILE: ${{ github.workflow_ref }}
+          MODE: ${{ env.KIT_REVIEW_MODE }}
+        run: |
+          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
+          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
+          # The issue numbers a closing keyword references, in the forms
+          # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
+          # or the issue URL. grep runs in the C locale, so the result is
+          # the same whatever the runner's (\b, [[:space:]] and -i are
+          # ASCII only), as the MCP server's closingRefs reads it; what it
+          # prints is ASCII, so the seds after it read it the same in any.
+          refs() {
+            printf '%s' "$1" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E "s#^$repo_re\##\##I" | sort -u || true
+          }
+          # The repository name as a regex literal (a dot would match any
+          # character).
+          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
+          # --paginate runs the filter once per page, in order, so the last
+          # line is the latest report's.
+          WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
+          # The conclusion of the review job in this workflow's latest
+          # completed run on a head, other than this run, or "none". A run
+          # whose review job was skipped (the review was off, or the
+          # settings job failed) counts as none, as a skipped run does: with
+          # the settings job ahead of it, such a run concludes "success" or
+          # "failure", not "skipped". A run that ended superseded (the pull
+          # request changed during its review, so it left the verdict to
+          # the next run) passed without a review that stands: it counts as
+          # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
+          review_conclusion() {
+            local ids id conclusion
+            ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
+              --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
+            for id in $ids; do
+              conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
+              if [ "$conclusion" != skipped ]; then
+                echo "$conclusion"
+                return 0
+              fi
+            done
+            echo none
+          }
+          # The newest report alone (one base64 line per report, so a
+          # multi-line body cannot mix with another's): a report that lacks
+          # one of the four lines failed its run and must not borrow the
+          # line from an earlier report.
+          last=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
+            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
+          # The base branch's commit from the API, not the checkout: the
+          # settings job runs this script too, with no checkout. The branch
+          # name is in the path: each segment URL-encoded, the slashes kept
+          # (a name may hold a character the URL would cut it at).
+          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
+          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
+          base_reviewed=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' || true)
+          title_reviewed=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' || true)
+          # The server puts a zero-width space after each @ it posts, so a
+          # mention in the title notifies no one. Each value is compared
+          # without them, once taken from its line, on both sides: the
+          # title or base branch may hold one already.
+          zwsp=$(printf '\342\200\213')
+          base_reviewed=${base_reviewed//"$zwsp"/}
+          title_reviewed=${title_reviewed//"$zwsp"/}
+          base_cmp=${BASE//"$zwsp"/}
+          title_now=${TITLE//"$zwsp"/}
+          # A title may hold leading or trailing whitespace the report's
+          # line cannot show; trim both sides before comparing.
+          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
+          if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
+            echo "no earlier report records what it reviewed against; reviewing"
+          elif [ "$head_reviewed" != "$HEAD" ] && [ "$MODE" != "open" ]; then
+            echo "the head is $HEAD but the last report reviewed $head_reviewed (that review may have failed); reviewing"
+          elif [ "$base_reviewed" != "$base_cmp at $base_now" ]; then
+            echo "the base is $BASE at $base_now but the last report reviewed against $base_reviewed; reviewing"
+          elif [ "$title_reviewed" != "$title_now" ]; then
+            echo "the title differs from the one the last report reviewed; reviewing"
+          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
+            echo "the closing references differ from the ones the last report reviewed; reviewing"
+          else
+            # The latest completed run of this workflow on the reviewed
+            # head, other than this one (a dispatched run has the dispatch
+            # ref as its head, so it counts as none). In mode "open" a later head is not
+            # reviewed on a push, so an edit must not review it either: the
+            # last report's head is the one whose run has to have succeeded.
+            lookup=$HEAD
+            if [ "$head_reviewed" != "$HEAD" ]; then
+              lookup=$head_reviewed
+              echo "mode open: the head is $HEAD, reviewed up to $head_reviewed; a push is not reviewed, so neither is an edit of it"
+            fi
+            earlier=$(review_conclusion "$lookup")
+            if [ "$earlier" = "success" ]; then
+              echo "RUN=false" >> "$GITHUB_ENV"
+              echo "closing references, base and title unchanged since the last report, which a successful run posted on $lookup; nothing to review"
+            else
+              echo "the last report matches, but the latest completed review of $lookup concluded '$earlier'; reviewing"
+            fi
+          fi
       # The model reads the checkout only (its reads outside it and in .git
       # are denied below), but the job token is still never persisted by
       # git (checkout v6+ would store it in a file under RUNNER_TEMP and
@@ -675,12 +1134,13 @@ jobs:
       # that moved since the branch forked cannot shift the line numbers.
       # A dispatch checks out the head itself below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RUN != 'false'
         with:
           ref: ${{ github.event.pull_request.head.sha || '' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check out the pull request head (dispatch only)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && env.RUN != 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -727,6 +1187,7 @@ jobs:
       # adoption, which keeps the head's copy) is refused, so root never
       # copies a file it points to.
       - name: Use the base branch's reviewer rules
+        if: env.RUN != 'false'
         env:
           BASE: ${{ env.BASE || github.event.pull_request.base.ref || 'main' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -897,119 +1358,6 @@ jobs:
       # The settings job runs this same script first, when no other review
       # is in flight, so this step decides only an edit that one deferred
       # or could not decide.
-      - name: Skip a body edit that changed no closing reference
-        if: github.event.action == 'edited' && github.event.changes.base == null && github.event.changes.title == null
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE: ${{ github.event.pull_request.base.ref }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
-          # This workflow's file name, so the lookup cannot match a job of
-          # the same name in another workflow of the repository.
-          WORKFLOW_FILE: ${{ github.workflow_ref }}
-          MODE: ${{ env.KIT_REVIEW_MODE }}
-        run: |
-          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
-          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
-          # The issue numbers a closing keyword references, in the forms
-          # GitHub links: keyword, optional colon, then "#n", "owner/repo#n"
-          # or the issue URL. grep runs in the C locale, so the result is
-          # the same whatever the runner's (\b, [[:space:]] and -i are
-          # ASCII only), as the MCP server's closingRefs reads it; what it
-          # prints is ASCII, so the seds after it read it the same in any.
-          refs() {
-            printf '%s' "$1" \
-              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
-              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
-              | sed -E "s#^$repo_re\##\##I" | sort -u || true
-          }
-          # The repository name as a regex literal (a dot would match any
-          # character).
-          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
-          # --paginate runs the filter once per page, in order, so the last
-          # line is the latest report's.
-          WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
-          # The conclusion of the review job in this workflow's latest
-          # completed run on a head, other than this run, or "none". A run
-          # whose review job was skipped (the review was off, or the
-          # settings job failed) counts as none, as a skipped run does: with
-          # the settings job ahead of it, such a run concludes "success" or
-          # "failure", not "skipped". A run that ended superseded (the pull
-          # request changed during its review, so it left the verdict to
-          # the next run) passed without a review that stands: it counts as
-          # "superseded", read from its "Mark the review superseded" step.
-          review_conclusion() {
-            local ids id conclusion
-            ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
-              --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
-            for id in $ids; do
-              conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
-              if [ "$conclusion" != skipped ]; then
-                echo "$conclusion"
-                return 0
-              fi
-            done
-            echo none
-          }
-          # The newest report alone (one base64 line per report, so a
-          # multi-line body cannot mix with another's): a report that lacks
-          # one of the four lines failed its run and must not borrow the
-          # line from an earlier report.
-          last=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
-            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
-          # The base branch's commit from the API, not the checkout: the
-          # settings job runs this script too, with no checkout. The branch
-          # name is in the path: each segment URL-encoded, the slashes kept
-          # (a name may hold a character the URL would cut it at).
-          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
-          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
-          base_reviewed=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' || true)
-          title_reviewed=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' || true)
-          # The server puts a zero-width space after each @ it posts, so a
-          # mention in the title notifies no one. Each value is compared
-          # without them, once taken from its line, on both sides: the
-          # title or base branch may hold one already.
-          zwsp=$(printf '\342\200\213')
-          base_reviewed=${base_reviewed//"$zwsp"/}
-          title_reviewed=${title_reviewed//"$zwsp"/}
-          base_cmp=${BASE//"$zwsp"/}
-          title_now=${TITLE//"$zwsp"/}
-          # A title may hold leading or trailing whitespace the report's
-          # line cannot show; trim both sides before comparing.
-          title_reviewed=$(printf '%s' "$title_reviewed" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-          head_reviewed=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' || true)
-          if [ -z "$reviewed" ] || [ -z "$base_reviewed" ] || [ -z "$title_reviewed" ] || [ -z "$head_reviewed" ]; then
-            echo "no earlier report records what it reviewed against; reviewing"
-          elif [ "$head_reviewed" != "$HEAD" ] && [ "$MODE" != "open" ]; then
-            echo "the head is $HEAD but the last report reviewed $head_reviewed (that review may have failed); reviewing"
-          elif [ "$base_reviewed" != "$base_cmp at $base_now" ]; then
-            echo "the base is $BASE at $base_now but the last report reviewed against $base_reviewed; reviewing"
-          elif [ "$title_reviewed" != "$title_now" ]; then
-            echo "the title differs from the one the last report reviewed; reviewing"
-          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
-            echo "the closing references differ from the ones the last report reviewed; reviewing"
-          else
-            # The latest completed run of this workflow on the reviewed
-            # head, other than this one (a dispatched run has the dispatch
-            # ref as its head, so it counts as none). In mode "open" a later head is not
-            # reviewed on a push, so an edit must not review it either: the
-            # last report's head is the one whose run has to have succeeded.
-            lookup=$HEAD
-            if [ "$head_reviewed" != "$HEAD" ]; then
-              lookup=$head_reviewed
-              echo "mode open: the head is $HEAD, reviewed up to $head_reviewed; a push is not reviewed, so neither is an edit of it"
-            fi
-            earlier=$(review_conclusion "$lookup")
-            if [ "$earlier" = "success" ]; then
-              echo "RUN=false" >> "$GITHUB_ENV"
-              echo "closing references, base and title unchanged since the last report, which a successful run posted on $lookup; nothing to review"
-            else
-              echo "the last report matches, but the latest completed review of $lookup concluded '$earlier'; reviewing"
-            fi
-          fi
       # In mode "open" a push is reviewed only while the pull request has no
       # successful review: the opening review may have failed, or ended
       # superseded because a push or another change during it made the
@@ -1019,8 +1367,8 @@ jobs:
       # the last report's reviewed head and the conclusion of this
       # workflow's latest completed run on it (a dispatched run's workflow
       # run has the dispatch ref's commit as its head, so it counts as
-      # none and the push is reviewed). The push cancels a review in flight (job
-      # concurrency), so the new head's run takes over from it.
+      # none and the push is reviewed). In push mode the push cancels a review
+      # in flight (job concurrency), so the new head's run takes over from it.
       - name: Skip a push in mode "open" once a review succeeded
         if: github.event.action == 'synchronize' && env.KIT_REVIEW_MODE == 'open'
         env:
@@ -1029,6 +1377,7 @@ jobs:
           # This workflow's file name, so the lookup cannot match a job of
           # the same name in another workflow of the repository.
           WORKFLOW_FILE: ${{ github.workflow_ref }}
+          BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           WORKFLOW_FILE=${WORKFLOW_FILE##*/.github/workflows/}; WORKFLOW_FILE=${WORKFLOW_FILE%%@*}
           # The conclusion of the review job in this workflow's latest
@@ -1040,13 +1389,16 @@ jobs:
           # request changed during its review, so it left the verdict to
           # the next run) passed without a review that stands: it counts as
           # "superseded", read from its "Mark the review superseded" step.
+          # A run that succeeded but skipped its model step (an early skip)
+          # counts as none too, so a later push does not take it for a
+          # review.
           review_conclusion() {
             local ids id conclusion
             ids=$(gh api --method GET "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?head_sha=$1&per_page=100" \
               --jq "[.workflow_runs[] | select(.status == \"completed\" and .conclusion != \"skipped\" and .id != $GITHUB_RUN_ID)] | sort_by(.updated_at) | reverse | .[].id") || return 1
             for id in $ids; do
               conclusion=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
-                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" else .conclusion // "skipped" end') || return 1
+                --jq '[.jobs[] | select(.name == "pr-review")] | first | if any(.steps[]?; .name == "Mark the review superseded" and .conclusion == "success") then "superseded" elif .conclusion == "success" and ((.steps // []) | length) > 0 and (any(.steps[]?; (.name | startswith("Run the review")) and .conclusion == "success") | not) then "skipped" else .conclusion // "skipped" end') || return 1
               if [ "$conclusion" != skipped ]; then
                 echo "$conclusion"
                 return 0
@@ -1054,12 +1406,58 @@ jobs:
             done
             echo none
           }
-          # The newest report's own head line (one base64 line per report).
-          last_head=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+          # The newest report's own lines (one base64 line per report): a
+          # report against an older base, title or closing-reference set
+          # does not stand for this push, whose pending base-change or edit
+          # run it may have replaced.
+          newest=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
             --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("## Review R"))) | .body | @base64' \
-            | tail -n 1 | base64 -d 2>/dev/null | { grep -E '^Head reviewed: [0-9a-f]{40}$' || true; } | head -n 1 | sed 's/^Head reviewed: //')
+            | tail -n 1)
+          last=""
+          if [ -n "$newest" ]; then
+            last=$(printf '%s' "$newest" | base64 -d 2>/dev/null | { grep -E '^(Closes|Base|Title|Head) reviewed:' || true; })
+          fi
+          last_head=$(printf '%s\n' "$last" | grep '^Head reviewed:' | sed 's/^Head reviewed:[[:space:]]*//' | head -n 1 || true)
+          last_base=$(printf '%s\n' "$last" | grep '^Base reviewed:' | sed 's/^Base reviewed:[[:space:]]*//' | head -n 1 || true)
+          last_title=$(printf '%s\n' "$last" | grep '^Title reviewed:' | sed 's/^Title reviewed:[[:space:]]*//' | head -n 1 || true)
+          reviewed=$(printf '%s\n' "$last" | grep '^Closes reviewed:' || true)
           if [ -z "$last_head" ]; then
             echo "mode open: no report, or the newest one names no head (its run failed); reviewing this head"
+            exit 0
+          fi
+          # The title and body as the event holds them, never in step env
+          # (the runner prints that in the job log).
+          TITLE=$(jq -r '.pull_request.title' "$GITHUB_EVENT_PATH")
+          BODY=$(jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH")
+          # The issue numbers a closing keyword references, as the body-edit
+          # skip reads them.
+          repo_re=$(printf '%s' "$REPO" | sed 's/[][\\.^$*+?(){}|#]/\\&/g')
+          refs() {
+            printf '%s' "$1" \
+              | LC_ALL=C grep -oiE "\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved):?[[:space:]]+(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/)[0-9]+" \
+              | sed -E 's#.*https://github\.com/([^/]+/[^/]+)/issues/([0-9]+)$#\1\#\2#I; s#.*[[:space:]]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\#[0-9]+)$#\1#; s#.*[[:space:]]\#([0-9]+)$#\#\1#' \
+              | sed -E "s#^$repo_re\##\##I" | sort -u || true
+          }
+          # The base branch's commit from the API, not the checkout.
+          base_now=$(gh api --method GET "repos/$REPO/git/ref/heads/$(jq -rn --arg b "$BASE" '$b | split("/") | map(@uri) | join("/")')" --jq .object.sha)
+          # The server puts a zero-width space after each @ it posts; compare
+          # both sides without them, as the body-edit skip does, and trim a
+          # title's whitespace the report cannot show.
+          zwsp=$(printf '\342\200\213')
+          last_base=${last_base//"$zwsp"/}
+          base_cmp=${BASE//"$zwsp"/}
+          last_title=${last_title//"$zwsp"/}
+          title_now=${TITLE//"$zwsp"/}
+          last_title=$(printf '%s' "$last_title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          title_now=$(printf '%s' "$title_now" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          if [ "$last_base" != "$base_cmp at $base_now" ]; then
+            echo "mode open: the last report reviewed base '$last_base', not $base_cmp at $base_now; reviewing this head"
+            exit 0
+          elif [ -z "$reviewed" ] || [ -z "$last_title" ] || [ "$last_title" != "$title_now" ]; then
+            echo "mode open: the title differs from the one the last report reviewed; reviewing this head"
+            exit 0
+          elif [ "$(printf '%s' "$reviewed" | sed 's/^Closes reviewed:[[:space:]]*//' | tr ',' '\n' | tr -d ' ' | grep -v '^none$' | sed -E "s#^$repo_re\##\##I" | sort -u)" != "$(refs "$BODY")" ]; then
+            echo "mode open: the closing references differ from the ones the last report reviewed; reviewing this head"
             exit 0
           fi
           earlier=$(review_conclusion "$last_head")

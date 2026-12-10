@@ -3,7 +3,10 @@
 // each of its conditions true and false while the others let it decide.
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import path from "node:path";
 import { ifOf, runs } from "./helpers/expression.mjs";
+import { root } from "./helpers/server.mjs";
 
 const FILE = "pr-review.yml";
 
@@ -85,6 +88,8 @@ test("the review job runs after the settings job failed or chose a mode that rev
     status,
     needs: { settings: { result, outputs } },
   });
+  const skipped = (over = {}) =>
+    ctx({ needs: { settings: { result: "skipped", outputs: {} } }, status: "skipped", ...over });
   check({ job: "review" }, [
     // A failed need makes the job's status a failure, so this case runs
     // only through the condition's own status function.
@@ -94,6 +99,11 @@ test("the review job runs after the settings job failed or chose a mode that rev
     ["mode open", needs("success", { SKIP: "", KIT_REVIEW_MODE: "open" }), true],
     ["mode off", needs("success", { SKIP: "", KIT_REVIEW_MODE: "off" }), false],
     ["the early skip", needs("success", { SKIP: "true", KIT_REVIEW_MODE: "push" }), false],
+    // The settings job was skipped because the timeout is a repository
+    // variable: the job still runs for the settings job's events.
+    ["the settings job was skipped for a timeout variable", skipped(), true],
+    ["the settings job was skipped, a draft", skipped({ pull: pr({ draft: true }) }), false],
+    ["the settings job was skipped, off in a variable", skipped({ vars: { KIT_REVIEW_MODE: "off" } }), false],
   ]);
 });
 
@@ -313,4 +323,19 @@ test("the evaluator reads expressions as GitHub does", () => {
   assert.equal(runs("startsWith('Release-Please--x', 'release-please--')", {}), true);
   assert.equal(runs("!Cancelled() && true", { status: "failure" }), true);
   assert.equal(runs("Success()", { status: "failure" }), false);
+});
+
+test("a push cancels an in-flight review only when it cannot be the one that skips", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
+  const main = text.slice(text.indexOf("\n  review:\n"));
+  const cond = main.match(/cancel-in-progress: (.*)/)[1];
+  const run = (action, mode) =>
+    runs(cond, { github: { event: { action } }, vars: { KIT_REVIEW_MODE: mode } });
+  // Open mode, or a mode only in the settings file, may skip on a push.
+  assert.equal(run("synchronize", "open"), false);
+  assert.equal(run("synchronize", ""), false);
+  // Push mode always reviews the new head, so it cancels as before.
+  assert.equal(run("synchronize", "push"), true);
+  assert.equal(run("opened", "open"), true);
+  assert.equal(run("edited", "push"), false);
 });

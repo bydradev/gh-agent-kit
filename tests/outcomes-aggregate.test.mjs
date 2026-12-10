@@ -65,7 +65,13 @@ const job = (id, name, conclusion, steps, runAttempt = 1) => ({
   completed_at: T(30),
   steps,
 });
-const settings = (id) => job(id, "settings", "success", [step("Read the settings", "success", T(0), T(1))]);
+const settings = (id) => ({
+  ...job(id, "settings", "success", [step("Read the settings", "success", T(0), T(1))]),
+  started_at: T(0),
+  completed_at: T(1),
+  labels: ["ubuntu-slim"],
+  runner_name: "GitHub Actions 1",
+});
 const IN = "2026-11-02T10:00:00Z";
 
 // pr-review runs. `attempts` are the jobs only `filter=all` returns.
@@ -177,7 +183,7 @@ const annotations = {
   26: ["Canceling since a higher priority waiting request for pr-review-2 exists", "The operation was canceled."],
 };
 const triageRuns = [
-  { id: 201, conclusion: "success", jobs: [job(31, "triage", "success", [step("Run the triage on OpenCode", "success", T(1), T(3))])] },
+  { id: 201, conclusion: "success", jobs: [settings(32), job(31, "triage", "success", [step("Run the triage on OpenCode", "success", T(1), T(3))])] },
 ];
 
 function routes() {
@@ -473,6 +479,20 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
   );
 });
 
+test("settings jobs are counted by workflow, runner and rounded minutes", async () => {
+  const { result } = await run();
+  const one = {
+    count: 1,
+    runs: 1,
+    minutes: 1,
+    rounded: 1,
+    byOutcome: { success: 1 },
+    byRunner: { "ubuntu-slim": 1 },
+  };
+  assert.deepEqual(result.total.settings["pr-review"], one);
+  assert.deepEqual(result.total.settings["issue-triage"], one);
+});
+
 test("partial reads are counted and the unclassified jobs are named as such", async () => {
   const { result } = await run();
   assert.deepEqual(result.total.partial, { runs: 1, annotations: 1, repos: 0 });
@@ -577,7 +597,12 @@ test("a cancelled job whose annotations cannot be read is unclassified", () => {
   const c = classifyJob(job(1, "pr-review", "cancelled", [step("Run the scan", "cancelled", T(1), T(2))]), null);
   assert.equal(c.outcome, "cancelled (unclassified)");
   assert.equal(classifyJob(job(2, "pr-review", "timed_out", [step("Run the scan", "cancelled", T(1), T(2))]), []).outcome, "timed out");
-  assert.equal(classifyJob(settings(3), undefined), null);
+  assert.deepEqual(classifyJob(settings(3), undefined), {
+    kind: "settings",
+    outcome: "success",
+    runner: "ubuntu-slim",
+    seconds: 60,
+  });
 });
 
 test("verdict check runs are not jobs, and the old scan action is a model step", () => {
@@ -606,6 +631,7 @@ test("the default output names no repository and says how the failure rates are 
   assert.match(out, /the API gives both the conclusion "cancelled"/);
   assert.match(out, /Workflow not found \(not installed, or renamed\): security-scan in 1 repository\./);
   assert.match(out, /\| pr-review \| 16 \| 8 \| 1 \| 2 \| 2 \| 1 \| 2 \| 57% \|/);
+  assert.match(out, /^\| pr-review \| 1 \| 1 \| 1 \| 1 \| ubuntu-slim 1 \|$/m);
   assert.match(out, /^\| pr-review \| 2 \| 3 \| 0 \| 1 \| 0 \| 0 \| 1 \|$/m);
   assert.match(out, /^\| pr-review \| failure \| Install OpenCode \| 1 \|$/m);
   assert.match(out, /outside the model-job failure rate, inside the wider one/);

@@ -181,6 +181,8 @@ included, fails the run with an error naming the setting, its allowed
 values and where the value came from (the variable, or the file's line)
 instead of running with something else, so a misspelt switch cannot leave
 its workflow off unnoticed. Values are matched exactly: `Push` fails too.
+(The early-skip comparison in a job's `if:` is GitHub's, which ignores
+case: an `OFF` switch skips the workflow rather than failing.)
 
 | Setting | Default | Range | Effect |
 | --- | --- | --- | --- |
@@ -189,7 +191,7 @@ its workflow off unnoticed. Values are matched exactly: `Push` fails too.
 | `KIT_REVIEW_MODEL` | `claude-opus-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The reviewer's model |
 | `KIT_REVIEW_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The reviewer's effort level, passed as `--effort` to Claude Code or `--variant` to OpenCode's CLI; unset passes none, so the CLI's default for the model applies ([OpenCode CLI](#opencode-cli)) |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit; a run that reaches it fails |
-| `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours) |
+| `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
 | `KIT_REVIEW_SKILLS` | unset (none) | skill names joined by commas, with no spaces, such as `acme-code-review,acme-api-rules` | The repository's own review skills, each a directory under `.agents/skills/`, which the review reads from the base branch ([Repository review skills](#repository-review-skills)) |
@@ -198,7 +200,7 @@ its workflow off unnoticed. Values are matched exactly: `Push` fails too.
 | `KIT_SECURITY_MODEL` | `claude-opus-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The scanner's model, for the scan and its verification |
 | `KIT_SECURITY_EFFORT` | `xhigh`, or unset on `opencode-go` | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The scanner's effort level, for the scan and its verification, passed on as for the reviewer; on `opencode-go` unset passes none |
 | `KIT_SECURITY_MAX_TURNS` | `80` | 1 to 500 | The turn limit of each of the two runs; a run that reaches it fails |
-| `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run |
+| `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
 | `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic` or `opencode-go` | Where the triage model runs, the same way as `KIT_REVIEW_PROVIDER` |
@@ -206,7 +208,7 @@ its workflow off unnoticed. Values are matched exactly: `Push` fails too.
 | `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The triage model, for single issues and the sweep |
 | `KIT_TRIAGE_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The triage effort level, the same way |
 | `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
-| `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit |
+| `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
 The size limits can only be lowered. The workflows check the change
 against the pull request's own file and line counts, which stop being exact
@@ -342,7 +344,9 @@ outputs (GitHub's context availability table,
 read 2026-10-26), so the settings job reads the file and the variables,
 checks every value and passes them on, and the workflow's main job runs
 only when its switch is on. It runs on every event the workflow would
-otherwise consider, the workflow switched off included: a few seconds of
+otherwise consider, the workflow switched off included, unless the switch
+is an explicit `off` in a repository variable or the timeout is a
+repository variable (below): a few seconds of
 runner time, free on public repositories; on private ones GitHub rounds
 each job's time to a whole minute
 (<https://docs.github.com/en/billing/reference/actions-runner-pricing>,
@@ -352,6 +356,24 @@ jobs run on `ubuntu-slim`, a one-core runner billed at a third of the
 standard Linux runner's per-minute price (the same page, and
 <https://docs.github.com/en/actions/reference/runners/github-hosted-runners>,
 both read 2026-11-16).
+
+Setting a workflow's timeout as a repository variable
+(`KIT_REVIEW_TIMEOUT_MINUTES`, `KIT_SECURITY_TIMEOUT_MINUTES`,
+`KIT_TRIAGE_TIMEOUT_MINUTES`) leaves its settings job out: the timeout is
+then known before a runner starts, so the main job reads and checks the
+settings itself, and takes `timeout-minutes` from the variable, else the
+settings job's output, else the default. An explicit `off` in a repository
+variable for a switch (`KIT_REVIEW_MODE`, `KIT_SECURITY_SCAN`,
+`KIT_ISSUE_TRIAGE`) skips the workflow's jobs before a runner is allocated;
+an unset switch still lets the settings file turn the workflow on.
+Disabling a workflow in the repository's Actions settings is the operator's
+own action, which no workflow reads. Without these variables the settings
+job runs as before. A timeout value the settings check would refuse may
+fail when the job is created, with a less specific message, since
+`timeout-minutes` reads it before any step runs. A body edit the settings
+job would have skipped now starts the main job, which reads the settings
+and skips before any checkout or base fetch: that event runs no model, but
+gains no runner saving (one main-runner allocation).
 
 The review's and the scan's settings jobs also decide their main job's
 skip early. A body edit that changed nothing the last review report

@@ -51,7 +51,7 @@ const ACCESS = [
 // made.
 function gate(
   t,
-  { author, type = "User", labels = [], event, actor = "dra", action, label, timeline, edited },
+  { author, type = "User", labels = [], event, actor = "dra", action, label, timeline, edited, mode = "on" },
 ) {
   const dir = tempDir(t);
   const stub = stubGh(dir, [
@@ -92,6 +92,7 @@ function gate(
     RUNNER_TEMP: dir,
     REPO: "acme/widgets",
     TRIAGE_ISSUE: "8",
+    KIT_ISSUE_TRIAGE: mode,
     EVENT: event,
     ACTOR: actor,
     ACTION: action ?? (event === "issues" ? "labeled" : ""),
@@ -111,6 +112,13 @@ function gate(
     lookups,
   };
 }
+
+test("a triage that is off skips the gate, whatever the access", (t) => {
+  const r = gate(t, { author: "outsider", event: "issues", mode: "off" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.output, /skip=true/);
+  assert.deepEqual(r.lookups, []);
+});
 
 test("an author and actor with write access pass, with no skip", (t) => {
   for (const [author, actor] of [
@@ -459,13 +467,14 @@ function settingsIf() {
     .replace(/'([^']*)'/g, (_, v) => JSON.stringify(v))
     .replace(/==/g, "===")
     .replace(/!===/g, "!==");
-  return new Function("github", "contains", `return (${js});`);
+  return new Function("github", "contains", "vars", `return (${js});`);
 }
 
 test("issue-triage.yml: the settings job passes a bot's issue only on a vouching needs-triage or an edit", () => {
   const passes = settingsIf();
   const contains = (list, v) => list.includes(v);
-  const check = (login, type, action, label) =>
+  const vars = { KIT_ISSUE_TRIAGE: "", KIT_TRIAGE_TIMEOUT_MINUTES: "" };
+  const check = (login, type, action, label, moreVars = {}) =>
     passes(
       {
         event_name: "issues",
@@ -476,6 +485,7 @@ test("issue-triage.yml: the settings job passes a bot's issue only on a vouching
         },
       },
       contains,
+      { ...vars, ...moreVars },
     );
   assert.equal(check("github-actions[bot]", "Bot", "labeled", "needs-triage"), true);
   // An edit passes only to cancel a run in flight; the gate skips it.
@@ -492,6 +502,9 @@ test("issue-triage.yml: the settings job passes a bot's issue only on a vouching
   assert.equal(check("dra", "User", "edited", undefined), true);
   assert.equal(check("dra", "User", "labeled", "needs-triage"), true);
   assert.equal(check("dra", "User", "labeled", "bug"), false);
+  // An explicit off, or a timeout repository variable, skips the settings job.
+  assert.equal(check("dra", "User", "edited", undefined, { KIT_ISSUE_TRIAGE: "off" }), false);
+  assert.equal(check("dra", "User", "edited", undefined, { KIT_TRIAGE_TIMEOUT_MINUTES: "20" }), false);
 });
 
 // Every step after the gate either runs only on a sweep (the gate runs only
@@ -505,12 +518,14 @@ test("every step after the gate honours its skip", () => {
   const start = lines.findIndex((l) => l.trim() === `- name: ${GATE}`);
   assert.notEqual(start, -1);
   assert.equal(lines[start + 1].trim(), "id: gate");
-  // The gate is the triage job's first step, so a refused event costs no
-  // checkout or install (the settings job before it reads no issue text).
+  // The gate runs before the checkout and the model, so a refused event
+  // costs no checkout or install. Steps before it (the settings read, when
+  // the settings job was skipped) read no issue text.
   const job = lines.indexOf("  triage:");
   assert.notEqual(job, -1);
-  const first = lines.findIndex((l, i) => i > job && /^ {6}- \w+:/.test(l));
-  assert.equal(first, start, `the first step is ${lines[first]?.trim()}, not the gate`);
+  const checkout = lines.findIndex((l, i) => i > job && /^ {6}- uses: actions\/checkout@/.test(l));
+  assert.notEqual(checkout, -1);
+  assert.ok(start < checkout, `the gate at ${start} is not before the checkout at ${checkout}`);
   // The triage job's steps, up to the next job (the dispatch job, which
   // runs only on a sweep's queue).
   const end = lines.findIndex((l, i) => i > start && /^ {2}\w[\w-]*:$/.test(l));
@@ -528,8 +543,8 @@ test("every step after the gate honours its skip", () => {
   for (const { step, cond } of steps) {
     assert.ok(
       // A sweep step runs with no gate: the gate is for a single issue.
-      cond === "env.TRIAGE_ISSUE == ''" ||
-        cond === "${{ !cancelled() && env.TRIAGE_ISSUE == '' }}" ||
+      cond === "env.TRIAGE_ISSUE == '' && env.KIT_ISSUE_TRIAGE == 'on'" ||
+        cond === "${{ !cancelled() && env.TRIAGE_ISSUE == '' && env.KIT_ISSUE_TRIAGE == 'on' }}" ||
         cond === SKIP ||
         (cond ?? "").endsWith(` && ${SKIP}`),
       `${step} runs after a skip (if: ${cond})`,

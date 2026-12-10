@@ -117,6 +117,17 @@ test("a push in mode open skips once a scan has completed, and scans before", (t
   const none = skipStep(t, { run: earlyScript, action: "synchronize", mode: "open" });
   assert.match(none.out, /no scan has completed/);
   assert.equal(none.env, "");
+  // A record against an older base no longer skips a push: a pending rescan
+  // for the new base may have been replaced by this job.
+  const moved = skipStep(t, {
+    run: earlyScript,
+    action: "synchronize",
+    mode: "open",
+    comments: [record(HEAD, BASE_SHA)],
+    baseNow: "c".repeat(40),
+  });
+  assert.match(moved.out, /no scan has completed against/);
+  assert.equal(moved.env, "");
 });
 
 // A record carrying the not-completed notice of this run (1001) or another.
@@ -203,7 +214,9 @@ test("the scan job does not start after an early skip, and the settings job runs
   const settings = text.slice(text.indexOf("\n  settings:\n"), text.indexOf("\n  security:\n"));
   const scan = text.slice(text.indexOf("\n  security:\n"));
   assert.match(settings, /\n    runs-on: ubuntu-slim\n/);
-  assert.match(scan, /\n    if: .*needs\.settings\.outputs\.SKIP != 'true'/);
+  // The condition is folded over several lines now.
+  const cond = scan.slice(scan.indexOf("\n    if: "), scan.indexOf("\n    runs-on:"));
+  assert.match(cond, /needs\.settings\.outputs\.SKIP != 'true'/);
   assert.match(settings, /\n      SKIP: \$\{\{ steps\.pass\.outputs\.SKIP \}\}\n/);
 });
 

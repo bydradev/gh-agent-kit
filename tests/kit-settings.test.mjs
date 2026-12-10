@@ -96,26 +96,26 @@ test("the five workflows run the same read step, over names it knows", () => {
     for (const n of names) {
       assert.ok(known.includes(n), `${file}: ${n} is not in the known list`);
       // Each is an output of the settings job and, but for the update
-      // check and the issue-link check, which read only their switch, in
-      // the main job's env.
+      // check and the issue-link check, which read only their switch, taken
+      // by the main job's first step (or read there when the settings job
+      // was skipped).
       assert.ok(
         text.includes(`      ${n}: \${{ steps.pass.outputs.${n} }}\n`),
         `${file}: no output ${n}`,
       );
       if (file !== "kit-update-check.yml" && file !== "pr-issue-link.yml")
         assert.ok(
-          text.includes(`      ${n}: \${{ needs.settings.outputs.${n} }}\n`),
-          `${file}: ${n} not in the job env`,
+          text.includes(`          echo "${n}=\${{ needs.settings.outputs.${n} }}" >> "$GITHUB_ENV"\n`),
+          `${file}: the main job does not take ${n} from the settings job`,
         );
     }
     // The main job waits for the settings and takes its switch from them
-    // (the review and the scan also their early skip).
+    // (or reads it itself when the settings job was skipped).
     const main = text.slice(text.indexOf(`\n  ${job}:\n`));
-    assert.match(
-      main,
-      /\n {4}needs: settings\n(?: {4}#.*\n)* {4}if: (\$\{\{ !cancelled\(\) && \(needs\.settings\.result == 'failure' \|\| (\(needs\.settings\.outputs\.SKIP != 'true' && \()?)?needs\.settings\.outputs\./,
-      file,
-    );
+    assert.match(main, /\n {4}needs: settings\n(?: {4}#.*\n)* {4}if: /, file);
+    assert.match(main, /needs\.settings\.outputs\./, file);
+    if (file !== "kit-update-check.yml" && file !== "pr-issue-link.yml")
+      assert.match(main, /needs\.settings\.result == 'skipped'/, file);
     // A newer run cancels an older one still reading its settings, so the
     // older one's main job cannot start after the newer one's.
     if (file !== "kit-update-check.yml")
@@ -126,7 +126,19 @@ test("the five workflows run the same read step, over names it knows", () => {
         ),
         file,
       );
-    assert.doesNotMatch(text, /vars\.KIT_/, `${file} still reads a KIT_ variable directly`);
+    // The only KIT_ variables read directly are the switch and the timeout in
+    // job if:s, for the early skip and the consolidation; the rest go through
+    // the settings job.
+    const direct = [...new Set([...text.matchAll(/vars\.(KIT_[A-Z_]+)/g)].map((m) => m[1]))].sort();
+    assert.deepEqual(
+      direct,
+      {
+        "pr-review.yml": ["KIT_REVIEW_MODE", "KIT_REVIEW_TIMEOUT_MINUTES"],
+        "security-scan.yml": ["KIT_SECURITY_SCAN", "KIT_SECURITY_TIMEOUT_MINUTES"],
+        "issue-triage.yml": ["KIT_ISSUE_TRIAGE", "KIT_TRIAGE_TIMEOUT_MINUTES"],
+      }[file] ?? [],
+      file,
+    );
   }
   // Together the workflows read every name the step knows.
   const used = Object.keys(WORKFLOWS).flatMap((f) => settingsNames(workflow(f)));
@@ -420,13 +432,19 @@ test("each settings job hands on every value its pass step wrote", (t) => {
 // concludes "success", so the skip steps look at the review job itself.
 const PUSH_SKIP = 'Skip a push in mode "open" once a review succeeded';
 const HEAD = "a".repeat(40);
-function pushSkip(t, runs) {
+const BASE = "b".repeat(40);
+const TITLE = "feat: a title";
+function pushSkip(t, runs, { reviewedBase = BASE, baseNow = BASE, reviewedTitle = TITLE, body = "" } = {}) {
   const dir = tempDir(t);
-  const report = `## Review R1: Approve\n\nHead reviewed: ${HEAD}\n`;
+  const report = `## Review R1: Approve\n\nCloses reviewed: none\nBase reviewed: main at ${reviewedBase}\nTitle reviewed: ${reviewedTitle}\nHead reviewed: ${HEAD}\n`;
   const rules = [
     {
       match: "^api --paginate repos/acme/widgets/issues/7/comments ",
       json: [{ user: { login: "github-actions[bot]" }, body: report }],
+    },
+    {
+      match: "^api --method GET repos/acme/widgets/git/ref/heads/main --jq ",
+      json: { object: { sha: baseNow } },
     },
     {
       match: `^api --method GET repos/acme/widgets/actions/workflows/pr-review\\.yml/runs\\?head_sha=${HEAD}&per_page=100 `,
@@ -439,12 +457,12 @@ function pushSkip(t, runs) {
         })),
       },
     },
-    ...runs.map(({ id, review }) => ({
+    ...runs.map(({ id, review, steps }) => ({
       match: `^api repos/acme/widgets/actions/runs/${id}/jobs `,
       json: {
         jobs: [
           { name: "pr-review settings", conclusion: "success" },
-          ...(review ? [{ name: "pr-review", conclusion: review }] : []),
+          ...(review ? [{ name: "pr-review", conclusion: review, ...(steps ? { steps } : {}) }] : []),
         ],
       },
     })),
@@ -452,6 +470,8 @@ function pushSkip(t, runs) {
   const stub = stubGh(dir, rules);
   const envFile = path.join(dir, "github-env");
   fs.writeFileSync(envFile, "");
+  const event = path.join(dir, "event.json");
+  fs.writeFileSync(event, JSON.stringify({ pull_request: { title: TITLE, body } }));
   const r = runStep(dir, stepScript("pr-review.yml", PUSH_SKIP), {
     PATH: `${stub.bin}${path.delimiter}${process.env.PATH}`,
     GH_STUB_RULES: stub.rulesFile,
@@ -461,6 +481,8 @@ function pushSkip(t, runs) {
     REPO: "acme/widgets",
     PR: "7",
     WORKFLOW_FILE: "acme/widgets/.github/workflows/pr-review.yml@refs/pull/7/merge",
+    BASE: "main",
+    GITHUB_EVENT_PATH: event,
   });
   return { ...r, skipped: fs.readFileSync(envFile, "utf8").includes("RUN=false") };
 }
@@ -489,7 +511,40 @@ test("a run whose review job was skipped does not stand for a review", (t) => {
     { id: 2, updated: "2026-10-26T02:00:00Z", conclusion: "success", review: "skipped" },
   ]);
   assert.ok(!none.skipped);
+
+  // A report against an older base does not stand for a push: its pending
+  // base-change run may have been replaced.
+  const moved = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { reviewedBase: "c".repeat(40) });
+  assert.ok(!moved.skipped, moved.stdout);
+  assert.match(moved.stdout, /reviewing this head/);
+  // A review job that succeeded but skipped its model step stands for no
+  // review: the older failure is not hidden behind it.
+  const noop = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "failure", review: "failure" },
+    {
+      id: 2,
+      updated: "2026-10-26T02:00:00Z",
+      conclusion: "success",
+      review: "success",
+      steps: [{ name: "Run the review", conclusion: "skipped" }],
+    },
+  ]);
+  assert.ok(!noop.skipped, noop.stdout);
+  assert.match(noop.stdout, /concluded 'failure'; reviewing this head/);
   assert.match(none.stdout, /concluded 'none'/);
+  // A title or closing-reference change the report did not review reviews.
+  const title = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { reviewedTitle: "feat: another title" });
+  assert.ok(!title.skipped, title.stdout);
+  assert.match(title.stdout, /the title differs/);
+  const closes = pushSkip(t, [
+    { id: 1, updated: "2026-10-26T01:00:00Z", conclusion: "success", review: "success" },
+  ], { body: "Closes #1" });
+  assert.ok(!closes.skipped, closes.stdout);
+  assert.match(closes.stdout, /the closing references differ/);
 });
 
 // A failed settings job must not leave the review or the scan skipped,
@@ -507,14 +562,15 @@ test("the review, the scan and the issue-link check fail, rather than skip, when
   ]) {
     const text = workflow(file);
     const main = text.slice(text.indexOf(`\n  ${job}:\n`));
-    assert.match(
-      main,
-      /\n {4}if: \$\{\{ !cancelled\(\) && \(needs\.settings\.result == 'failure' \|\| /,
-      file,
-    );
+    const cond = main.slice(main.indexOf("\n    if: "), main.indexOf("\n    runs-on:")).replace(/\s+/g, " ");
+    assert.match(cond, /needs\.settings\.result == 'failure'/, file);
     const steps = [...main.matchAll(/^ {6}- (?:name|uses): (.*)$/gm)].map((m) => m[1]);
     const at = steps.indexOf("Fail when the settings job failed");
-    assert.equal(at, before ? steps.indexOf(before) + 1 : 0, `${file}: ${steps.slice(0, 3)}`);
+    assert.notEqual(at, -1, file);
+    if (before) assert.ok(at > steps.indexOf(before), `${file}: ${steps.slice(0, 3)}`);
+    // It still fails before the checkout, whatever reads the settings first.
+    const checkout = steps.findIndex((s) => s.startsWith("actions/checkout@"));
+    if (checkout !== -1) assert.ok(at < checkout, file);
     assert.match(
       main,
       /- name: Fail when the settings job failed\n {8}if: needs\.settings\.result == 'failure'\n/,
@@ -568,4 +624,70 @@ test("the read step refuses a path that is not a file, and reads a last line wit
   const last = read(t, { file: "KIT_REVIEW_MAX_TURNS: 90\nKIT_REVIEW_MODE: open" });
   assert.equal(last.status, 0, last.stdout + last.stderr);
   assert.equal(last.env.KIT_REVIEW_MODE, "open");
+});
+
+// Every copy of a step's run script, in file order.
+function stepScripts(text, name) {
+  const lines = text.split("\n");
+  const bodies = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== `- name: ${name}`) continue;
+    let at = -1;
+    for (let j = i + 1; j < lines.length && !/^ {6}- /.test(lines[j]); j++)
+      if (lines[j] === "        run: |") {
+        at = j;
+        break;
+      }
+    if (at < 0) continue;
+    const body = [];
+    for (let j = at + 1; j < lines.length && (lines[j] === "" || lines[j].startsWith("          ")); j++)
+      body.push(lines[j]);
+    while (body.length && body[body.length - 1] === "") body.pop();
+    bodies.push(body.join("\n"));
+  }
+  return bodies;
+}
+
+test("the main job's copy of each settings step matches the settings job's", () => {
+  for (const [file, validate] of [
+    ["pr-review.yml", "Read the review settings"],
+    ["security-scan.yml", "Read the scan settings"],
+    ["issue-triage.yml", "Read the triage settings"],
+  ]) {
+    const text = workflow(file);
+    for (const name of [READ, validate]) {
+      const copies = stepScripts(text, name);
+      assert.equal(copies.length, 2, `${file}: ${copies.length} copies of ${name}`);
+      assert.equal(copies[1], copies[0], `${file}: the in-job copy of ${name} differs`);
+    }
+    const lists = [...text.matchAll(/\n +SETTINGS: >-\n((?: +KIT_\w+\n)+)/g)].map((m) =>
+      m[1].trim().split(/\s+/),
+    );
+    assert.equal(lists.length, 2, `${file}: ${lists.length} SETTINGS lists`);
+    assert.deepEqual(lists[1], lists[0], `${file}: the in-job SETTINGS list differs`);
+  }
+});
+
+test("the main job's timeout reads the variable, then the settings output, then the default", () => {
+  for (const [file, name, fallback] of [
+    ["pr-review.yml", "KIT_REVIEW_TIMEOUT_MINUTES", "30"],
+    ["security-scan.yml", "KIT_SECURITY_TIMEOUT_MINUTES", "30"],
+    ["issue-triage.yml", "KIT_TRIAGE_TIMEOUT_MINUTES", "15"],
+  ]) {
+    const text = workflow(file);
+    assert.ok(
+      text.includes(
+        "timeout-minutes: ${{ fromJSON(vars." + name + " || needs.settings.outputs." + name + " || '" + fallback + "') }}",
+      ),
+      file,
+    );
+  }
+});
+
+test("the three review_conclusion copies agree", () => {
+  const text = workflow("pr-review.yml");
+  const copies = [...text.matchAll(/ {10}review_conclusion\(\) \{\n([\s\S]*?)\n {10}\}\n/g)].map((m) => m[1]);
+  assert.equal(copies.length, 3);
+  assert.equal(copies[1], copies[0]);
+  assert.equal(copies[2], copies[0]);
 });
