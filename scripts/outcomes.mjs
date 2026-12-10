@@ -391,17 +391,26 @@ function stoppedAt(steps, end) {
   return ((end === "failure" ? failed ?? stopped : stopped ?? failed) ?? last)?.name ?? null;
 }
 
-// What became of one job of a model workflow: null when it is not a model
-// workflow's main job (the settings and dispatch jobs, and the verdict
-// check run).
+// What became of one job of a model workflow: null when it is neither the
+// main job nor a settings job (the dispatch job, and the verdict check run).
 export function classifyJob(job, annotations) {
   const steps = job.steps ?? [];
   const named = steps.filter((s) => MODEL_STEP.test(s.name));
   const ranSteps = steps.some((s) => s.started_at && s.conclusion !== "skipped");
   if (!named.length) {
-    // The settings and dispatch jobs, and the "pr-review verdict" check run
-    // the review records, which the jobs API lists with the run's jobs.
-    if (/settings|dispatch|verdict/i.test(job.name ?? "")) return null;
+    // The dispatch job, and the "pr-review verdict" check run the review
+    // records, which the jobs API lists with the run's jobs.
+    if (/dispatch|verdict/i.test(job.name ?? "")) return null;
+    // A settings job gets its own counts: consolidating it into the main job
+    // is the saving this measures.
+    if (/settings/i.test(job.name ?? "")) {
+      return {
+        kind: "settings",
+        outcome: endOf(job, annotations),
+        runner: job.labels?.join(", ") || job.runner_name || "not named",
+        seconds: dur(job.started_at, job.completed_at),
+      };
+    }
     // A job skipped, or ended before any step, ran no step.
     if (!steps.length) {
       const end = endOf(job, annotations);
@@ -454,6 +463,8 @@ function emptyTotals() {
       closedByMergedPr: 0,
     },
     merged: { total: 0, reviewedHead: 0, scannedHead: 0, both: 0 },
+    settings: {},
+    settingsRuns: {},
     jobs: {},
     unrecognised: {},
     notStarted: {},
@@ -601,11 +612,17 @@ export function addRepo(t, data, w) {
     inc(t.runsListed, wf, runs.length);
     for (const run of runs) {
       if (run.jobsStatus !== undefined && run.jobsStatus !== 200) t.partial.runs++;
+      let hasSettings = false;
       for (const job of run.jobs) {
         const c = classifyJob(job, run.annotations?.[job.id]);
         if (!c) continue;
         if (job.conclusion === "cancelled" && run.annotations && job.id in run.annotations && run.annotations[job.id] === null) {
           t.partial.annotations++;
+        }
+        if (c.kind === "settings") {
+          (t.settings[wf] ??= []).push(c);
+          hasSettings = true;
+          continue;
         }
         if (c.kind === "unrecognised") {
           inc(t.unrecognised, wf);
@@ -617,6 +634,8 @@ export function addRepo(t, data, w) {
         }
         (t.jobs[wf] ??= []).push(c);
       }
+      // A settings job that could be folded into its run's main job.
+      if (hasSettings) inc(t.settingsRuns, wf);
     }
   }
 }
@@ -699,6 +718,29 @@ function summarise(t) {
       stepsWithoutEnd,
     };
   }
+  const settings = {};
+  for (const wf of WORKFLOWS) {
+    const list = t.settings[wf] ?? [];
+    if (!list.length) continue;
+    const byOutcome = {};
+    const byRunner = {};
+    let seconds = 0;
+    let rounded = 0;
+    for (const j of list) {
+      inc(byOutcome, j.outcome);
+      inc(byRunner, j.runner);
+      seconds += j.seconds ?? 0;
+      rounded += Math.ceil((j.seconds ?? 0) / 60);
+    }
+    settings[wf] = {
+      count: list.length,
+      runs: t.settingsRuns[wf] ?? 0,
+      minutes: seconds / 60,
+      rounded,
+      byOutcome,
+      byRunner,
+    };
+  }
   const all = Object.values(jobs);
   const sum = (k) => all.reduce((a, j) => a + j[k], 0);
   const rounds = dist(t.rounds);
@@ -727,6 +769,7 @@ function summarise(t) {
       unclassified,
       stepsWithoutEnd: sum("stepsWithoutEnd"),
     },
+    settings,
     partial: t.partial,
     unrecognised: t.unrecognised,
     runsListed: t.runsListed,
@@ -908,6 +951,25 @@ export function formatReport(result, { perRepo = false } = {}) {
     for (const [k, d] of Object.entries(j.stepDurations).sort()) {
       const [step, ok] = k.split("|");
       L.push(`| ${wf} | ${step} | ${ok} | ${num(d.n)} | ${mmss(d.median)} | ${mmss(d.p90)} | ${mmss(d.max)} |`);
+    }
+  }
+  L.push("");
+  L.push("## Settings jobs");
+  L.push(
+    "A settings job reads a workflow's settings before its main job; folding it into the main job (where the job timeout is a repository variable) saves its runner. Each job's rounded minutes round its duration up to a whole minute, as billing does.",
+  );
+  if (!Object.keys(t.settings).length) {
+    L.push("No settings jobs in the window.");
+  } else {
+    L.push("| Workflow | Settings jobs | Runs with one | Minutes | Rounded minutes | By runner |");
+    L.push("| --- | --- | --- | --- | --- | --- |");
+    for (const wf of WORKFLOWS) {
+      const s = t.settings[wf];
+      if (!s) continue;
+      const runners = Object.entries(s.byRunner).map(([k, v]) => `${k} ${num(v)}`).join(", ");
+      L.push(
+        `| ${wf} | ${num(s.count)} | ${num(s.runs)} | ${num(Math.round(s.minutes))} | ${num(s.rounded)} | ${runners} |`,
+      );
     }
   }
   if (perRepo) {
