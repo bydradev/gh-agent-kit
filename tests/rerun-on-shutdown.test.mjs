@@ -23,7 +23,7 @@ const CAUSE =
 
 // The step against a stub gh: the run's jobs, each job's annotations and
 // log (by job id), and whether gh knows --allow-escape-sequences.
-function step(t, { jobs, notes = {}, logs = {}, escFlag = true, failing = [] }) {
+function step(t, { jobs, notes = {}, logs = {}, escFlag = true, failing = [], event = "pull_request", pr = "12", pull = "open " + "a".repeat(40), attempt = "1 completed" }) {
   const dir = tempDir(t);
   const rules = [
     { match: "^api --help$", stdout: escFlag ? "      --allow-escape-sequences   Allow printing\n" : "FLAGS\n" },
@@ -39,6 +39,11 @@ function step(t, { jobs, notes = {}, logs = {}, escFlag = true, failing = [] }) 
       stdout: log,
     })),
     { match: "^api (--allow-escape-sequences )?repos/acme/widgets/actions/jobs/\\d+/logs$", stdout: "" },
+    { match: "^api repos/acme/widgets/pulls/12 ", json: { state: pull.split(" ")[0], head: { sha: pull.split(" ")[1] } } },
+    {
+      match: "^api repos/acme/widgets/actions/runs/77 ",
+      json: { run_attempt: Number(attempt.split(" ")[0]), status: attempt.split(" ")[1], pull_requests: pr ? [{ number: Number(pr) }] : [] },
+    },
     { match: RERUN, stdout: "" },
   ];
   const stub = stubGh(dir, rules);
@@ -49,6 +54,8 @@ function step(t, { jobs, notes = {}, logs = {}, escFlag = true, failing = [] }) 
     REPO: "acme/widgets",
     RUN_ID: "77",
     WORKFLOW: "security-scan",
+    EVENT: event,
+    HEAD_SHA: "a".repeat(40),
   });
   const calls = ghCalls(stub).map((c) => c.args.join(" "));
   return { ...r, calls, reran: calls.some((c) => new RegExp(RERUN).test(c)) };
@@ -57,7 +64,9 @@ function step(t, { jobs, notes = {}, logs = {}, escFlag = true, failing = [] }) 
 const job = (id, conclusion, name = "security-scan") => ({ id, conclusion, name });
 
 test("the listener starts only for a first attempt that failed", () => {
-  const run = (conclusion, run_attempt) => ({ github: { event: { workflow_run: { conclusion, run_attempt } } } });
+  const run = (conclusion, run_attempt, head = "acme/widgets") => ({
+    github: { repository: "acme/widgets", event: { workflow_run: { conclusion, run_attempt, head_repository: { full_name: head } } } },
+  });
   const condition = ifOf(FILE, { job: "rerun" });
   for (const [name, c, want] of [
     ["a failed first attempt", run("failure", 1), true],
@@ -65,6 +74,7 @@ test("the listener starts only for a first attempt that failed", () => {
     ["a cancelled run", run("cancelled", 1), false],
     ["a successful run", run("success", 1), false],
     ["a timed-out run", run("timed_out", 1), false],
+    ["a fork's failed run", run("failure", 1, "someone/widgets"), false],
   ]) {
     assert.equal(runs(condition, c), want, name);
   }
@@ -99,6 +109,12 @@ test("the runner's shutdown line in a failed job's log re-runs the failed jobs o
   }
 });
 
+test("a run of another event is re-run without a pull request check", (t) => {
+  const r = step(t, { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, event: "schedule", pr: "" });
+  assert.ok(r.reran, r.stdout + r.stderr);
+  assert.ok(!r.calls.some((c) => c.includes("/pulls/")));
+});
+
 test("a model step's runner-shutdown annotation re-runs the failed jobs", (t) => {
   const r = step(t, { jobs: [job(3, "failure")], notes: { 3: ["Process completed with exit code 143.", CAUSE] } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -112,6 +128,15 @@ test("a cancelled job, another failure, or a script line quoting the shutdown is
     ["a failure for another cause", { jobs: [job(5, "failure")], notes: { 5: ["cause: turn limit"] }, logs: { 5: "2026-12-06T10:00:00Z ##[error]Process completed with exit code 1.\n" } }],
     ["the line quoted in a script", { jobs: [job(6, "failure")], logs: { 6: '2026-12-06T10:00:00Z   echo "The runner has received a shutdown signal"\n' } }],
     ["no jobs", { jobs: [] }],
+    // A job stopped at its time limit also has the model step's annotation.
+    ["a job at its time limit", { jobs: [job(11, "failure")], notes: { 11: ["The job has exceeded the maximum execution time of 30m0s", CAUSE] } }],
+    // A re-run replays the old head: not once the pull request moved on.
+    ["a moved head", { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, pull: "open " + "b".repeat(40) }],
+    ["a closed pull request", { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, pull: "closed " + "a".repeat(40) }],
+    ["a pull request run with no pull request", { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, pr: "" }],
+    // Re-run by hand meanwhile.
+    ["a run re-run meanwhile", { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, attempt: "2 completed" }],
+    ["a run being re-run", { jobs: [job(2, "failure")], logs: { 2: SHUTDOWN }, attempt: "1 in_progress" }],
     // A sweep's dispatch job may have started some issues' runs already.
     ["a failed sweep dispatch", { jobs: [job(9, "failure", "triage"), job(10, "failure", "issue-triage dispatch")], logs: { 10: SHUTDOWN } }],
   ]) {

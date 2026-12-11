@@ -595,8 +595,17 @@ shutdown or cancel*. A notice on its own run says which job and why.
 - A run whose sweep `dispatch` job failed is not re-run, since that job
   may have started some issues' runs already (the sweep's row in
   [Reads and writes](#reads-and-writes)); the next sweep lists them again.
+- A job stopped at its time limit (its annotation says it exceeded the
+  maximum execution time) is not taken for a shutdown.
+- A pull request's run is re-run only while the pull request is open and
+  its head is still the run's: a re-run replays the old event, so it would
+  otherwise cancel the new head's review or scan and run the model on a
+  head nobody needs. A fork's run is never re-run.
+- A run someone re-ran by hand in the meantime is not re-run again.
 - A log or annotation list it cannot read counts as no shutdown: the run
-  is left failed, as before.
+  is left failed, as before. A run's job list, the pull request or the
+  re-run request that fails fails the listener's own run instead, which
+  then shows red in the Actions tab.
 - A step that prints the runner's line, or the annotation, as an error of
   its own can start the re-run too, still at most once a run.
 - The re-run spends Actions minutes and, when it reaches the model,
