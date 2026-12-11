@@ -145,6 +145,7 @@ runner) on one of two hosts (the provider):
 | `issue-triage` | Claude Code CLI; OpenCode's CLI on Go | Anthropic API, or OpenCode Go | `claude-sonnet-5-5`; `deepseek-v4.1-flash` on Go | `medium`, Claude Code's default |
 | `kit-update-check` | none: `git` and `gh` only | none | none | none |
 | `pr-issue-link` | none: `gh` and `awk` only | none | none | none |
+| `rerun-on-runner-shutdown` | none: `gh` only | none | none | none |
 
 The effort column is for the Anthropic API. On Go the kit sets no default
 level and OpenCode's CLI sends none, so the model's own default applies:
@@ -250,7 +251,7 @@ decisions).
 
 The kit's files sit in this repository at the paths they take in a target,
 so this repository runs them on itself. `kit-manifest.txt` lists these
-eighteen, and `install.sh` copies them:
+nineteen, and `install.sh` copies them:
 
 ```text
 .github/workflows/pr-review.yml
@@ -258,6 +259,7 @@ eighteen, and `install.sh` copies them:
 .github/workflows/issue-triage.yml
 .github/workflows/kit-update-check.yml
 .github/workflows/pr-issue-link.yml
+.github/workflows/rerun-on-runner-shutdown.yml
 .github/scripts/mcp-server.mjs
 .github/scripts/sync-labels.sh
 .github/scripts/security-scan-local.mjs
