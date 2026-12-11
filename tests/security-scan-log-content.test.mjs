@@ -157,6 +157,19 @@ test("the check is found before any model runs, and the secret reaches no step t
   for (const name of RUN_STEPS) assert.doesNotMatch(code(name), /PRIVATE_REPO_NAMES/, name);
 });
 
+test("each OpenCode run step empties the shared server log before it starts anything", () => {
+  // Otherwise a verification cancelled before its server starts would show
+  // the scan's server log as its own (#198).
+  for (const name of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+    const script = stepScript(FILE, name)
+      .split("\n")
+      .filter((l) => l.trim() && !l.trim().startsWith("#"));
+    // The prompt comes first (the prompt tests read it there), then this.
+    assert.match(script[0], /^prompt="/, name);
+    assert.equal(script[1], ': > "$RUNNER_TEMP/opencode-serve.log"', name);
+  }
+});
+
 test("an executable check is a regular file too, and the .mjs check wins over the .py one", (t) => {
   const PY = ".github/scripts/check_public_content.py";
   for (const [files, executable, want] of [

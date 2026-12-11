@@ -1982,6 +1982,10 @@ jobs:
           PROGRESS_PHASE: scan
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: files.txt lists the changed files and diff.patch is the diff. The scan runs in OpenCode's CLI."
+          # Emptied before anything else runs: the scan and the verification share the file, so
+          # a run cancelled before its server starts would otherwise leave
+          # the other run's log for the print step after it to show.
+          : > "$RUNNER_TEMP/opencode-serve.log"
           if [ -z "$OPENCODE_API_KEY" ]; then
             echo "::error::KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set"
             exit 1
@@ -2560,6 +2564,10 @@ jobs:
           PROGRESS_PHASE: verification
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: candidates.json holds the $CANDIDATES candidate findings, files.txt lists the changed files and diff.patch is the diff. The verification runs in OpenCode's CLI."
+          # Emptied before anything else runs: the scan and the verification share the file, so
+          # a run cancelled before its server starts would otherwise leave
+          # the other run's log for the print step after it to show.
+          : > "$RUNNER_TEMP/opencode-serve.log"
           if [ -z "$OPENCODE_API_KEY" ]; then
             echo "::error::KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set"
             exit 1
