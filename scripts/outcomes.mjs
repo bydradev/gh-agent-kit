@@ -69,6 +69,9 @@ import { closingRefs, parseReport, parseScanRecord, SEVERITIES, STATUSES, triage
 
 export const BOT = "github-actions[bot]";
 export const WORKFLOWS = ["pr-review", "security-scan", "issue-triage"];
+// Model-free workflows, measured only for the runners their jobs take: a
+// settings job folded into the main job shows as one job a run, not two.
+export const RUNNER_WORKFLOWS = ["pr-issue-link"];
 // The steps that run a model, by workflow; "on OpenCode" names OpenCode's
 // runner, the others Claude Code. The last form is the scan of kit
 // releases before 2026-10-23, which ran Anthropic's security-review action.
@@ -260,7 +263,7 @@ async function pool(items, n, fn) {
 
 // Everything one repository contributes, raw: its pull requests and issues
 // created in the window, the bot's comments on them, and the runs of the
-// kit's three model workflows with their jobs.
+// kit's three model workflows and its model-free ones with their jobs.
 export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {} } = {}) {
   const meta = await api.get(`/repos/${repo}`);
   if (meta.status !== 200) return { repo, unreadable: `repository (HTTP ${meta.status})` };
@@ -292,7 +295,7 @@ export async function collectRepo(api, repo, w, { concurrency = 3, log = () => {
 
   const runs = {};
   const absent = [];
-  for (const wf of WORKFLOWS) {
+  for (const wf of [...WORKFLOWS, ...RUNNER_WORKFLOWS]) {
     const listed = await listRuns(api, repo, wf, w.since, w.until, log);
     if (listed.status === 404 && !listed.runs.length) {
       absent.push(wf);
@@ -465,6 +468,7 @@ function emptyTotals() {
     merged: { total: 0, reviewedHead: 0, scannedHead: 0, both: 0 },
     settings: {},
     settingsRuns: {},
+    runnerJobs: {},
     jobs: {},
     unrecognised: {},
     notStarted: {},
@@ -638,6 +642,36 @@ export function addRepo(t, data, w) {
       if (hasSettings) inc(t.settingsRuns, wf);
     }
   }
+  // The model-free workflows: every job that took a runner, and the settings
+  // jobs among them, counted as for the model workflows.
+  for (const wf of RUNNER_WORKFLOWS) {
+    const runs = (data.runs?.[wf] ?? []).filter((run) => inWindow(run.created_at, w));
+    inc(t.runsListed, wf, runs.length);
+    const r = (t.runnerJobs[wf] ??= { runs: 0, jobs: 0, seconds: 0, rounded: 0 });
+    for (const run of runs) {
+      if (run.jobsStatus !== undefined && run.jobsStatus !== 200) t.partial.runs++;
+      let hasSettings = false;
+      let ran = 0;
+      for (const job of run.jobs) {
+        const c = classifyJob(job, run.annotations?.[job.id]);
+        if (c?.kind === "settings") {
+          (t.settings[wf] ??= []).push(c);
+          hasSettings ||= c.outcome !== "skipped";
+        }
+        // A skipped job, or one cancelled before it started, took no runner.
+        if (job.conclusion === "skipped" || !job.started_at) continue;
+        const seconds = dur(job.started_at, job.completed_at) ?? 0;
+        ran++;
+        r.seconds += seconds;
+        r.rounded += Math.ceil(seconds / 60);
+      }
+      if (hasSettings) inc(t.settingsRuns, wf);
+      if (ran) {
+        r.runs++;
+        r.jobs += ran;
+      }
+    }
+  }
 }
 
 // The figures, from the repositories' raw data.
@@ -719,7 +753,7 @@ function summarise(t) {
     };
   }
   const settings = {};
-  for (const wf of WORKFLOWS) {
+  for (const wf of [...WORKFLOWS, ...RUNNER_WORKFLOWS]) {
     const list = t.settings[wf] ?? [];
     if (!list.length) continue;
     const byOutcome = {};
@@ -774,6 +808,12 @@ function summarise(t) {
       stepsWithoutEnd: sum("stepsWithoutEnd"),
     },
     settings,
+    runnerJobs: Object.fromEntries(
+      Object.entries(t.runnerJobs).map(([wf, r]) => [
+        wf,
+        { runs: r.runs, jobs: r.jobs, perRun: r.runs ? r.jobs / r.runs : null, minutes: r.seconds / 60, rounded: r.rounded },
+      ]),
+    ),
     partial: t.partial,
     unrecognised: t.unrecognised,
     runsListed: t.runsListed,
@@ -967,13 +1007,29 @@ export function formatReport(result, { perRepo = false } = {}) {
   } else {
     L.push("| Workflow | Settings jobs | Runs with one | Minutes | Rounded minutes | By runner |");
     L.push("| --- | --- | --- | --- | --- | --- |");
-    for (const wf of WORKFLOWS) {
+    for (const wf of [...WORKFLOWS, ...RUNNER_WORKFLOWS]) {
       const s = t.settings[wf];
       if (!s) continue;
       const runners = Object.entries(s.byRunner).map(([k, v]) => `${k} ${num(v)}`).join(", ");
       L.push(
         `| ${wf} | ${num(s.count)} | ${num(s.runs)} | ${num(Math.round(s.minutes))} | ${num(s.rounded)} | ${runners} |`,
       );
+    }
+  }
+  L.push("");
+  L.push("## Model-free workflows");
+  L.push(
+    "Every job of a model-free workflow's runs that took a runner, in runs where at least one did: a settings job folded into the main job leaves one job a run instead of two. Rounded minutes as above.",
+  );
+  const free = RUNNER_WORKFLOWS.filter((wf) => t.runnerJobs[wf]?.runs);
+  if (!free.length) {
+    L.push("No model-free workflow runs took a runner in the window.");
+  } else {
+    L.push("| Workflow | Runs | Jobs | Jobs per run | Minutes | Rounded minutes |");
+    L.push("| --- | --- | --- | --- | --- | --- |");
+    for (const wf of free) {
+      const r = t.runnerJobs[wf];
+      L.push(`| ${wf} | ${num(r.runs)} | ${num(r.jobs)} | ${r.perRun.toFixed(2)} | ${num(Math.round(r.minutes))} | ${num(r.rounded)} |`);
     }
   }
   if (perRepo) {

@@ -8,6 +8,18 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### The issue-link check's runner (2026-12-11)
+
+[#194](https://github.com/bydradev/gh-agent-kit/issues/194): the
+issue-link check now reads its settings in its one job, and an explicit
+`off` repository variable skips it before a runner is allocated. Over
+2026-11-10 to 2026-12-09 this repository had 162 issue-link runs that took
+a runner, with 164 jobs, 163 rounded minutes of them settings jobs: the
+check is unset here, so nearly every run was a settings job alone. That
+cost stays until `KIT_ISSUE_LINK_CHECK` is set to `off` as a repository
+variable; where the check is on, each run saves one job. Re-measure with
+`scripts/outcomes.mjs`, which now reports the check's jobs a run.
+
 ### OpenCode scans that hit the time limit (2026-12-11)
 
 [#198](https://github.com/bydradev/gh-agent-kit/issues/198): on 2026-12-10
