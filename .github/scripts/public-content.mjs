@@ -247,6 +247,14 @@ function privateAddress(local, domain) {
 // [line number, kind] for each finding in text, in order.
 export function scan(text, allowAttribution = false) {
   const lines = text.split(/\r?\n/);
+  // Each line is also checked with its accents composed (NFC) and any mark
+  // still left on its own dropped, so a letter written as a base and a
+  // combining mark ("o" + U+0308) can't end a name or path component early.
+  // That copy only adds findings: the line as written is checked as before,
+  // so an exception the copy alone meets (the exact footer, once a mark is
+  // dropped) can't hide what the written line shows.
+  // check_public_content.py does the same.
+  const composed = text.normalize("NFC").replace(/\p{M}/gu, "").split(/\r?\n/);
   const skip =
     allowAttribution &&
     lines.length >= 2 &&
@@ -254,43 +262,46 @@ export function scan(text, allowAttribution = false) {
       ? 2
       : 0;
   const found = [];
-  lines.forEach((line, index) => {
+  lines.forEach((written, index) => {
     if (index < skip) return;
-    let ends;
-    const afterUserinfo = (at) => (ends ??= userinfoEnds(line)).has(at);
-    const kinds = PATTERNS.filter(([, pattern]) => pattern.test(line)).map(([kind]) => kind);
-    if (line !== DEPENDABOT_FOOTER && SIGNOFF.test(line)) kinds.push(SIGNOFF_KIND);
-    if (
-      line !== DEPENDABOT_FOOTER &&
-      [
-        ...line.matchAll(EMAIL),
-        ...line.matchAll(EMAIL_WHOLE),
-        ...(() => {
-          const found = [];
-          if (!line.includes("\\") || !line.includes("@")) return found;
-          for (const [start, url] of escapeStarts(line)) {
-            if (url) continue;
-            EMAIL_AFTER_ESCAPE.lastIndex = start;
-            const m = EMAIL_AFTER_ESCAPE.exec(line);
-            if (!m) continue;
-            // A hyphen and a letter or digit may continue the domain
-            // (`sam@x.example-y.test`), so only the local part's exemption
-            // applies then.
-            const end = start + m[0].length;
-            m.continued = line[end] === "-" && /[A-Za-z0-9]/.test(line[end + 1] ?? "");
-            found.push(m);
-          }
-          return found;
-        })(),
-      ].some(
-        (match) =>
-          (match.continued
-            ? !NOREPLY_LOCAL_PARTS.has(match[1].toLowerCase())
-            : privateAddress(match[1], match[2])) && !afterUserinfo(match.index),
+    const kinds = [];
+    for (const line of new Set([written, composed[index]])) {
+      let ends;
+      const afterUserinfo = (at) => (ends ??= userinfoEnds(line)).has(at);
+      kinds.push(...PATTERNS.filter(([, pattern]) => pattern.test(line)).map(([kind]) => kind));
+      if (line !== DEPENDABOT_FOOTER && SIGNOFF.test(line)) kinds.push(SIGNOFF_KIND);
+      if (
+        line !== DEPENDABOT_FOOTER &&
+        [
+          ...line.matchAll(EMAIL),
+          ...line.matchAll(EMAIL_WHOLE),
+          ...(() => {
+            const found = [];
+            if (!line.includes("\\") || !line.includes("@")) return found;
+            for (const [start, url] of escapeStarts(line)) {
+              if (url) continue;
+              EMAIL_AFTER_ESCAPE.lastIndex = start;
+              const m = EMAIL_AFTER_ESCAPE.exec(line);
+              if (!m) continue;
+              // A hyphen and a letter or digit may continue the domain
+              // (`sam@x.example-y.test`), so only the local part's exemption
+              // applies then.
+              const end = start + m[0].length;
+              m.continued = line[end] === "-" && /[A-Za-z0-9]/.test(line[end + 1] ?? "");
+              found.push(m);
+            }
+            return found;
+          })(),
+        ].some(
+          (match) =>
+            (match.continued
+              ? !NOREPLY_LOCAL_PARTS.has(match[1].toLowerCase())
+              : privateAddress(match[1], match[2])) && !afterUserinfo(match.index),
+        )
       )
-    )
-      kinds.push("an email address other than a noreply one");
-    for (const kind of kinds) found.push([index + 1, kind]);
+        kinds.push("an email address other than a noreply one");
+    }
+    for (const kind of new Set(kinds)) found.push([index + 1, kind]);
   });
   return found;
 }
