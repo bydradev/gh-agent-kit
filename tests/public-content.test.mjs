@@ -175,8 +175,6 @@ test("lets public text through", () => {
     // keep the escaped-address path ASCII.
     '"\\n李@host.test", "\\nénoreply@host.test"',
 
-    // A combining mark is not in Python's \w, and an example domain stays public.
-    "e\u0301@mailbox.test",
     "李@example.com",
     // The rule's own text names the prefixes and markers it rules out.
     "No paths (`/mnt/`, `/home/`, `/root/`, `/Users/`, `/workspace/`, `/Volumes/`, `~/`)",
@@ -228,6 +226,17 @@ test("a long line with many template literals scans in linear time", () => {
 
 test("reports line numbers", () => {
   assert.deepEqual(scan("ok\n\nClaude-Session: x\n"), [[3, "a Claude-Session trailer"]]);
+});
+
+test("finds a path or address whose letters are written with combining marks", () => {
+  // "o" + U+0308 composes to "ö"; "q" + U+0308 has no precomposed form.
+  for (const text of ["~/Do\u0308kuments/notes/x", "~/q\u0308x/notes/y", "see ~/Proje\u0301ts/private/x"]) {
+    assert.deepEqual(kinds(text), ["a local or project-storage path"], JSON.stringify(text));
+  }
+  // The same address as "\u00e9@mailbox.test", which is found.
+  assert.deepEqual(kinds("e\u0301@mailbox.test"), [EMAIL]);
+  assert.deepEqual(kinds("Cafe\u0301 au lait, nai\u0308ve, Z\u0302\u0323"), []);
+  assert.deepEqual(scan("o\u0308\u0308\n\nClaude-Session: x\n"), [[3, "a Claude-Session trailer"]]);
 });
 
 test("allows the attribution block only at the top of a body", () => {

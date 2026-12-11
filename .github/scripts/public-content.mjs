@@ -246,7 +246,11 @@ function privateAddress(local, domain) {
 
 // [line number, kind] for each finding in text, in order.
 export function scan(text, allowAttribution = false) {
-  const lines = text.split(/\r?\n/);
+  // Compose accents first, then drop any mark still left on its own, so a
+  // letter written as a base and a combining mark ("o" + U+0308) can't end a
+  // name or path component early. Precomposed text is unchanged, and line
+  // numbers stay the same. check_public_content.py does the same.
+  const lines = text.normalize("NFC").replace(/\p{M}/gu, "").split(/\r?\n/);
   const skip =
     allowAttribution &&
     lines.length >= 2 &&
