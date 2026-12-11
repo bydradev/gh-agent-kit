@@ -251,7 +251,8 @@ export function scan(text, allowAttribution = false) {
   // still left on its own dropped, so a letter written as a base and a
   // combining mark ("o" + U+0308) can't end a name or path component early.
   // That copy only adds findings: the line as written is checked as before,
-  // and exact-match exceptions (the footer) never see the changed copy.
+  // so an exception the copy alone meets (the exact footer, once a mark is
+  // dropped) can't hide what the written line shows.
   // check_public_content.py does the same.
   const composed = text.normalize("NFC").replace(/\p{M}/gu, "").split(/\r?\n/);
   const skip =
