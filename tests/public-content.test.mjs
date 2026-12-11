@@ -235,7 +235,12 @@ test("finds a path or address whose letters are written with combining marks", (
   }
   // The same address as "\u00e9@mailbox.test", which is found.
   assert.deepEqual(kinds("e\u0301@mailbox.test"), [EMAIL]);
+  assert.deepEqual(kinds("q\u0308@mailbox.test"), [EMAIL]);
   assert.deepEqual(kinds("Cafe\u0301 au lait, nai\u0308ve, Z\u0302\u0323"), []);
+  // Findings in the line as written still count: a mark before a path prefix
+  // is a boundary there, and the footer exception needs the exact footer.
+  assert.deepEqual(kinds("x\u0301/home/sam/x"), ["a local or project-storage path"]);
+  assert.deepEqual(kinds("Signed-off-by: dependabot[bot] <support@github.com>\u034f"), [SIGNOFF, EMAIL]);
   assert.deepEqual(scan("o\u0308\u0308\n\nClaude-Session: x\n"), [[3, "a Claude-Session trailer"]]);
 });
 
