@@ -1238,12 +1238,15 @@ the operator supplied, as *When it stands in* below says). `gh` only
 reads (the pull request, the repository's variables, the default branch)
 until the separate `post` step.
 
-Run the command as the base's copy, written outside the checkout. A pull
-request's head can change `.github/scripts/security-scan-local.mjs`, and
-the copy in the checkout would then run with your model key, your files
-and `gh`'s login. From the checkout, with `OWNER/REPO` standing for the
-base repository (the one the pull request is opened against, not the
-head's fork) and `main` for the pull request's base branch:
+Run the command as the default branch's copy, written outside the
+checkout. A pull request's head can change
+`.github/scripts/security-scan-local.mjs`, and the copy in the checkout
+would then run with your model key, your files and `gh`'s login. Its base
+is no safer: anyone with write access can push a branch with their own
+copy and open a pull request against it, so the launch never reads the
+base's copy. From the checkout, with `OWNER/REPO` standing for the base
+repository (the one the pull request is opened against, not the head's
+fork) and `main` for its default branch:
 
 ```sh
 scan=$(mktemp -d)/security-scan-local.mjs &&
@@ -1254,7 +1257,7 @@ scan=$(mktemp -d)/security-scan-local.mjs &&
 test -s "$scan" && node "$scan" post --result <the result file it names>
 ```
 
-The launch reads the base's copy from GitHub's API and runs none of the
+The launch reads the default branch's copy from GitHub's API and runs none of the
 repository's git: before the command starts, nothing has checked that
 repository's git configuration, which can name programs git runs and the
 place a fetch reads from. Name the repository in full, as above: `gh`
@@ -1269,19 +1272,24 @@ git allows `'`, `"`, `$` and backticks in a branch name too. The file
 comes base64-encoded in the API's JSON answer and is decoded locally,
 because `gh`'s output of the raw media type was not the file byte for
 byte (the same check). The command then
-fetches the base itself, with the protections below, and compares itself
-with it. The lines are chained so that when one fails the rest do not run:
+fetches the base and the default branch itself, with the protections
+below, and compares itself with the default branch. The lines are chained so that when one fails the rest do not run:
 `node` on an empty file exits 0, which reads as no findings for the scan
-and as posted for `post`. The command must be on the base branch: when the
-API has no such file there, there is no local scan of that pull request,
-and nothing to stand in for its hosted scan.
+and as posted for `post`. The command must be on the default branch: when
+the API has no such file there, there is no local scan of that pull
+request, and nothing to stand in for its hosted scan. A pull request whose
+base is not the default branch has no stand-in either: the command scans
+it, and the result says it cannot stand in.
 
 The command needs no other file of the kit. It compares itself with the
-base's copy and stops (exit 3), saying how to launch it, when it is not
-that copy; `post` does the same with the result's base. That check runs
-after the file has been read, so it cannot undo what a copy the head
-changed has already done, and such a copy need not check at all: it only
-catches launching the checkout's copy by mistake.
+default branch's copy and stops (exit 3), saying how to launch it, when it
+is not that copy; `post` does the same with the default branch commit the
+result records. That check runs after the file has been read, so it
+cannot undo what another copy has already done, and such a copy need not
+check at all: it only catches launching the checkout's or the base's copy
+by mistake. The default branch is trusted as it stands: the kit does not
+require it to be protected, though protecting it keeps a writer from
+changing the command there without a review.
 
 The `gh`, `base64`, `mktemp` and `node` in those lines are the ones your shell
 finds, in the checkout, before the command starts: a relative or
@@ -1477,12 +1485,13 @@ ones scanned, and one the hosted scan would run for (not a draft, its head
 in this repository, not a dependabot or release-please pull request, and
 its author with write access); the base fetched, and either the pull
 request's base commit
-or one with the same merge base with the head; the repository `origin`'s
+or one with the same merge base with the head; the base the default
+branch; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
 the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
 and its checksum where one is held; and no Claude Code managed
-configuration on the machine. (A command that is not the base's copy does
-not scan at all.) The result lists what made it ineligible.
+configuration on the machine. (A command that is not the default branch's
+copy does not scan at all.) The result lists what made it ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the
@@ -1495,17 +1504,19 @@ again from the repository, must be the result's. Those are all it can
 verify: the rest of the result (the reasons it is or is not eligible, the
 settings, the CLI and the findings) is reported by the person who ran it,
 and the comment says so. It works eligibility out from the reasons the
-result records, not from its `eligible` field. When the base's copy has
-changed since the scan and the running copy is the current base's, it says
-to scan again with the current base's copy, not only that this is not the
-scan's. It
+result records, not from its `eligible` field. When the default branch's
+copy has changed since the scan and the running copy is the current one,
+it says to scan again with the current copy, not only that this is not
+the scan's. It
 posts one comment marked as a local scan, saying whether it is eligible (if
 the hosted scan twice failed to complete on this head) and carrying the
 head and base commits, the SHA-256 of the scanned diff, the kit's lock ref
 and the command's SHA-256, the CLI version and checksum, the model and
-effort, the findings and the structured result. It runs the base's
-public-content check on the comment first, as the hosted scan does for its
-findings, and posts nothing when the check refuses it or cannot run: the
+effort, the findings and the structured result. It runs the default
+branch's public-content check on the comment first (the hosted scan runs
+the base's, on a runner that holds none of your credentials; here it
+would run on your machine, so never the base's), as the hosted scan does
+for its findings, and posts nothing when the check refuses it or cannot run: the
 check runs with `PATH` and, only if you set it in your environment, the
 `PRIVATE_REPO_NAMES` the hosted scan takes from a secret, so supply it
 locally when the repository's check reads it. A result too long for one

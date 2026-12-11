@@ -5,15 +5,17 @@
 // (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
 // request, the repository's variables or its default branch, and to post.
 //
-// Run it as the base's copy, written outside the checkout: a head can
-// change the copy in the checkout, and that copy would run with your model
-// key, files and gh login. From the checkout, with <owner/repo> the base
-// repository, named in full (the one the pull request is opened against,
-// not the head's fork), and <base> the pull request's base branch:
+// Run it as the default branch's copy, written outside the checkout: a
+// head can change the copy in the checkout, and any writer can change the
+// copy on a branch they push and open a pull request against; either copy
+// would run with your model key, files and gh login. From the checkout,
+// with <owner/repo> the base repository, named in full (the one the pull
+// request is opened against, not the head's fork), and <default> its
+// default branch:
 //
 //   scan=$(mktemp -d)/security-scan-local.mjs &&
 //     gh api --method GET "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs" \
-//       -f 'ref=<base>' --jq .content | base64 -d > "$scan" &&
+//       -f 'ref=<default>' --jq .content | base64 -d > "$scan" &&
 //     test -s "$scan" &&
 //     node "$scan" [--pr <n>] [--base <branch>] [--head <rev>]
 //       [--repo <owner/name>] [--provider <p>] [--runner <r>] [--model <m>] [--effort <e>]
@@ -23,15 +25,17 @@
 //
 // The launch runs none of the repository's git: until this command has
 // checked it, that repository's configuration can name programs git runs
-// and the place a fetch reads from. The base goes in as a field (-f), which
+// and the place a fetch reads from. The branch goes in as a field (-f), which
 // gh encodes, not in the URL, where a # or % in a branch name would change
 // the request; in single quotes, a ' in it written '\''. The lines are
 // chained so that node never runs an empty file, which would exit 0. The
-// command must be on the base branch: without it there is no local scan,
-// and nothing to stand in for the hosted one.
+// command must be on the default branch: without it there is no local
+// scan, and nothing to stand in for the hosted one. A result whose base is
+// not the default branch stands in for no hosted scan.
 //
-// It stops when it is not the base's copy; that check runs after the file
-// has been read, so it cannot undo what a changed copy already did. The
+// It stops when it is not the default branch's copy; that check runs after
+// the file has been read, so it cannot undo what a changed copy already
+// did. The
 // gh, base64, mktemp and node above are your shell's, found in the
 // checkout before the command starts: a relative or in-repository PATH
 // entry, a direnv .envrc or a path: version in mise or asdf runs the
@@ -46,7 +50,7 @@
 // directory) and exits 0 for no findings, 2 for findings and 3 for a scan
 // that did not complete; any other status is a scan that did not complete
 // too. `post` puts one comment with a result on its pull request, after the
-// base's public-content check passes its text, and exits 0 when it posted
+// default branch's public-content check passes its text, and exits 0 when it posted
 // and 3 when it did not. The kit's setup guide (docs/setup.md, "The local
 // security scan") says when a result may stand in for the hosted scan.
 // `post --dry-run` prints the comment and exits 0 without posting.
@@ -2230,13 +2234,14 @@ function homeHoldsInstructions(env) {
   return instructionsAbove(dir).some((p) => path.dirname(p) === dir);
 }
 
-// This command must be the base's copy, written outside the checkout,
-// for a head can change the copy in the checkout: run from there,
-// the head's code runs with the user's model key, files and gh login. The
-// check runs after this file has been evaluated, so it cannot undo what a
-// changed copy already did, and a changed copy need not check at all; it
-// catches launching the checkout's copy by mistake. Launching the base's
-// copy is how the guide and --help say to run it.
+// This command must be the default branch's copy, written outside the
+// checkout, for a head can change the copy in the checkout: run from there,
+// the head's code runs with the user's model key, files and gh login. Not
+// the base's copy: any writer can push a branch and open a pull request
+// against it. The check runs after this file has been evaluated, so it
+// cannot undo what a changed copy already did, and a changed copy need not
+// check at all; it catches launching another copy by mistake. Launching the
+// default branch's copy is how the guide and --help say to run it.
 const isSelf = (run, rev) => {
   const entry = lsTree(run, rev, [SELF])[0];
   return (
@@ -2257,10 +2262,10 @@ const selfAt = (run, rev) => {
 // check-ref-format refuses only control characters, space, ~, ^, :, ?, *,
 // [ and \, and some sequences), so the printed command quotes it whole.
 const shellWord = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
-// The base goes in as a field (-f), which gh encodes into the query, never
+// The branch goes in as a field (-f), which gh encodes into the query, never
 // in the URL, where a # or % in its name would change the request.
-export const notBaseCopy = (repo, baseName) =>
-  `this command is not the base's copy of ${SELF}, so it stops: a copy the head changed may already have run. Launch the base's copy, written outside the checkout and without the repository's git: gh api --method GET ${shellWord(`repos/${repo}/contents/${SELF}`)} -f ${shellWord(`ref=${baseName}`)} --jq .content, decoded with base64 -d into a file in a new temporary directory, then run node on that file from the checkout if the file is not empty (the kit's setup guide, "The local security scan")`;
+export const notDefaultCopy = (repo, defaultBranch) =>
+  `this command is not the default branch's copy of ${SELF}, so it stops: a copy the head or another branch changed may already have run. Launch the default branch's copy, written outside the checkout and without the repository's git: gh api --method GET ${shellWord(`repos/${repo}/contents/${SELF}`)} -f ${shellWord(`ref=${defaultBranch}`)} --jq .content, decoded with base64 -d into a file in a new temporary directory, then run node on that file from the checkout if the file is not empty (the kit's setup guide, "The local security scan")`;
 
 // git --attr-source, which the inputs need, came in Git 2.41.0 ("git
 // --attr-source=<tree> cmd $args" in its release notes; git 2.39 refuses
@@ -2599,10 +2604,21 @@ export async function scan(
       ok: true,
     });
     if (!base) fail(`there is no origin/${baseName} to scan against`);
-    // The base's copy, or no further: before the settings, the variables,
-    // the CLI and the checkout.
-    const isBaseCopy = isSelf(run, base);
-    if (!isBaseCopy) fail(notBaseCopy(repo, baseName));
+    const defaultCommit = git(
+      repoDir,
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${defaultBranch}^{commit}`],
+      { ok: true },
+    );
+    if (!defaultCommit) fail(`there is no origin/${defaultBranch} to check this command against`);
+    // The default branch's copy, or no further: before the settings, the
+    // variables, the CLI and the checkout. Not the base's: a writer can open
+    // a pull request against a branch they made, holding their own copy.
+    const isDefaultCopy = isSelf(run, defaultCommit);
+    if (!isDefaultCopy) fail(notDefaultCopy(repo, defaultBranch));
+    if (baseName !== defaultBranch)
+      ineligible.push(
+        `the base ${baseName} is not the default branch, ${defaultBranch}: a stand-in trusts only the default branch's copy of this command and its public-content check, so it stands in for no hosted scan on another base`,
+      );
     const head = git(
       repoDir,
       ["rev-parse", "--verify", "--quiet", `${opts.head ?? "HEAD"}^{commit}`],
@@ -2624,27 +2640,21 @@ export async function scan(
     }
     result.head = head;
     result.base = { ref: baseName, commit: base };
+    result.default_branch = { ref: defaultBranch, commit: defaultCommit };
     if (!out) out = path.join(os.tmpdir(), `security-scan-local-${head.slice(0, 12)}.json`);
     probeResultPath(out);
     // The settings, from the default branch's file and the variables.
-    const defaultCommit = git(
-      repoDir,
-      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${defaultBranch}^{commit}`],
-      { ok: true },
-    );
     let fileText = "";
-    if (defaultCommit) {
-      const entry = lsTree(run, defaultCommit, [SETTINGS_FILE])[0];
-      if (entry) {
-        if (entry.type !== "blob" || entry.mode === "120000")
-          fail(`could not read ${SETTINGS_FILE} from the default branch: not a file`);
-        if (Number(run(["cat-file", "-s", entry.oid])) > 16384)
-          fail(`could not read ${SETTINGS_FILE} from the default branch: larger than 16 KiB`);
-        fileText = run(["cat-file", "blob", entry.oid], { raw: true })
-          .toString("utf8")
-          .replace(/\n+$/, "");
-      }
-    } else fail(`there is no origin/${defaultBranch} to read ${SETTINGS_FILE} from`);
+    const settingsEntry = lsTree(run, defaultCommit, [SETTINGS_FILE])[0];
+    if (settingsEntry) {
+      if (settingsEntry.type !== "blob" || settingsEntry.mode === "120000")
+        fail(`could not read ${SETTINGS_FILE} from the default branch: not a file`);
+      if (Number(run(["cat-file", "-s", settingsEntry.oid])) > 16384)
+        fail(`could not read ${SETTINGS_FILE} from the default branch: larger than 16 KiB`);
+      fileText = run(["cat-file", "blob", settingsEntry.oid], { raw: true })
+        .toString("utf8")
+        .replace(/\n+$/, "");
+    }
     const { vars, why } = info ? readVariables(repo, info.ownerType) : { vars: null, why: infoWhy };
     if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
     const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
@@ -2679,7 +2689,8 @@ export async function scan(
     say(
       `scanning ${head} against ${baseName} at ${base} on ${settings.runner} (${settings.provider}, ${settings.model}, effort ${settings.effort || "default"})`,
     );
-    // The kit: the base's lock and this command against the base's copy.
+    // The kit: the base's lock and this command against the default
+    // branch's copy.
     const self = fs.readFileSync(fileURLToPath(import.meta.url));
     const lock = lsTree(run, base, [".github/gh-agent-kit.lock"])[0];
     const lockText = lock?.type === "blob" ? run(["cat-file", "blob", lock.oid]) : "";
@@ -2687,7 +2698,7 @@ export async function scan(
       lock_ref: lockText.match(/^ {2}"ref": "([0-9a-f]{40})"/m)?.[1] ?? null,
       lock_dirty: lockText ? /^ {2}"dirty": true/m.test(lockText) : null,
       command_sha256: sha256(self),
-      command_is_base_copy: isBaseCopy,
+      command_is_default_copy: isDefaultCopy,
     };
     // The CLI, against the base's pins.
     const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
@@ -2956,8 +2967,9 @@ export const kindsOf = (out) =>
     ),
   ].sort();
 
-// The base's public-content check run on text: { status: 0 | 1 | 2, kinds,
-// why }, as the workflow's pc_check; status 0 also when the base has none.
+// A revision's public-content check run on text: { status: 0 | 1 | 2,
+// kinds, why }, as the workflow's pc_check; status 0 also when the revision
+// has none. post runs the default branch's.
 export function publicContentCheck({ run, base, text, env = process.env }) {
   let found = null;
   for (const f of [
@@ -2967,7 +2979,7 @@ export function publicContentCheck({ run, base, text, env = process.env }) {
     const entry = lsTree(run, base, [f])[0];
     if (!entry) continue;
     if (entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755"))
-      return { status: 2, why: `${f} on the base is not a regular file` };
+      return { status: 2, why: `${f} there is not a regular file` };
     found = { f, oid: entry.oid };
     break;
   }
@@ -3032,7 +3044,7 @@ export function commentBody(result) {
     `- Head: \`${result.head}\``,
     `- Base: \`${clean(result.base.ref, 200)}\` at \`${result.base.commit}\``,
     `- SHA-256 of the scanned diff: \`${result.diff_sha256}\``,
-    `- Kit: lock ref \`${clean(result.kit?.lock_ref ?? "none", 64)}\`${result.kit?.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${clean(result.kit?.command_sha256 ?? "unknown", 64)}\`${result.kit?.command_is_base_copy ? ", the base's copy" : ", not the base's copy"}`,
+    `- Kit: lock ref \`${clean(result.kit?.lock_ref ?? "none", 64)}\`${result.kit?.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${clean(result.kit?.command_sha256 ?? "unknown", 64)}\`${result.kit?.command_is_default_copy ? ", the default branch's copy" : ", not the default branch's copy"}`,
     `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
     `- Model: \`${clean(result.settings?.model, 100)}\` on ${clean(result.settings?.provider, 50)}, effort ${clean(result.settings?.effort || "the CLI default", 50)}, at most ${clean(result.settings?.max_turns, 10)} turns, runner ${clean(result.settings?.runner, 50)}`,
     `- Scanned from ${clean(result.started, 40)} to ${clean(result.finished, 40)}`,
@@ -3119,6 +3131,8 @@ function checkResultFile(result) {
   if (!Number.isSafeInteger(result.pr) || result.pr < 1) problems.push("pr");
   if (!isCommit(result.head)) problems.push("head");
   if (!isCommit(result.base?.commit) || !isBranch(result.base?.ref)) problems.push("base");
+  if (!isCommit(result.default_branch?.commit) || !isBranch(result.default_branch?.ref))
+    problems.push("default_branch");
   if (typeof result.diff_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(result.diff_sha256))
     problems.push("diff_sha256");
   if (!Array.isArray(result.ineligible) || !result.ineligible.every((r) => typeof r === "string"))
@@ -3154,21 +3168,22 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     // says what to check, then finally removes the working files. The
     // signal handler runs only after post has returned.
     const run = scratchRepo(repoDir, work);
-    // The base's copy, as the scan is.
+    // The default branch's copy, as the scan is.
+    const trusted = result.default_branch;
     let own = false;
     try {
-      own = isSelf(run, result.base.commit);
+      own = isSelf(run, trusted.commit);
     } catch {
-      fail("the result's base commit is not in this repository; fetch it and post again");
+      fail("the result's default branch commit is not in this repository; fetch it and post again");
     }
     if (!own) {
-      // The running copy may be the current base's, not the scan's: say so
-      // when the base has changed the command since, rather than only that
-      // this is not the scan's base copy.
+      // The running copy may be the current default branch's, not the
+      // scan's: say so when that branch has changed the command since,
+      // rather than only that this is not the scan's copy.
       const selfSha = sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
       const current = git(
         repoDir,
-        ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${result.base.ref}^{commit}`],
+        ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${trusted.ref}^{commit}`],
         { ok: true },
       );
       let currentCopy = null;
@@ -3180,9 +3195,9 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       const recorded = result.kit?.command_sha256;
       if (recorded && recorded !== selfSha && (currentCopy === selfSha || currentCopy === recorded))
         fail(
-          `the command changed on ${result.base.ref} since the scan (the scan ran ${String(recorded).slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with a freshly fetched base copy. ${notBaseCopy(result.repo, result.base.ref)}`,
+          `the command changed on ${trusted.ref} since the scan (the scan ran ${String(recorded).slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with a freshly fetched copy. ${notDefaultCopy(result.repo, trusted.ref)}`,
         );
-      fail(notBaseCopy(result.repo, result.base.ref));
+      fail(notDefaultCopy(result.repo, trusted.ref));
     }
     const r = gh([
       "pr",
@@ -3251,19 +3266,21 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
         `the result's diff SHA-256 is not that of the diff between its base and head (${diff}), so it is not posted`,
       );
     const body = commentBody(result);
-    // The base's public-content check, as the hosted scan holds its text.
-    const check = publicContentCheck({ run, base: result.base.commit, text: body, env });
+    // The default branch's public-content check, as the hosted scan holds
+    // its text: run here, so from the branch this command trusts, never
+    // the base's, which any writer can make.
+    const check = publicContentCheck({ run, base: trusted.commit, text: body, env });
     if (check.status === 1)
       fail(
-        `the base's public-content check found in the comment ${check.kinds.join("; ")}, so it is not posted (the text stays in the result file)`,
+        `the default branch's public-content check found in the comment ${check.kinds.join("; ")}, so it is not posted (the text stays in the result file)`,
       );
     if (check.status === 2)
       fail(
-        `the base's public-content check could not run (${check.why}), so the comment is not posted`,
+        `the default branch's public-content check could not run (${check.why}), so the comment is not posted`,
       );
     if (check.none)
       process.stderr.write(
-        "the base ships no public-content check, so the comment goes as the hosted scan's would\n",
+        "the default branch ships no public-content check, so the comment goes as the hosted scan's would\n",
       );
     if (opts["dry-run"]) {
       process.stdout.write(body);

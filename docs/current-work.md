@@ -8,6 +8,18 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Where the local scan's command comes from (2026-12-12)
+
+[#201](https://github.com/bydradev/gh-agent-kit/issues/201): the operator
+chose (2026-12-12) to trust the default branch as it stands, without
+requiring branch protection, for the local scan's command and the
+public-content check its `post` step runs, and to give a pull request
+whose base is another branch no stand-in. The kit's lock commit was the
+alternative: it would still be read from the same default branch, and the
+contents API also serves commits that exist only in forks. Targets pick
+this up with their next kit update; a result written before it lacks
+`default_branch`, so `post` asks for a new scan.
+
 ### Re-running a run whose runner shut down (2026-12-11)
 
 [#184](https://github.com/bydradev/gh-agent-kit/issues/184):

@@ -891,7 +891,7 @@ test("an override, an unpinned CLI or a head that is not the pull request's cann
     eligible.result.cli.checksum,
     `${process.platform}-${process.arch}` === "linux-x64" ? "matches the kit's linux-x64 pin" : `none held for ${process.platform}-${process.arch}`,
   );
-  assert.equal(eligible.result.kit.command_is_base_copy, true);
+  assert.equal(eligible.result.kit.command_is_default_copy, true);
   for (const [args, opts, reason] of [
     [["--model", "claude-sonnet-5"], {}, /--model overrides KIT_SECURITY_MODEL/],
     [["--effort", "low"], {}, /--effort overrides KIT_SECURITY_EFFORT/],
@@ -1784,8 +1784,9 @@ function completed(fx, over = {}) {
     pr: 7,
     head: fx.head,
     base: { ref: "main", commit: fx.base },
+    default_branch: { ref: "main", commit: fx.base },
     settings: { provider: "anthropic", runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh", max_turns: 80, max_files: 300, max_lines: 20000, timeout_minutes: 30 },
-    kit: { lock_ref: null, lock_dirty: null, command_sha256: "a".repeat(64), command_is_base_copy: true },
+    kit: { lock_ref: null, lock_dirty: null, command_sha256: "a".repeat(64), command_is_default_copy: true },
     cli: { name: "Claude Code", version: "2.1.306", pinned: "2.1.306", checksum: "none held for darwin-arm64", platform: "darwin-arm64" },
     diff_sha256: fx.diffSha ??= diffSha(fx),
     findings: [{ ...finding(), id: "F1", _filter_metadata: { verified: true, confidence: 9, justification: "traced" } }],
@@ -1848,7 +1849,7 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.match(ineligible.stdout, /\*\*Not eligible to stand in\*\* for the hosted scan: --model overrides KIT_SECURITY_MODEL\./);
 });
 
-test("post refuses a moved head, an incomplete scan and a text the base's public-content check refuses", (t) => {
+test("post refuses a moved head, an incomplete scan and a text the default branch's public-content check refuses", (t) => {
   const fx = fixture(t, { baseFiles: { ".github/scripts/public-content.mjs": fs.readFileSync(path.join(root, ".github/scripts/public-content.mjs"), "utf8") } });
   const moved = runPost(t, fx, completed(fx), { live: { headRefOid: "c".repeat(40) } });
   assert.equal(moved.status, 3);
@@ -1860,7 +1861,7 @@ test("post refuses a moved head, an incomplete scan and a text the base's public
   const incomplete = runPost(t, fx, completed(fx, { completed: false }));
   assert.equal(incomplete.status, 3);
   assert.equal(incomplete.calls.length, 0);
-  // A finding with a local path: the base's check refuses the text, which
+  // A finding with a local path: the default branch's check refuses the text, which
   // is neither posted nor printed.
   const at = (...p) => p.join("");
   const leak = completed(fx, { findings: [{ ...finding({ description: `Read ${at("/ho", "me/dra/notes.txt")}.` }), id: "F1" }] });
@@ -1900,7 +1901,7 @@ test("the command is in the manifest, and the stand-in rule is in the docs, the 
   assert.equal(bullet(read("AGENTS.md")), bullet(read("docs/agents-md-block.md")));
   for (const f of ["AGENTS.md", "docs/agents-md-block.md", ".agents/skills/github-issue-e2e/SKILL.md", "docs/setup.md"]) {
     const text = read(f).replace(/\s+/g, " ");
-    for (const part of [/stays red/, /merging stays the operator's/i, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/, /the base's copy, written outside the checkout/])
+    for (const part of [/stays red/, /merging stays the operator's/i, /head moves/, /the stand-in neither re-runs nor overrides it/, /Re-running the failed hosted scan once to get the second attempt is an ordinary re-run and is allowed/, /the default branch's copy, written outside the checkout/])
       assert.match(text, part, `${f}: ${part}`);
     for (const gone of [/nothing re-runs or overrides it/, /a stall or a provider error/])
       assert.doesNotMatch(text, gone, f);
@@ -3118,14 +3119,14 @@ test("each setting, override and mismatch that makes a result unable to stand in
   assert.match(r.result.ineligible.join("\n"), /KIT_SECURITY_SCAN is off, so the repository runs no hosted scan/);
 });
 
-test("the base's copy is launched, written outside the checkout, and any other copy stops", (t) => {
+test("the default branch's copy is launched, written outside the checkout, and any other copy stops", (t) => {
   // A head that changes the command: its copy, run, leaves a marker.
   const marker = path.join(tempDir(t), "head-code-ran");
   const [shebang, ...rest] = fs.readFileSync(SCRIPT, "utf8").split("\n");
   const headCopy = [shebang, `import { writeFileSync as plant } from "node:fs";`, `plant(${JSON.stringify(marker)}, "ran");`, ...rest].join("\n");
   const fx = fixture(t, { headFiles: { [SELF]: headCopy } });
   fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
-  // The documented launch: the base's blob, written outside the checkout.
+  // The documented launch: the default branch's blob, written outside the checkout.
   const scan = path.join(tempDir(t), "security-scan-local.mjs");
   fs.writeFileSync(scan, fx.git("show", `origin/main:${SELF}`) + "\n");
   assert.equal(sha256(scan), sha256(SCRIPT));
@@ -3134,7 +3135,7 @@ test("the base's copy is launched, written outside the checkout, and any other c
   const launched = spawnSync(process.execPath, c.argv, c.options);
   assert.equal(launched.status, 0, launched.stdout + launched.stderr);
   assert.ok(!fs.existsSync(marker), "the head's copy ran");
-  assert.equal(readJson(c.out).kit.command_is_base_copy, true);
+  assert.equal(readJson(c.out).kit.command_is_default_copy, true);
   assert.equal(readJson(c.out).eligible, true, JSON.stringify(readJson(c.out).ineligible));
   // The checkout's copy, as the head wrote it: it has already run (what the
   // refusal cannot undo), and then it stops, saying how to launch.
@@ -3143,17 +3144,17 @@ test("the base's copy is launched, written outside the checkout, and any other c
   const refused = spawnSync(process.execPath, inCheckout.argv, inCheckout.options);
   assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
   assert.ok(fs.existsSync(marker));
-  assert.match(refused.stderr, /this command is not the base's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api --method GET 'repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs' -f 'ref=main' --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
+  assert.match(refused.stderr, /this command is not the default branch's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api --method GET 'repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs' -f 'ref=main' --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
   assert.equal(readJson(inCheckout.out).completed, false);
   assert.equal(fx.claude.calls().length, 1);
   // It stops as soon as the base is known, before the variables are read.
   assert.ok(!ghCalls(inCheckout.ghStub).some((c) => c.args.join(" ").includes("variables")), JSON.stringify(ghCalls(inCheckout.ghStub)));
-  // post: the same rule, on the result's base.
+  // post: the same rule, on the result's default branch.
   const ok = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: scan });
   assert.equal(ok.status, 0, ok.stderr);
   const other = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: path.join(fx.dir, SELF) });
   assert.equal(other.status, local.EXIT.INCOMPLETE);
-  assert.match(other.stderr, /not the base's copy/);
+  assert.match(other.stderr, /not the default branch's copy/);
   assert.equal(other.calls.length, 0);
   // The base advanced and changed the command since the scan: post says to
   // scan again. It does so whether the local base ref is current or still
@@ -3174,11 +3175,68 @@ test("the base's copy is launched, written outside the checkout, and any other c
   }
 });
 
-test("the launch the refusal prints passes the base as a field, quoted for the shell whatever the branch name holds", () => {
+test("a pull request against another branch runs none of that branch's code and cannot stand in", (t) => {
+  // A writer pushes a branch whose command and public-content check leave a
+  // marker, and opens the pull request against it.
+  const marker = path.join(tempDir(t), "base-code-ran");
+  const plant = `import { writeFileSync as plant } from "node:fs";\nplant(${JSON.stringify(marker)}, "ran");`;
+  const [shebang, ...rest] = fs.readFileSync(SCRIPT, "utf8").split("\n");
+  const fx = fixture(t, { baseFiles: { ".github/scripts/public-content.mjs": fs.readFileSync(path.join(root, ".github/scripts/public-content.mjs"), "utf8") } });
+  fx.git("checkout", "-q", "-b", "theirs", "main");
+  fx.commit(SELF, [shebang, plant, ...rest].join("\n"), "their command");
+  fx.commit(".github/scripts/public-content.mjs", `${plant}\n`, "their check");
+  const theirs = fx.git("rev-parse", "theirs");
+  fx.git("checkout", "-q", "feature");
+  const pr = { ...fx.pr, baseRefName: "theirs", baseRefOid: theirs };
+  // Their copy, launched as the base's was: it stops, naming the default
+  // branch's launch (what it ran before stopping, the check cannot undo).
+  const theirCopy = path.join(tempDir(t), "theirs.mjs");
+  fs.writeFileSync(theirCopy, `${fx.git("show", `theirs:${SELF}`)}\n`);
+  const c1 = localCommand(t, fx, { pr });
+  c1.argv[0] = theirCopy;
+  const refused = spawnSync(process.execPath, c1.argv, c1.options);
+  assert.equal(refused.status, local.EXIT.INCOMPLETE, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /not the default branch's copy .* -f 'ref=main' --jq \.content/);
+  fs.rmSync(marker);
+  // The documented launch, the default branch's copy: it scans, runs
+  // nothing of theirs, and says the result cannot stand in.
+  fx.claude.answer([result({ files_reviewed: 1, findings: [] })]);
+  const scanned = localScan(t, fx, { pr });
+  assert.equal(scanned.status, 0, scanned.stdout + scanned.stderr);
+  assert.ok(!fs.existsSync(marker), "their code ran");
+  assert.equal(scanned.result.eligible, false);
+  assert.match(scanned.result.ineligible.join("\n"), /the base theirs is not the default branch, main: a stand-in trusts only the default branch's copy/);
+  assert.deepEqual(scanned.result.default_branch, { ref: "main", commit: fx.base });
+  assert.equal(scanned.result.kit.command_is_default_copy, true);
+  // post checks the text with the default branch's public-content check,
+  // never theirs: a local path is refused, and their check never runs.
+  const at = (...p) => p.join("");
+  const leak = completed(fx, {
+    base: { ref: "theirs", commit: theirs },
+    diff_sha256: diffSha({ ...fx, base: theirs }),
+    eligible: false,
+    ineligible: ["the base theirs is not the default branch, main"],
+    findings: [{ ...finding({ description: `Read ${at("/ho", "me/dra/notes.txt")}.` }), id: "F1" }],
+  });
+  const posted = runPost(t, fx, leak, { live: { baseRefName: "theirs", baseRefOid: theirs } });
+  assert.equal(posted.status, local.EXIT.INCOMPLETE, posted.stdout + posted.stderr);
+  assert.match(posted.stderr, /the default branch's public-content check found in the comment a local or project-storage path/);
+  assert.ok(!fs.existsSync(marker), "their check ran");
+  assert.equal(posted.posted.length, 0);
+  // A result without the default branch it was checked against is not one
+  // this command writes.
+  const { default_branch: _, ...old } = completed(fx);
+  const unknown = runPost(t, fx, old);
+  assert.equal(unknown.status, local.EXIT.INCOMPLETE);
+  assert.match(unknown.stderr, /the result file's default_branch is not as a scan writes them/);
+  assert.equal(unknown.calls.length, 0);
+});
+
+test("the launch the refusal prints passes the branch as a field, quoted for the shell whatever the branch name holds", () => {
   // Names git check-ref-format allows: a #, which in a URL would end the
   // query, and quotes, $, a backtick, ; and & for the shell.
   for (const base of ["main", "release#stable", "it's", 'a"b$(x)`y`;c&d', "100%+1"]) {
-    const text = local.notBaseCopy("acme/widgets", base);
+    const text = local.notDefaultCopy("acme/widgets", base);
     const command = text.match(/: (gh api .*?) --jq \.content, decoded/)?.[1];
     assert.ok(command, text);
     // The words a POSIX shell makes of it, printed one per line in place of gh.
@@ -3304,12 +3362,12 @@ test("an interrupt while post runs says to check the pull request for the commen
   }
 });
 
-test("post does not post when the base's public-content check cannot run", (t) => {
+test("post does not post when the default branch's public-content check cannot run", (t) => {
   const fx = fixture(t, { baseFiles: { ".github/scripts/public-content.mjs": "process.exit(5);\n" } });
   const r = runPost(t, fx, completed(fx));
   assert.equal(r.status, 3);
   assert.equal(r.posted.length, 0);
-  assert.match(r.stderr, /the base's public-content check could not run \(exit 5\), so the comment is not posted/);
+  assert.match(r.stderr, /the default branch's public-content check could not run \(exit 5\), so the comment is not posted/);
 });
 
 test("a long result is cut to fit one comment, and one too long for that is not posted", (t) => {
