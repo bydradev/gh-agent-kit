@@ -36,6 +36,8 @@ test("pr-issue-link: the link job skips Dependabot's and Release Please's pull r
     ["a bot's other branch", pr("x[bot]", "Bot"), true],
     // Only a repository variable is known before a runner starts.
     ["off in a variable", pr("dev", "User", "fix/1-x", { KIT_ISSUE_LINK_CHECK: "off" }), false],
+    // GitHub's comparison ignores case, as for the other switches' early skip.
+    ["OFF in a variable", pr("dev", "User", "fix/1-x", { KIT_ISSUE_LINK_CHECK: "OFF" }), false],
     ["on in a variable", pr("dev", "User", "fix/1-x", { KIT_ISSUE_LINK_CHECK: "on" }), true],
     // The settings file may still turn it on, so unset takes a runner.
     ["unset", pr("dev", "User", "fix/1-x", {}), true],

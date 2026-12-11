@@ -192,6 +192,7 @@ const triageRuns = [
 const linkJob = (id, seconds, extra = {}) => ({
   id,
   name: "pr-issue-link",
+  runner_name: "GitHub Actions 2",
   conclusion: "success",
   started_at: T(0),
   completed_at: new Date(Date.parse(T(0)) + seconds * 1000).toISOString().replace(".000", ""),
@@ -204,9 +205,11 @@ const linkRuns = [
   {
     id: 303,
     conclusion: "success",
-    jobs: [{ ...settings(3031), name: "pr-issue-link settings" }, linkJob(3032, 0, { conclusion: "skipped", started_at: null, completed_at: null, steps: [] })],
+    jobs: [{ ...settings(3031), name: "pr-issue-link settings" }, linkJob(3032, 0, { conclusion: "skipped", started_at: null, completed_at: null, runner_name: "", steps: [] })],
   },
-  { id: 304, conclusion: "cancelled", jobs: [linkJob(3041, 0, { conclusion: "cancelled", started_at: null, completed_at: null, steps: [] })] },
+  // As the jobs API gives a job cancelled while queued: a started_at, no
+  // runner and no steps.
+  { id: 304, conclusion: "cancelled", jobs: [linkJob(3041, 7, { conclusion: "cancelled", runner_name: "", steps: [] })] },
 ];
 
 function routes() {

@@ -352,7 +352,8 @@ runner time, free on public repositories; on private ones GitHub rounds
 each job's time to a whole minute
 (<https://docs.github.com/en/billing/reference/actions-runner-pricing>,
 read 2026-10-26), so with every workflow off a pull request event can
-still cost up to two billed minutes and an issue event one. The settings
+still cost up to three billed minutes (the review's and the scan's settings
+jobs, and the issue-link check's one job) and an issue event one. The settings
 jobs run on `ubuntu-slim`, a one-core runner billed at a third of the
 standard Linux runner's per-minute price (the same page, and
 <https://docs.github.com/en/actions/reference/runners/github-hosted-runners>,
@@ -1850,7 +1851,10 @@ before a runner is allocated, and the check shows as skipped. An `off` in
 the settings file, or no setting, still takes that runner to read the
 file, since a job's `if:` cannot read a file: the check then passes with a
 notice that it is off, without reading the body. To spend no runner minutes
-on it, set `KIT_ISSUE_LINK_CHECK` to `off` as a repository variable.
+on it, set `KIT_ISSUE_LINK_CHECK` to `off` as a repository variable. Kit
+releases before this one also ran a `pr-issue-link settings` check, which
+no longer reports: if a branch requires it, remove it from the required
+checks, or pull requests wait for it.
 
 Whether the check blocks a merge is each repository's choice: add
 `pr-issue-link` to the branch's required checks to make it one, or leave

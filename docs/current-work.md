@@ -13,9 +13,9 @@ Date each entry, and delete it once it no longer applies.
 [#194](https://github.com/bydradev/gh-agent-kit/issues/194): the
 issue-link check now reads its settings in its one job, and an explicit
 `off` repository variable skips it before a runner is allocated. Over
-2026-11-10 to 2026-12-09 this repository had 162 issue-link runs that took
-a runner, with 164 jobs, 163 rounded minutes of them settings jobs: the
-check is unset here, so nearly every run was a settings job alone. That
+2026-11-10 to 2026-12-09 this repository had 151 issue-link runs that took
+a runner, each a settings job alone (151 rounded minutes), since the check
+is unset here; 11 more settings jobs were cancelled while queued. That
 cost stays until `KIT_ISSUE_LINK_CHECK` is set to `off` as a repository
 variable; where the check is on, each run saves one job. Re-measure with
 `scripts/outcomes.mjs`, which now reports the check's jobs a run.

@@ -658,8 +658,9 @@ export function addRepo(t, data, w) {
           (t.settings[wf] ??= []).push(c);
           hasSettings ||= c.outcome !== "skipped";
         }
-        // A skipped job, or one cancelled before it started, took no runner.
-        if (job.conclusion === "skipped" || !job.started_at) continue;
+        // A job took a runner when one is named or a step started: the
+        // jobs API gives a job cancelled while queued a started_at too.
+        if (!job.runner_name && !(job.steps ?? []).some((s) => s.started_at)) continue;
         const seconds = dur(job.started_at, job.completed_at) ?? 0;
         ran++;
         r.seconds += seconds;

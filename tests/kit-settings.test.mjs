@@ -11,7 +11,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { ghCalls, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { needsBash4, oneError, runStep, stepScript } from "./helpers/workflow.mjs";
-import { jobOutputs, value } from "./helpers/expression.mjs";
+import { ifOf, jobOutputs, value } from "./helpers/expression.mjs";
 
 const READ = "Read the settings file and variables";
 const WORKFLOWS = {
@@ -596,10 +596,9 @@ test("the review and the scan fail, rather than skip, when the settings job fail
 // after it runs; a skipped check would count as passed.
 test("the issue-link check fails, rather than skips, when its settings cannot be read", { skip: needsBash4 }, (t) => {
   const text = workflow("pr-issue-link.yml");
-  const at = text.indexOf(`      - name: ${READ}\n`);
-  assert.notEqual(at, -1);
-  assert.doesNotMatch(text.slice(at).split("\n")[1], /^ {8}if:/);
-  assert.doesNotMatch(text, /continue-on-error/);
+  assert.equal(ifOf("pr-issue-link.yml", { step: READ }), "", "the read step has no if:");
+  // Nothing lets a later step run, or the job pass, after the read failed.
+  assert.doesNotMatch(text, /continue-on-error|always\(\)|failure\(\)/);
   const r = read(t, { file: "KIT_ISSUE_LINK_CHECK: maybe\n", settings: "KIT_ISSUE_LINK_CHECK" });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /::error::the setting KIT_ISSUE_LINK_CHECK must be on, off or unset, not 'maybe'/);
