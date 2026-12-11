@@ -612,8 +612,9 @@ shutdown or cancel*. A notice on its own run says which job and why.
   provider credit again.
 
 It runs no model and no checkout, on `ubuntu-slim`, with `actions: write`
-(to read the run's jobs and logs and re-run them) and `checks: read` (the
-annotations) only. A re-run keeps the privileges of the run's original
+(to read the run's jobs and logs and re-run them), `checks: read` (the
+annotations) and `pull-requests: read` (whether the pull request is still
+open at the run's head) only. A re-run keeps the privileges of the run's original
 actor, not of the token that re-ran it (GitHub's contexts reference,
 `github.actor`, read 2026-12-11), so the review's and the scan's
 write-access checks see the same actor as before. `workflow_run` starts

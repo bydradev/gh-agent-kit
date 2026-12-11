@@ -54,6 +54,9 @@ jobs:
       actions: write
       # The annotations, read through the check-runs API.
       checks: read
+      # Whether a pull request's run is still for its open head; a scope
+      # left out is none, and a private repository refuses the read.
+      pull-requests: read
     concurrency:
       group: rerun-on-runner-shutdown-${{ github.event.workflow_run.id }}
     steps:

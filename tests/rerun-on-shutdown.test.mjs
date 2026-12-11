@@ -80,11 +80,11 @@ test("the listener starts only for a first attempt that failed", () => {
   }
 });
 
-test("the listener follows the three model workflows, with actions write and checks read only", () => {
+test("the listener follows the three model workflows, with actions write, checks read and pull-requests read only", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
   assert.match(text, /\n {2}workflow_run:\n {4}workflows: \[pr-review, security-scan, issue-triage\]\n {4}types: \[completed\]\n/);
   assert.match(text, /\npermissions: \{\}\n/);
-  assert.match(text, /\n {4}permissions:\n(?: {6}#.*\n)* {6}actions: write\n(?: {6}#.*\n)* {6}checks: read\n {4}concurrency:/);
+  assert.match(text, /\n {4}permissions:\n(?: {6}#.*\n)* {6}actions: write\n(?: {6}#.*\n)* {6}checks: read\n(?: {6}#.*\n)* {6}pull-requests: read\n {4}concurrency:/);
   // Each workflow it follows exists under that name.
   for (const wf of ["pr-review", "security-scan", "issue-triage"]) {
     const other = fs.readFileSync(path.join(root, ".github/workflows", `${wf}.yml`), "utf8");
