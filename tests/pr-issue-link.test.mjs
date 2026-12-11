@@ -132,10 +132,10 @@ test("a mention, a keyword without a number, a bare No issue, a template hint or
 
 test("the job skips Dependabot's and Release Please's pull requests", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/pr-issue-link.yml"), "utf8");
-  const settings = text.slice(text.indexOf("\n  settings:\n"), text.indexOf("\n  link:\n"));
-  assert.match(settings, /github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'/);
+  const link = text.slice(text.indexOf("\n  link:\n"), text.indexOf("\n    steps:\n"));
+  assert.match(link, /github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'/);
   assert.match(
-    settings,
+    link,
     /!\(startsWith\(github\.head_ref, 'release-please--'\) &&\n\s+github\.event\.pull_request\.user\.type == 'Bot'\)/,
   );
   // The script holds no expression: what it reads comes through env.

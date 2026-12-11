@@ -186,6 +186,32 @@ const triageRuns = [
   { id: 201, conclusion: "success", jobs: [settings(32), job(31, "triage", "success", [step("Run the triage on OpenCode", "success", T(1), T(3))])] },
 ];
 
+// pr-issue-link runs: one with a settings job and its link job, one with
+// the single consolidated job, one whose link job was skipped after its
+// settings job, and one whose job was cancelled before it started.
+const linkJob = (id, seconds, extra = {}) => ({
+  id,
+  name: "pr-issue-link",
+  runner_name: "GitHub Actions 2",
+  conclusion: "success",
+  started_at: T(0),
+  completed_at: new Date(Date.parse(T(0)) + seconds * 1000).toISOString().replace(".000", ""),
+  steps: [step("Look for a closing issue or a No issue line", "success", T(0), T(1))],
+  ...extra,
+});
+const linkRuns = [
+  { id: 301, conclusion: "success", jobs: [{ ...settings(3011), name: "pr-issue-link settings" }, linkJob(3012, 10)] },
+  { id: 302, conclusion: "success", jobs: [linkJob(3021, 70)] },
+  {
+    id: 303,
+    conclusion: "success",
+    jobs: [{ ...settings(3031), name: "pr-issue-link settings" }, linkJob(3032, 0, { conclusion: "skipped", started_at: null, completed_at: null, runner_name: "", steps: [] })],
+  },
+  // As the jobs API gives a job cancelled while queued: a started_at, no
+  // runner and no steps.
+  { id: 304, conclusion: "cancelled", jobs: [linkJob(3041, 7, { conclusion: "cancelled", runner_name: "", steps: [] })] },
+];
+
 function routes() {
   const r = new Map();
   r.set(`/repos/${REPO}`, { full_name: REPO });
@@ -281,7 +307,8 @@ function routes() {
   });
   r.set(`/repos/${REPO}/actions/workflows/pr-review.yml/runs`, listing(reviewRuns));
   r.set(`/repos/${REPO}/actions/workflows/issue-triage.yml/runs`, listing(triageRuns));
-  for (const run of [...reviewRuns, ...triageRuns]) {
+  r.set(`/repos/${REPO}/actions/workflows/pr-issue-link.yml/runs`, listing(linkRuns));
+  for (const run of [...reviewRuns, ...triageRuns, ...linkRuns]) {
     r.set(`/repos/${REPO}/actions/runs/${run.id}/jobs`, (u) =>
       run.id === 112
         ? { status: 500, body: { message: "Server Error" } }
@@ -491,6 +518,32 @@ test("settings jobs are counted by workflow, runner and rounded minutes", async 
   };
   assert.deepEqual(result.total.settings["pr-review"], one);
   assert.deepEqual(result.total.settings["issue-triage"], one);
+});
+
+test("a model-free workflow's jobs are counted by the runners they took, its settings jobs among them", async () => {
+  const { result } = await run();
+  // Runs 301 (two jobs), 302 (one) and 303 (its settings job only); 304
+  // took no runner. 60 s + 10 s + 70 s + 60 s, each rounded up.
+  assert.deepEqual(result.total.runnerJobs["pr-issue-link"], {
+    runs: 3,
+    jobs: 4,
+    perRun: 4 / 3,
+    minutes: 200 / 60,
+    rounded: 1 + 1 + 2 + 1,
+  });
+  assert.deepEqual(result.total.settings["pr-issue-link"], {
+    count: 2,
+    runs: 2,
+    minutes: 2,
+    rounded: 2,
+    byOutcome: { success: 2 },
+    byRunner: { "ubuntu-slim": 2 },
+  });
+  // Not counted as model jobs.
+  assert.equal(result.total.jobs["pr-issue-link"], undefined);
+  const out = formatReport(result);
+  assert.match(out, /^\| pr-issue-link \| 3 \| 4 \| 1\.33 \| 3 \| 5 \|$/m);
+  assert.match(out, /^\| pr-issue-link \| 2 \| 2 \| 2 \| 2 \| ubuntu-slim 2 \|$/m);
 });
 
 test("partial reads are counted and the unclassified jobs are named as such", async () => {

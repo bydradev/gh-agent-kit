@@ -11,7 +11,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { ghCalls, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { needsBash4, oneError, runStep, stepScript } from "./helpers/workflow.mjs";
-import { jobOutputs, value } from "./helpers/expression.mjs";
+import { ifOf, jobOutputs, value } from "./helpers/expression.mjs";
 
 const READ = "Read the settings file and variables";
 const WORKFLOWS = {
@@ -96,9 +96,10 @@ test("the five workflows run the same read step, over names it knows", () => {
     for (const n of names) {
       assert.ok(known.includes(n), `${file}: ${n} is not in the known list`);
       // Each is an output of the settings job and, but for the update
-      // check and the issue-link check, which read only their switch, taken
-      // by the main job's first step (or read there when the settings job
-      // was skipped).
+      // check, which reads only its switch, taken by the main job's first
+      // step (or read there when the settings job was skipped). The
+      // issue-link check has no settings job: its one job reads them.
+      if (file === "pr-issue-link.yml") continue;
       assert.ok(
         text.includes(`      ${n}: \${{ steps.pass.outputs.${n} }}\n`),
         `${file}: no output ${n}`,
@@ -109,12 +110,19 @@ test("the five workflows run the same read step, over names it knows", () => {
           `${file}: the main job does not take ${n} from the settings job`,
         );
     }
+    const main = text.slice(text.indexOf(`\n  ${job}:\n`));
+    if (file === "pr-issue-link.yml") {
+      // One job: it reads the settings itself, first, and checks the body
+      // only when its switch is on.
+      const steps = [...main.matchAll(/^ {6}- name: (.*)$/gm)].map((m) => m[1]);
+      assert.equal(steps[0], READ, file);
+      assert.doesNotMatch(text, /\n {2}settings:\n|needs\.settings/, file);
+    } else {
     // The main job waits for the settings and takes its switch from them
     // (or reads it itself when the settings job was skipped).
-    const main = text.slice(text.indexOf(`\n  ${job}:\n`));
     assert.match(main, /\n {4}needs: settings\n(?: {4}#.*\n)* {4}if: /, file);
     assert.match(main, /needs\.settings\.outputs\./, file);
-    if (file !== "kit-update-check.yml" && file !== "pr-issue-link.yml")
+    if (file !== "kit-update-check.yml")
       assert.match(main, /needs\.settings\.result == 'skipped'/, file);
     // A newer run cancels an older one still reading its settings, so the
     // older one's main job cannot start after the newer one's.
@@ -126,6 +134,7 @@ test("the five workflows run the same read step, over names it knows", () => {
         ),
         file,
       );
+    }
     // The only KIT_ variables read directly are the switch and the timeout in
     // job if:s, for the early skip and the consolidation; the rest go through
     // the settings job.
@@ -136,6 +145,7 @@ test("the five workflows run the same read step, over names it knows", () => {
         "pr-review.yml": ["KIT_REVIEW_MODE", "KIT_REVIEW_TIMEOUT_MINUTES"],
         "security-scan.yml": ["KIT_SECURITY_SCAN", "KIT_SECURITY_TIMEOUT_MINUTES"],
         "issue-triage.yml": ["KIT_ISSUE_TRIAGE", "KIT_TRIAGE_TIMEOUT_MINUTES"],
+        "pr-issue-link.yml": ["KIT_ISSUE_LINK_CHECK"],
       }[file] ?? [],
       file,
     );
@@ -386,8 +396,12 @@ test("a value out of range names where it came from", (t) => {
   }
 });
 
+// The workflows with a settings job: the issue-link check reads its
+// settings in its one job.
+const WITH_SETTINGS_JOB = Object.keys(WORKFLOWS).filter((f) => f !== "pr-issue-link.yml");
+
 test("each workflow's pass step hands every setting on as an output", (t) => {
-  for (const file of Object.keys(WORKFLOWS)) {
+  for (const file of WITH_SETTINGS_JOB) {
     const dir = tempDir(t);
     const out = path.join(dir, "github-output");
     fs.writeFileSync(out, "");
@@ -409,7 +423,7 @@ test("each workflow's pass step hands every setting on as an output", (t) => {
 // Each settings job output, as GitHub evaluates it, is the value its pass
 // step wrote, the early skip's SKIP included where the job has one.
 test("each settings job hands on every value its pass step wrote", (t) => {
-  for (const file of Object.keys(WORKFLOWS)) {
+  for (const file of WITH_SETTINGS_JOB) {
     const names = settingsNames(workflow(file));
     const dir = tempDir(t);
     const out = path.join(dir, "github-output");
@@ -550,7 +564,7 @@ test("a run whose review job was skipped does not stand for a review", (t) => {
 // A failed settings job must not leave the review or the scan skipped,
 // which branch protection reads as passing and which leaves an earlier
 // verdict or record standing: the main job runs and fails first thing.
-test("the review, the scan and the issue-link check fail, rather than skip, when the settings job fails", () => {
+test("the review and the scan fail, rather than skip, when the settings job fails", () => {
   for (const [file, job, before] of [
     [
       "pr-review.yml",
@@ -558,7 +572,6 @@ test("the review, the scan and the issue-link check fail, rather than skip, when
       "Refuse a pull request event from an author or actor without write access",
     ],
     ["security-scan.yml", "security", null],
-    ["pr-issue-link.yml", "link", null],
   ]) {
     const text = workflow(file);
     const main = text.slice(text.indexOf(`\n  ${job}:\n`));
@@ -576,6 +589,19 @@ test("the review, the scan and the issue-link check fail, rather than skip, when
       /- name: Fail when the settings job failed\n {8}if: needs\.settings\.result == 'failure'\n/,
     );
   }
+});
+
+// The issue-link check reads its settings in its own job: a read that fails
+// fails the job, and so the check, since the step has no if: and nothing
+// after it runs; a skipped check would count as passed.
+test("the issue-link check fails, rather than skips, when its settings cannot be read", { skip: needsBash4 }, (t) => {
+  const text = workflow("pr-issue-link.yml");
+  assert.equal(ifOf("pr-issue-link.yml", { step: READ }), "", "the read step has no if:");
+  // Nothing lets a later step run, or the job pass, after the read failed.
+  assert.doesNotMatch(text, /continue-on-error|always\(\)|failure\(\)/);
+  const r = read(t, { file: "KIT_ISSUE_LINK_CHECK: maybe\n", settings: "KIT_ISSUE_LINK_CHECK" });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::the setting KIT_ISSUE_LINK_CHECK must be on, off or unset, not 'maybe'/);
 });
 
 // When the settings job failed, the scan's mode is unknown, so the notice
