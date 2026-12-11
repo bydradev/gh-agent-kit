@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.5](https://github.com/bydradev/gh-agent-kit/compare/v0.11.4...v0.11.5) (2026-12-11)
+
+
+### Bug Fixes
+
+* give OpenCode Go 10 minutes for response headers and log cancelled scans ([#199](https://github.com/bydradev/gh-agent-kit/issues/199)) ([b6508d7](https://github.com/bydradev/gh-agent-kit/commit/b6508d797c6d3e373a567dc5bb92cbef27af8d05)), closes [#198](https://github.com/bydradev/gh-agent-kit/issues/198)
+
 ## [0.11.4](https://github.com/bydradev/gh-agent-kit/compare/v0.11.3...v0.11.4) (2026-12-09)
 
 
