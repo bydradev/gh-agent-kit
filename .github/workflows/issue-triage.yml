@@ -1622,12 +1622,19 @@ jobs:
             .mcpServers["agent-kit"] |
             ["/usr/bin/env", "-i", "PATH=\($path)", "HOME=\($home)", "GITHUB_WORKSPACE=\($workspace)"]
             + (.env | to_entries | map("\(.key)=\(.value)")) + [$node] + .args' <<<"$MCP_CONFIG")
+          # headerTimeout: 10 minutes for the model's response headers, not
+          # 1.19.3's 5: DeepSeek's API keeps a queued request open for up to
+          # 10 minutes before inference starts, and 1.19.3 drops it at 5 and
+          # sends it again to the back of the queue, up to five times, which
+          # fills the job's time limit (anomalyco/opencode#67243, which made
+          # 10 minutes OpenCode's own default for DeepSeek and Gemini models
+          # after 1.19.3; read 2026-12-11).
           config=$(jq -cn --arg model "opencode-go/$KIT_TRIAGE_MODEL" --argjson steps "$KIT_TRIAGE_MAX_TURNS" \
             --argjson permission "$permission" --argjson server "$server" '{
               "$schema": "https://opencode.ai/config.json",
               autoupdate: false, share: "disabled", lsp: false, formatter: false,
               model: $model, small_model: $model,
-              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}"}}},
+              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
               mcp: {"agent-kit": {type: "local", command: $server, timeout: 120000}},
               permission: $permission,
               agent: {build: {steps: $steps}}

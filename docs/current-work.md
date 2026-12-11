@@ -8,6 +8,19 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### OpenCode scans that hit the time limit (2026-12-11)
+
+[#198](https://github.com/bydradev/gh-agent-kit/issues/198): on 2026-12-10
+and 2026-12-11 two OpenCode scans ran silently into the 30-minute limit, and
+three more were silent for 15 to 20 minutes before newer pushes replaced
+them, while other repositories' scans finished in minutes. The likely cause
+is 1.19.3 dropping a request queued at DeepSeek after 5 minutes without
+headers and retrying it five times. The runs now wait 10 minutes for
+headers, and a cancelled scan prints OpenCode's server log. Check the next
+cancelled scan's log to confirm. The upgrade to OpenCode v2
+([#197](https://github.com/bydradev/gh-agent-kit/issues/197)) reworks these
+timeouts again.
+
 ### A model step the runner stops (2026-12-09)
 
 [#146](https://github.com/bydradev/gh-agent-kit/issues/146): the two

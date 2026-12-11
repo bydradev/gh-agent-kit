@@ -585,6 +585,8 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated and may o
   assert.deepEqual(config.agent, { build: { steps: 80 } });
   assert.equal(config.mcp, undefined);
   assert.equal(config.provider["opencode-go"].options.apiKey, "{env:OPENCODE_API_KEY}");
+  // 10 minutes for the response headers, not 1.19.3's 5 (#198).
+  assert.equal(config.provider["opencode-go"].options.headerTimeout, 600000);
   assert.equal(r.serve.env.OPENCODE_API_KEY, "ok");
   assert.doesNotMatch(r.serve.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
   const permission = config.permission;

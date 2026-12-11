@@ -1598,7 +1598,11 @@ export const opencodeConfig = ({ input, model, maxTurns }) => ({
   formatter: false,
   model: `opencode-go/${model}`,
   small_model: `opencode-go/${model}`,
-  provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  // 10 minutes for the response headers, not 1.19.3's 5, as the workflow's
+  // run step sets out (anomalyco/opencode#67243).
+  provider: {
+    "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000 } },
+  },
   permission: {
     "*": "deny",
     external_directory: { "*": "deny", [input]: "allow", [`${input}/*`]: "allow" },

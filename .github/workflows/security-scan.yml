@@ -1991,12 +1991,19 @@ jobs:
              external_directory: {"*": "deny", ($input): "allow", ($input + "/*"): "allow"},
              read: {"*": "allow", ".git": "deny", ".git/*": "deny"},
              grep: "allow", glob: "allow"}')
+          # headerTimeout: 10 minutes for the model's response headers, not
+          # 1.19.3's 5: DeepSeek's API keeps a queued request open for up to
+          # 10 minutes before inference starts, and 1.19.3 drops it at 5 and
+          # sends it again to the back of the queue, up to five times, which
+          # fills the job's time limit (anomalyco/opencode#67243, which made
+          # 10 minutes OpenCode's own default for DeepSeek and Gemini models
+          # after 1.19.3; read 2026-12-11).
           config=$(jq -cn --arg model "opencode-go/$KIT_SECURITY_MODEL" --argjson steps "$KIT_SECURITY_MAX_TURNS" \
             --argjson permission "$permission" '{
               "$schema": "https://opencode.ai/config.json",
               autoupdate: false, share: "disabled", lsp: false, formatter: false,
               model: $model, small_model: $model,
-              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}"}}},
+              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
               permission: $permission,
               agent: {build: {steps: $steps}}
             }')
@@ -2347,14 +2354,29 @@ jobs:
       # workflow commands stopped when the check passes it, and withheld
       # otherwise. A step of its own, so that PRIVATE_REPO_NAMES never
       # reaches a step that runs a model. Without a base check the run step
-      # printed it, and this step prints nothing.
+      # printed it, and this step prints nothing, except as follows.
+      # When the OpenCode run step was cancelled (the job's time limit
+      # included), it printed nothing of OpenCode's server log, so the
+      # log's last lines are held and printed here as on an error: they
+      # show whether the model's request was waiting, retried or stalled
+      # (#198).
       - name: Print the scan run's log
         if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}
         env:
           HELD: ${{ runner.temp }}/scan-run-log
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
+          RUN_OUTCOME: ${{ steps.scan_opencode.outcome }}
         run: |
           . "$RUNNER_TEMP/public-content-guard.sh"
+          if [ "$RUN_OUTCOME" = cancelled ] && [ -s "$RUNNER_TEMP/opencode-serve.log" ]; then
+            {
+              echo "OpenCode's server log after the run was cancelled, its last 50 lines:"
+              tail -n 50 "$RUNNER_TEMP/opencode-serve.log" | awk 1
+            } > "$HELD.cancelled"
+            # Printed in this step: no "waits for the next step" line.
+            : >> "$HELD"
+            pc_emit "$HELD.cancelled" "$HELD"
+          fi
           pc_print_held "$HELD"
       # The scan's structured output, checked field by field (Claude
       # Code's CLI, or on OpenCode the step that ran the scan, checks it
@@ -2547,12 +2569,19 @@ jobs:
              external_directory: {"*": "deny", ($input): "allow", ($input + "/*"): "allow"},
              read: {"*": "allow", ".git": "deny", ".git/*": "deny"},
              grep: "allow", glob: "allow"}')
+          # headerTimeout: 10 minutes for the model's response headers, not
+          # 1.19.3's 5: DeepSeek's API keeps a queued request open for up to
+          # 10 minutes before inference starts, and 1.19.3 drops it at 5 and
+          # sends it again to the back of the queue, up to five times, which
+          # fills the job's time limit (anomalyco/opencode#67243, which made
+          # 10 minutes OpenCode's own default for DeepSeek and Gemini models
+          # after 1.19.3; read 2026-12-11).
           config=$(jq -cn --arg model "opencode-go/$KIT_SECURITY_MODEL" --argjson steps "$KIT_SECURITY_MAX_TURNS" \
             --argjson permission "$permission" '{
               "$schema": "https://opencode.ai/config.json",
               autoupdate: false, share: "disabled", lsp: false, formatter: false,
               model: $model, small_model: $model,
-              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}"}}},
+              provider: {"opencode-go": {options: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
               permission: $permission,
               agent: {build: {steps: $steps}}
             }')
@@ -2903,14 +2932,29 @@ jobs:
       # workflow commands stopped when the check passes it, and withheld
       # otherwise. A step of its own, so that PRIVATE_REPO_NAMES never
       # reaches a step that runs a model. Without a base check the run step
-      # printed it, and this step prints nothing.
+      # printed it, and this step prints nothing, except as follows.
+      # When the OpenCode run step was cancelled (the job's time limit
+      # included), it printed nothing of OpenCode's server log, so the
+      # log's last lines are held and printed here as on an error: they
+      # show whether the model's request was waiting, retried or stalled
+      # (#198).
       - name: Print the verification run's log
         if: ${{ always() && env.RUN != 'false' && (steps.verify.outcome != 'skipped' || steps.verify_opencode.outcome != 'skipped') }}
         env:
           HELD: ${{ runner.temp }}/verify-run-log
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
+          RUN_OUTCOME: ${{ steps.verify_opencode.outcome }}
         run: |
           . "$RUNNER_TEMP/public-content-guard.sh"
+          if [ "$RUN_OUTCOME" = cancelled ] && [ -s "$RUNNER_TEMP/opencode-serve.log" ]; then
+            {
+              echo "OpenCode's server log after the run was cancelled, its last 50 lines:"
+              tail -n 50 "$RUNNER_TEMP/opencode-serve.log" | awk 1
+            } > "$HELD.cancelled"
+            # Printed in this step: no "waits for the next step" line.
+            : >> "$HELD"
+            pc_emit "$HELD.cancelled" "$HELD"
+          fi
           pc_print_held "$HELD"
       # Back for the record step and the checkout action's cleanup, whether
       # or not the runs succeeded.
