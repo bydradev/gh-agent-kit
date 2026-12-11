@@ -8,6 +8,16 @@ Date each entry, and delete it once it no longer applies.
 
 ## In progress
 
+### Re-running a run whose runner shut down (2026-12-11)
+
+[#184](https://github.com/bydradev/gh-agent-kit/issues/184):
+`rerun-on-runner-shutdown.yml` re-runs once the failed jobs of a model
+workflow's run whose runner shut down. `workflow_run` starts only from the
+default branch, so it first runs once merged; GitHub's documentation does
+not say whether the job token may call the re-run endpoint, so check the
+first real shutdown's listener run (a notice, then a second attempt of the
+failed run).
+
 ### OpenCode scans that hit the time limit (2026-12-11)
 
 [#198](https://github.com/bydradev/gh-agent-kit/issues/198): on 2026-12-10

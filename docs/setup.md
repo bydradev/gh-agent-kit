@@ -458,7 +458,7 @@ name.
 | key or credit | a refused key (401, 403), no credit (402), a used-up balance or usage allowance (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
-| runner shutdown or cancel | the workflow's own: the runner stopped the step with SIGINT or SIGTERM, as it does when the job is cancelled (its time limit included) or the runner is shutting down. Not carried on, since the runner is going away: re-run the failed job ([#184](https://github.com/bydradev/gh-agent-kit/issues/184) would do that once, automatically) |
+| runner shutdown or cancel | the workflow's own: the runner stopped the step with SIGINT or SIGTERM, as it does when the job is cancelled (its time limit included) or the runner is shutting down. Not carried on, since the runner is going away: on a failed job, the run's failed jobs are re-run once ([A run whose runner shut down](#a-run-whose-runner-shut-down)) |
 | other | anything else, an unknown model included |
 
 From the CLI's first call on, a step the runner stops ends its CLI (on
@@ -576,6 +576,43 @@ including a refused key, no credit or an unknown model, is not run again.
 The rerun, its minute's wait included, is not checked against the job's
 time limit: a job that runs out of time during it ends with GitHub's own
 time-out message, not one of these classes.
+
+### A run whose runner shut down
+
+A GitHub-hosted runner can shut down in the middle of a job, which then
+fails with exit code 143. `rerun-on-runner-shutdown.yml` starts when a
+`pr-review`, `security-scan` or `issue-triage` run completes, and re-runs
+that run's failed jobs once when a failed job shows the runner shut down:
+its log has the runner's line `The runner has received a shutdown signal`
+(which its annotations leave out), or a model step annotated *runner
+shutdown or cancel*. A notice on its own run says which job and why.
+
+- Only a run's first attempt is re-run, so a second shutdown is left
+  failed, and the listener takes no runner for a run that succeeded, was
+  cancelled or was already re-run.
+- A job that was cancelled (a newer push, its time limit, a cancel by
+  hand) is not re-run, even with the annotation.
+- A run whose sweep `dispatch` job failed is not re-run, since that job
+  may have started some issues' runs already (the sweep's row in
+  [Reads and writes](#reads-and-writes)); the next sweep lists them again.
+- A log or annotation list it cannot read counts as no shutdown: the run
+  is left failed, as before.
+- A step that prints the runner's line, or the annotation, as an error of
+  its own can start the re-run too, still at most once a run.
+- The re-run spends Actions minutes and, when it reaches the model,
+  provider credit again.
+
+It runs no model and no checkout, on `ubuntu-slim`, with `actions: write`
+(to read the run's jobs and logs and re-run them) and `checks: read` (the
+annotations) only. A re-run keeps the privileges of the run's original
+actor, not of the token that re-ran it (GitHub's contexts reference,
+`github.actor`, read 2026-12-11), so the review's and the scan's
+write-access checks see the same actor as before. `workflow_run` starts
+only from the workflow file on the default branch (GitHub's "Events that
+trigger workflows", read 2026-12-11), so a pull request cannot change it
+for its own runs, and it does not run until it is merged. It has no
+setting: to turn it off, disable the workflow in the repository's Actions
+tab.
 
 ## Costs
 
@@ -996,7 +1033,7 @@ offers named tools:
 | --- | --- | --- |
 | Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for non-security findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`); a security-relevant finding outside the pull request's scope is not posted; the repository's private vulnerability reporting is the route for it. All refused once the pull request changes under the run (closed, back in draft, retargeted, a new head, or a base move that changes its diff); the server, not the model, writes the report's reviewed lines, and the workflow, not the model, then sets the verdict check |
 | Triage (one issue) | The issue, its comments, other issues and pull requests, repository metadata; a comment on the issue, another issue, or the title of an issue or pull request it lists, by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld, and a pull request by such an author never counts as closing the issue | Named label moves on that issue (never `agent:approved` or `requested`), one comment |
-| Sweep | The list of eligible issues the workflow computed | One `issue-triage` dispatch per listed issue, on the current branch, queued by the server and started after the model's run by a job of its own that runs no model, which checks each issue's state again first; it is the only job with `actions: write`. A sweep cancelled before that job starts none, and the next sweep lists them again. When the job fails to start some, leave them to the next sweep, or start each that still needs triage by hand on the sweep's branch (`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`, as the error spells out) rather than re-running the job, which would start every queued issue again and cancel the runs already going |
+| Sweep | The list of eligible issues the workflow computed | One `issue-triage` dispatch per listed issue, on the current branch, queued by the server and started after the model's run by a job of its own that runs no model, which checks each issue's state again first; besides the re-run listener ([A run whose runner shut down](#a-run-whose-runner-shut-down)), it is the only job with `actions: write`. A sweep cancelled before that job starts none, and the next sweep lists them again. When the job fails to start some, leave them to the next sweep, or start each that still needs triage by hand on the sweep's branch (`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`, as the error spells out) rather than re-running the job, which would start every queued issue again and cancel the runs already going |
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
 
 ### Issues the reviewer files
