@@ -1244,9 +1244,9 @@ checkout. A pull request's head can change
 would then run with your model key, your files and `gh`'s login. Its base
 is no safer: anyone with write access can push a branch with their own
 copy and open a pull request against it, so the launch never reads the
-base's copy. From the checkout, with `OWNER/REPO` standing for the base
-repository (the one the pull request is opened against, not the head's
-fork) and `main` for its default branch:
+base's copy. From the checkout, with `OWNER/REPO` standing for the
+base repository (the one the pull request is opened against, not the
+head's fork) and `main` for its default branch:
 
 ```sh
 scan=$(mktemp -d)/security-scan-local.mjs &&
@@ -1295,15 +1295,17 @@ The `gh`, `base64`, `mktemp` and `node` in those lines are the ones your shell
 finds, in the checkout, before the command starts: a relative or
 in-repository `PATH` entry (`bin`, `node_modules/.bin`), a direnv
 `.envrc`, or a `path:` version in mise or asdf would run the head's code
-then, and nothing the command does afterwards undoes that. Launch it from
-a working tree with the base checked out, passing the pull request's head
+then, and nothing the command does afterwards undoes that; a base other
+than the default branch could carry them too. Launch it from a working
+tree with the default branch checked out, passing the pull request's head
 as `--head <sha>`, or at least check `command -v gh base64 mktemp node`
 first.
 
 Without `--pr` it scans `HEAD` against the default branch, and `--base`
 and `--head` choose others; with `--pr` the base is the pull request's.
-`--no-fetch` skips fetching the base from `origin` (the checkout must already
-hold it), and a result from it cannot stand in.
+`--no-fetch` skips fetching the base and the default branch from `origin`
+(the checkout must already hold them), and a result from it cannot stand
+in.
 It follows the workflow step by step: it fetches the base from `origin`,
 refuses a diff past the scan's limits, writes the head into a temporary
 directory with no `.git`, removes every `CLAUDE.md` and `CLAUDE.local.md`,
@@ -1500,9 +1502,12 @@ scanned; when
 the base branch has moved since, it must not have moved the merge base
 with the head (the hosted *Record the completed scan* step's rule); and
 the SHA-256 of the diff between the result's base and head, worked out
-again from the repository, must be the result's. Those are all it can
-verify: the rest of the result (the reasons it is or is not eligible, the
-settings, the CLI and the findings) is reported by the person who ran it,
+again from the repository, must be the result's. The default branch the
+result names must be the repository's, and its commit on
+`origin/<default branch>` here, since `post` runs that commit's
+public-content check. Those are all it can verify: the rest of the result
+(the reasons it is or is not eligible, the settings, the CLI and the
+findings) is reported by the person who ran it,
 and the comment says so. It works eligibility out from the reasons the
 result records, not from its `eligible` field. When the default branch's
 copy has changed since the scan and the running copy is the current one,

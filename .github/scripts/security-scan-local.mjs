@@ -39,7 +39,8 @@
 // gh, base64, mktemp and node above are your shell's, found in the
 // checkout before the command starts: a relative or in-repository PATH
 // entry, a direnv .envrc or a path: version in mise or asdf runs the
-// head's code then. Launch it from a working tree with the base checked
+// head's code then, and a base the pull request names could carry them
+// as well. Launch it from a working tree with the default branch checked
 // out, with --head <sha>, or at least check command -v gh base64 mktemp
 // node first.
 //
@@ -2588,7 +2589,7 @@ export async function scan(
     // The base as the workflow fetches it.
     if (opts["no-fetch"])
       ineligible.push(
-        "--no-fetch: the base was not fetched, so it may be older than the pull request's",
+        "--no-fetch: the base and the default branch were not fetched, so they may be older than GitHub's",
       );
     else
       for (const b of new Set([baseName, defaultBranch]))
@@ -2614,7 +2615,10 @@ export async function scan(
     // variables, the CLI and the checkout. Not the base's: a writer can open
     // a pull request against a branch they made, holding their own copy.
     const isDefaultCopy = isSelf(run, defaultCommit);
-    if (!isDefaultCopy) fail(notDefaultCopy(repo, defaultBranch));
+    if (!isDefaultCopy)
+      fail(
+        `${notDefaultCopy(repo, defaultBranch)}${opts["no-fetch"] ? `. With --no-fetch, origin/${defaultBranch} here may be older than the copy launched: fetch it, or drop --no-fetch` : ""}`,
+      );
     if (baseName !== defaultBranch)
       ineligible.push(
         `the base ${baseName} is not the default branch, ${defaultBranch}: a stand-in trusts only the default branch's copy of this command and its public-content check, so it stands in for no hosted scan on another base`,
@@ -3199,6 +3203,30 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
         );
       fail(notDefaultCopy(result.repo, trusted.ref));
     }
+    // The result names the default branch, but only the repository can
+    // vouch for it: the branch must be the repository's default, and the
+    // commit on it as this repository's origin ref holds it. Otherwise a
+    // result could name a commit on any branch, holding this command's
+    // bytes and its own public-content check, which post would then run.
+    const { info, why } = readRepository(result.repo);
+    if (!info?.defaultBranch)
+      fail(
+        `${why ?? "gh did not name the default branch"}, so the result's default branch cannot be checked; nothing is posted`,
+      );
+    if (info.defaultBranch !== trusted.ref)
+      fail(
+        `the result's default branch ${trusted.ref} is not the repository's, ${info.defaultBranch}; scan again`,
+      );
+    const defaultTip = git(
+      repoDir,
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${trusted.ref}^{commit}`],
+      { ok: true },
+    );
+    if (!defaultTip) fail(`there is no origin/${trusted.ref} here; fetch it and post again`);
+    if (run(["merge-base", "--is-ancestor", trusted.commit, defaultTip], { ok: true }) === null)
+      fail(
+        `the result's default branch commit ${trusted.commit} is not on origin/${trusted.ref} here; fetch ${trusted.ref} and post again, or scan again`,
+      );
     const r = gh([
       "pr",
       "view",

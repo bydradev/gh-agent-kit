@@ -296,9 +296,8 @@ way, each step only when the one before it succeeded, as the guide chains
 them. Without the command on the default branch there is no local scan
 to stand in. The `gh`, `base64`, `mktemp` and `node` that launch it are
 your shell's, so check them first (`command -v gh base64 mktemp node`) or
-launch from a
-checkout of the base with
-`--head <sha>`, as the guide says. Re-running the failed hosted scan once to get
+launch from a checkout of the default branch with `--head <sha>`, as the
+guide says. Re-running the failed hosted scan once to get
 the second attempt is an ordinary re-run and is allowed. A result the scan
 marks eligible stands in for the hosted scan on that head, and lapses when the head moves: a new head needs the hosted scan
 again. Its findings are handled as any scan finding is (step 5). This

@@ -1798,12 +1798,13 @@ function completed(fx, over = {}) {
   };
 }
 
-function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT, pathPrefix = "" } = {}) {
+function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT, pathPrefix = "", repository = {} } = {}) {
   const dir = tempDir(t);
   const file = path.join(dir, "result.json");
   fs.writeFileSync(file, JSON.stringify(resultObj));
   const gh = stubGh(dir, [
     { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base, ...live } },
+    { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main", ...repository } },
     { match: "^api --method GET repos/acme/widgets/compare/", stdout: `${mergeBase}\n` },
     { match: "^api --method POST repos/acme/widgets/issues/7/comments ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
@@ -1840,9 +1841,9 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.doesNotMatch(body, /security-scan-record|Security scan record:/);
   const r = runPost(t, fx, completed(fx));
   assert.equal(r.status, 0, r.stderr);
-  // Reads the pull request, then one POST of an issue comment; no check
-  // run, no edit of any comment.
-  assert.deepEqual(r.calls.map((c) => c.args[0] + " " + c.args[1]), ["pr view", "api --method"]);
+  // Reads the repository's default branch and the pull request, then one
+  // POST of an issue comment; no check run, no edit of any comment.
+  assert.deepEqual(r.calls.map((c) => c.args.slice(0, 4).join(" ")), ["api --method GET repos/acme/widgets", "pr view 7 --repo", "api --method POST repos/acme/widgets/issues/7/comments"]);
   assert.equal(r.posted.length, 1);
   assert.doesNotMatch(JSON.stringify(r.calls), /check-runs|PATCH|statuses/);
   const ineligible = runPost(t, fx, completed(fx, { eligible: false, ineligible: ["--model overrides KIT_SECURITY_MODEL"] }), { args: ["--dry-run"] });
@@ -3156,10 +3157,10 @@ test("the default branch's copy is launched, written outside the checkout, and a
   assert.equal(other.status, local.EXIT.INCOMPLETE);
   assert.match(other.stderr, /not the default branch's copy/);
   assert.equal(other.calls.length, 0);
-  // The base advanced and changed the command since the scan: post says to
-  // scan again. It does so whether the local base ref is current or still
-  // names the scan's base, since the documented launch reads the base copy
-  // through the API and updates no ref.
+  // The default branch advanced and changed the command since the scan:
+  // post says to scan again. It does so whether the local ref is current or
+  // still names the scan's commit, since the documented launch reads the
+  // default branch's copy through the API and updates no ref.
   for (const currentRef of [false, true]) {
     const fx2 = fixture(t);
     fx2.git("checkout", "-q", "main");
@@ -3223,6 +3224,25 @@ test("a pull request against another branch runs none of that branch's code and 
   assert.match(posted.stderr, /the default branch's public-content check found in the comment a local or project-storage path/);
   assert.ok(!fs.existsSync(marker), "their check ran");
   assert.equal(posted.posted.length, 0);
+  // A result that names their branch's tip as the default branch's commit:
+  // it holds this command byte for byte, and their check. post refuses it
+  // before any check runs, as it does a default branch that is not the
+  // repository's.
+  fx.git("checkout", "-q", "-b", "lookalike", "main");
+  fx.commit(".github/scripts/public-content.mjs", `${plant}\n`, "their check beside the real command");
+  const lookalike = fx.git("rev-parse", "lookalike");
+  fx.git("checkout", "-q", "feature");
+  const forged = runPost(t, fx, completed(fx, { default_branch: { ref: "main", commit: lookalike } }), { args: ["--dry-run"] });
+  assert.equal(forged.status, local.EXIT.INCOMPLETE, forged.stdout + forged.stderr);
+  assert.match(forged.stderr, new RegExp(`the result's default branch commit ${lookalike} is not on origin/main here`));
+  assert.ok(!fs.existsSync(marker), "their check ran");
+  const renamed = runPost(t, fx, completed(fx, { default_branch: { ref: "lookalike", commit: lookalike } }), { args: ["--dry-run"] });
+  assert.equal(renamed.status, local.EXIT.INCOMPLETE);
+  assert.match(renamed.stderr, /the result's default branch lookalike is not the repository's, main; scan again/);
+  const unreadable = runPost(t, fx, completed(fx), { args: ["--dry-run"], repository: { default_branch: null } });
+  assert.equal(unreadable.status, local.EXIT.INCOMPLETE);
+  assert.match(unreadable.stderr, /the result's default branch cannot be checked; nothing is posted/);
+  assert.ok(!fs.existsSync(marker), "their check ran");
   // A result without the default branch it was checked against is not one
   // this command writes.
   const { default_branch: _, ...old } = completed(fx);
@@ -3325,6 +3345,7 @@ test("an interrupt while post runs says to check the pull request for the commen
   fs.writeFileSync(file, JSON.stringify(completed(fx)));
   const gh = stubGh(dir, [
     { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base } },
+    { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main" } },
     { match: "^api --method POST ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
   // gh hangs on the POST, as a slow network does, after the request may
