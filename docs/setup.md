@@ -1161,6 +1161,19 @@ values are a third case: the server did not answer within the reads' time
 limit. The kit sets no limit on any of these: what to do about a run that
 stalls, such as a shorter time limit, is the operator's decision.
 
+On OpenCode, the review, triage and scan runs give OpenCode Go 10 minutes
+to send a model request's response headers (`headerTimeout: 600000`), not
+1.19.3's 5. DeepSeek's API keeps a queued request open for up to 10 minutes
+before inference starts; 1.19.3 drops it at 5 minutes and sends it again to
+the back of the queue, and five such retries fill a 30-minute job without a
+line of output. OpenCode made 10 minutes its own default for DeepSeek and
+Gemini models after 1.19.3 (anomalyco/opencode#67243, read 2026-12-11).
+The wait between streamed chunks keeps 1.19.3's 5 minutes. When the scan
+or its verification is cancelled, its time limit included, the step after
+it prints the last 50 lines of OpenCode's server log, held to the base's
+public-content check as on an error, so a cancelled run shows whether the
+request was waiting, retrying or stalled.
+
 ### The local security scan
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local

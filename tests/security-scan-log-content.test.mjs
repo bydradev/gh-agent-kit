@@ -157,6 +157,19 @@ test("the check is found before any model runs, and the secret reaches no step t
   for (const name of RUN_STEPS) assert.doesNotMatch(code(name), /PRIVATE_REPO_NAMES/, name);
 });
 
+test("each OpenCode run step empties the shared server log before it starts anything", () => {
+  // Otherwise a verification cancelled before its server starts would show
+  // the scan's server log as its own (#198).
+  for (const name of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+    const script = stepScript(FILE, name)
+      .split("\n")
+      .filter((l) => l.trim() && !l.trim().startsWith("#"));
+    // The prompt comes first (the prompt tests read it there), then this.
+    assert.match(script[0], /^prompt="/, name);
+    assert.equal(script[1], ': > "$RUNNER_TEMP/opencode-serve.log"', name);
+  }
+});
+
 test("an executable check is a regular file too, and the .mjs check wins over the .py one", (t) => {
   const PY = ".github/scripts/check_public_content.py";
   for (const [files, executable, want] of [
@@ -258,6 +271,47 @@ for (const name of ["Run the scan", "Verify the candidate findings"]) {
       "result: All fine.",
       "::error::steered",
     ]);
+  });
+
+  test(`${name}: a cancelled OpenCode run's server log is printed, held to the base check`, (t) => {
+    const log = (r, text) => fs.writeFileSync(r.file("opencode-serve.log"), text);
+    const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") + "\n::error::steered";
+    // Without a base check: printed here, last 50 lines, commands stopped.
+    const none = runner(t);
+    log(none, lines);
+    const plain = none.run(print, { HELD: none.file("run-log"), RUN_OUTCOME: "cancelled" });
+    assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+    assert.match(plain.stdout, /^OpenCode's server log after the run was cancelled, its last 50 lines:$/m);
+    assert.match(plain.stdout, /^::stop-commands::[0-9a-f]{32}\n/m);
+    assert.doesNotMatch(plain.stdout, /^line 11$/m);
+    assert.match(plain.stdout, /^line 12$/m);
+    assert.doesNotMatch(plain.stdout, /in the next step/);
+    // With a base check that passes it: held, then printed.
+    const ok = runner(t, { [MJS]: CHECK });
+    log(ok, lines);
+    const held = ok.run(print, { HELD: ok.file("run-log"), RUN_OUTCOME: "cancelled", PRIVATE_REPO_NAMES: "skunkworks" });
+    assert.equal(held.status, 0, held.stdout + held.stderr);
+    assert.match(held.stdout, /^line 60$/m);
+    assert.doesNotMatch(held.stdout, /in the next step/);
+    // A log the check refuses is withheld.
+    const bad = runner(t, { [MJS]: TARGET_CHECK });
+    log(bad, `read ${HOME_PATH} for skunkworks\n`);
+    const withheld = bad.run(print, { HELD: bad.file("run-log"), RUN_OUTCOME: "cancelled", PRIVATE_REPO_NAMES: "skunkworks" });
+    assert.equal(withheld.status, 0, withheld.stdout + withheld.stderr);
+    assert.doesNotMatch(withheld.stdout, /notes\.txt|skunkworks/);
+    assert.match(withheld.stdout, /^the run's log text is withheld: /m);
+    // A run that was not cancelled prints no server log here (an error printed it in the run step).
+    for (const outcome of ["success", "failure", "skipped", ""]) {
+      const other = runner(t);
+      log(other, lines);
+      const quiet = other.run(print, { HELD: other.file("run-log"), RUN_OUTCOME: outcome });
+      assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
+      assert.equal(quiet.stdout, "", outcome);
+    }
+    // A cancelled run with no server log (the CLI never started) prints nothing.
+    const empty = runner(t);
+    const nothing = empty.run(print, { HELD: empty.file("run-log"), RUN_OUTCOME: "cancelled" });
+    assert.equal(nothing.stdout, "");
   });
 
   test(`${name}: a base check that cannot run withholds the summary`, (t) => {

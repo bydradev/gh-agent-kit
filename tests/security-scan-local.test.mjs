@@ -749,6 +749,13 @@ test("on OpenCode the model gets no token and a home of its own either", (t) => 
   assert.equal(config.permission["*"], "deny");
   assert.deepEqual(Object.keys(config.permission).sort(), ["*", "external_directory", "glob", "grep", "read"]);
   assert.equal(serve.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+  // 10 minutes for the model's response headers (#198); the models listing,
+  // which calls no model, keeps the plain provider entry.
+  assert.equal(config.provider["opencode-go"].options.headerTimeout, 600000);
+  const listing = fx.opencode.calls().find((c) => c.command === "models");
+  assert.deepEqual(JSON.parse(listing.env.OPENCODE_CONFIG_CONTENT), {
+    provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  });
 });
 
 // ---------------------------------------------------------------------------

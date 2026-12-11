@@ -238,6 +238,8 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
   // The key reaches OpenCode by its environment, never in the configuration.
   assert.equal(r.env.OPENCODE_API_KEY, "ok");
   assert.equal(r.config.provider["opencode-go"].options.apiKey, "{env:OPENCODE_API_KEY}");
+  // 10 minutes for the response headers, not 1.19.3's 5 (#198).
+  assert.equal(r.config.provider["opencode-go"].options.headerTimeout, 600000);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
   for (const name of [
     "OPENCODE_DISABLE_PROJECT_CONFIG",
