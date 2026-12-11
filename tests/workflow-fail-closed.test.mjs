@@ -24,7 +24,6 @@ function stepIf(file, name) {
 for (const [file, what] of [
   ["pr-review.yml", "not reviewed"],
   ["security-scan.yml", "not scanned"],
-  ["pr-issue-link.yml", "the issue link was not checked"],
 ]) {
   test(`${file}: a settings job that failed fails the job after it`, (t) => {
     const name = "Fail when the settings job failed";

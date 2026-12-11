@@ -337,7 +337,8 @@ review skills describe what code review should focus on, so the scan
 treats them as pull request content and uses the pull request's copies
 when it reads them, even when `KIT_REVIEW_SKILLS` lists them.
 
-Each workflow runs a short `settings` job first: a job's `if:` and
+Each model workflow and the update check runs a short `settings` job first
+(the issue-link check reads its settings in its one job, below): a job's `if:` and
 `timeout-minutes` can read only repository variables and earlier jobs'
 outputs (GitHub's context availability table,
 <https://docs.github.com/en/actions/reference/workflows-and-actions/contexts>,
@@ -351,7 +352,8 @@ runner time, free on public repositories; on private ones GitHub rounds
 each job's time to a whole minute
 (<https://docs.github.com/en/billing/reference/actions-runner-pricing>,
 read 2026-10-26), so with every workflow off a pull request event can
-still cost up to two billed minutes and an issue event one. The settings
+still cost up to three billed minutes (the review's and the scan's settings
+jobs, and the issue-link check's one job) and an issue event one. The settings
 jobs run on `ubuntu-slim`, a one-core runner billed at a third of the
 standard Linux runner's per-minute price (the same page, and
 <https://docs.github.com/en/actions/reference/runners/github-hosted-runners>,
@@ -366,6 +368,8 @@ settings job's output, else the default. An explicit `off` in a repository
 variable for a switch (`KIT_REVIEW_MODE`, `KIT_SECURITY_SCAN`,
 `KIT_ISSUE_TRIAGE`) skips the workflow's jobs before a runner is allocated;
 an unset switch still lets the settings file turn the workflow on.
+The same explicit `off` for `KIT_ISSUE_LINK_CHECK` skips the issue-link
+check before a runner is allocated.
 Disabling a workflow in the repository's Actions settings is the operator's
 own action, which no workflow reads. Without these variables the settings
 job runs as before. A timeout value the settings check would refuse may
@@ -1883,9 +1887,21 @@ Pull requests by Dependabot and by
 Release Please are exempt and skip the check, and a required check that is
 skipped counts as passed (GitHub's "About protected branches", read
 2026-11-17). So that a broken
-setting cannot pass for that, the check fails, rather than skips, when its
-settings job fails (a settings file it cannot read, or a line the kit does
-not read). Editing the body runs it again.
+setting cannot pass for that, the check fails, rather than skips, when it
+cannot read its settings (a settings file it cannot read, or a line the kit
+does not read). Editing the body runs it again.
+
+The check has no separate settings job: its timeout is fixed, so its one
+job, on `ubuntu-slim`, reads the settings first and then the body, one
+runner a run. An explicit `off` in a repository variable skips the job
+before a runner is allocated, and the check shows as skipped. An `off` in
+the settings file, or no setting, still takes that runner to read the
+file, since a job's `if:` cannot read a file: the check then passes with a
+notice that it is off, without reading the body. To spend no runner minutes
+on it, set `KIT_ISSUE_LINK_CHECK` to `off` as a repository variable. Kit
+releases before this one also ran a `pr-issue-link settings` check, which
+no longer reports: if a branch requires it, remove it from the required
+checks, or pull requests wait for it.
 
 Whether the check blocks a merge is each repository's choice: add
 `pr-issue-link` to the branch's required checks to make it one, or leave
