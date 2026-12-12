@@ -14,6 +14,12 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Hosted scan timeouts (2026-12-12)
+
+The [stand-in procedure](../.github/gh-agent-kit/scan-stand-in.md) now
+distinguishes a confirmed job timeout from a generic stop signal. Targets
+pick up the rule when the kit update reaches their default branch.
+
 ### Where the local scan's command comes from (2026-12-12)
 
 [#201](https://github.com/bydradev/gh-agent-kit/issues/201): the operator
