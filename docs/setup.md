@@ -317,8 +317,9 @@ KIT_REVIEW_SKILLS: acme-code-review
   directory is removed like any other. Claude Code and OpenCode's CLI both
   read that checkout. Both prompts list the restored repository review skills
   with a regular `SKILL.md`. Under *Limits*, the report names each
-  repository review skill in `## Project specifics` that the reviewer
-  read from the pull request because it was absent from that list.
+  unlisted repository skill in `## Project specifics` and any first-adoption
+  fallback. The reviewer uses `show` for references outside the restored
+  set. Missing evidence is a limit, never proof the base lacks a file.
 - **First adoption.** A listed skill whose `SKILL.md` the base branch
   does not have yet keeps the pull request's copy, as the kit's own skills do on the pull
   request that installs the kit, and the run's log says so. A name neither
@@ -958,9 +959,8 @@ allows (all read 2026-10-26 unless a date is given):
   if a blocking finding is open, and otherwise *Operator decision needed*
   (the operator has to accept the part that was not read; the verdict
   check records it as `action_required`), never *No blocking findings*.
-  No skill names a verdict for an incomplete review; the message names
-  those, as `review-guidelines` defines them. It is asked only once; only
-  with three steps or more left (with three, it has none to read and can
+  Both runners follow that same rule in `github-pr-review`. The retry
+  prompt runs once at most, with three or more steps left (with three, it has none to read and can
   only post); and only while the review job's time limit less the same
   five-minute reserve as the carry-on has time left (a warning says when
   either is short). The ask runs under `timeout` for that time, so it
@@ -1063,6 +1063,14 @@ offers named tools:
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
 
 ### Issues the reviewer files
+
+The `github-pr-review` skill requires explicit standing operator permission
+in the trusted base's `AGENTS.md` under *Project specifics* to file unrelated,
+non-security findings. Without it the reviewer notes them in the report.
+To retain filing on upgrade, record that permission there for the automated
+reviewer. This is a rule for the reviewer. It does not change workflow
+permissions or disable the server's `file_issue` tool. The PR updating the
+skill is reviewed under the base's previous rules.
 
 An issue the reviewer files is opened by `github-actions[bot]`. The
 triage workflow needs an issue's author to have write access before a
@@ -1740,6 +1748,11 @@ predates that, keeps the verdict of the report before it):
 | Changes required | `failure` |
 | Operator decision needed, or none stated | `action_required` |
 
+Both runners must report incomplete coverage under *Limits* and give
+*Changes required* with an open blocker, otherwise *Operator decision
+needed*. The workflow reads the verdict heading. A successful job and
+a successful verdict are separate results.
+
 After a rebase, the reviewer carries the verdict forward only when the patch
 and messages match, the earlier review covered the affected areas, and the
 requested outcome and relevant base behaviour are unchanged. If coverage
@@ -1859,6 +1872,11 @@ its `pr-issue-link` check fails when the body has neither
 - a line starting `No issue:` (also as a list item or in bold) with the
   reason after it, which is how a pull request says the operator's request
   skipped the issue (the *Work tracking* block).
+
+Write `Closes #12` with a space, on its own line. The link check accepts
+`Closes:#12` but the reviewer and its report checks require whitespace
+after the keyword or colon. A passing link check alone cannot establish
+which issues the reviewer read.
 
 Text inside HTML comments, such as a pull request template's hints, and
 inside fenced code does not count. An unclosed comment hides the rest of

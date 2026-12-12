@@ -85,7 +85,8 @@ Side paths:
   *Triage: stale claim* comment; it never removes the claim itself.
 - **Untriaged backlog.** The sweep also triages open issues that carry
   `needs-triage` or no state label at all, one run per issue.
-- **Issues the reviewer files.** An issue `github-actions[bot]` opened
+- **Issues the reviewer files.** The reviewer needs [standing operator
+  permission](setup.md#issues-the-reviewer-files). An issue `github-actions[bot]` opened
   (the reviewer's `file_issue`) starts under `needs-operator`, and no event
   on it reaches the bot, nor does the sweep, until the operator adds
   `needs-triage`, which vouches for its text as it stands. It then follows

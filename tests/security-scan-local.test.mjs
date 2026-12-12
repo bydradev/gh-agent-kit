@@ -1911,9 +1911,9 @@ test("the installer ships one stand-in procedure and all entry points route to i
     assert.doesNotMatch(text.replace(/\s+/g, " "), /`cause:` capacity refusal, provider overload or server error, rate limit or time budget/, file);
   }
   for (const file of ["AGENTS.md", "docs/agents-md-block.md"]) {
-    const gate = read(file).match(/^- After two hosted `security-scan` failures[\s\S]*?(?=\n\n|\n- )/m)?.[0].replace(/\s+/g, " ");
+    const gate = read(file).match(/^- After a hosted `security-scan` failure[\s\S]*?(?=\n\n|\n- )/m)?.[0].replace(/\s+/g, " ");
     assert.ok(gate, file);
-    for (const part of [/current head of a PR targeting the default branch/, /read the default branch's/, /two qualifying failures/,
+    for (const part of [/before a retry or stand-in/, /requires a PR targeting the default branch/, /read the default branch's/, /two qualifying failures on the current head/,
       /operator's named key for this repository's scan provider/, /default branch's command outside the checkout/,
       /eligible posted result/, /readiness reporting only/, /Disclose the red check/, /never bypass a required check/])
       assert.match(gate, part, file);

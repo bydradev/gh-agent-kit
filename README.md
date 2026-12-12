@@ -32,6 +32,9 @@ scan runs on your own macOS or Linux checkout.
   `pr-review verdict` check. It runs once when the pull request opens, or
   on every push. Later reviews cover the changes and revisit the full PR
   when the earlier review no longer applies or left an affected area unchecked.
+  Incomplete coverage precludes a clean verdict. [Filing unrelated
+  findings](docs/setup.md#issues-the-reviewer-files) needs standing operator
+  permission in the trusted base's `AGENTS.md`.
 - **Security scan.** A model scans each pull request's change for
   vulnerabilities, once or on every push. A second run, in a fresh session,
   checks each candidate against the code and drops the ones it rejects; the
