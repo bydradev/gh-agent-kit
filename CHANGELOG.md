@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.0](https://github.com/bydradev/gh-agent-kit/compare/v0.11.5...v0.12.0) (2026-12-12)
+
+
+### Features
+
+* re-run once a model workflow's run whose runner shut down ([#203](https://github.com/bydradev/gh-agent-kit/issues/203)) ([237934a](https://github.com/bydradev/gh-agent-kit/commit/237934ace08b08f6efe398cbdd605b23b7be2628)), closes [#184](https://github.com/bydradev/gh-agent-kit/issues/184)
+
+
+### Bug Fixes
+
+* launch the local security scan from the default branch, never the base ([#205](https://github.com/bydradev/gh-agent-kit/issues/205)) ([e3b270f](https://github.com/bydradev/gh-agent-kit/commit/e3b270f22cfbfda2d62000487a2372a1c845c4b6)), closes [#201](https://github.com/bydradev/gh-agent-kit/issues/201)
+
+
+### Performance Improvements
+
+* read the issue-link check's settings in its one job ([#202](https://github.com/bydradev/gh-agent-kit/issues/202)) ([a95ffb9](https://github.com/bydradev/gh-agent-kit/commit/a95ffb95411d48ca4a28ef4248edfce106eea06f)), closes [#194](https://github.com/bydradev/gh-agent-kit/issues/194)
+
 ## [0.11.5](https://github.com/bydradev/gh-agent-kit/compare/v0.11.4...v0.11.5) (2026-12-11)
 
 
