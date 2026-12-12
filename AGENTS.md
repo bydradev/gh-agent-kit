@@ -108,8 +108,9 @@ Without skill support, read `.agents/skills/<name>/SKILL.md`.
 
 ## Actions minutes
 
-This narrows *Autonomy and escalation*. Each push to a pull request, and each
-edit of its title or body, starts billed workflow runs.
+This narrows *Autonomy and escalation*. PR pushes and title or body edits can
+start billable runs on standard GitHub-hosted runners in private repositories
+or on larger runners in any repository.
 
 - Merge `main` into a pull request branch only to resolve a conflict GitHub
   reports or to pick up a change the pull request needs. Where branch
