@@ -99,22 +99,34 @@ replaces what is between the markers and nothing else. Keep the
 repository's own additions in a subsection of their own after the end
 marker.
 
-The section ends at the next heading of level one or two. Headings and
-markers inside fenced code do not count, and the rest of the file keeps its
-bytes, its mode and a missing final newline. The install writes no block,
-says why on its output and goes on with the rest, when the target has no
-`AGENTS.md` (or a symlink there), not exactly one `## Project specifics`
-heading, markers that are not one start followed by one end, a fenced code
-block left open in the section, or a `### Work tracking` section without
-the markers, pasted by hand from an earlier release. For the last, move the
-repository's own lines to a subsection of their own, delete the section and
-install again. `--check` counts each of these, and an edited block, as a
-change, and so does the weekly update check ([Updates](#updates)).
+A single ordered marker pair suffices for replacement, even if *Project
+specifics* moved or is missing. For first insertion the installer requires
+exactly one `## Project specifics` heading, a closed final fence in that
+section and no unmarked `### Work tracking` heading. The section ends at
+the next level-one or level-two heading. Move any local rules under their
+own subsection and delete the hand-pasted heading and old rules first.
+
+Headings and markers in fenced code do not count. The installer preserves
+other bytes, mode and a missing final newline. A missing or symlinked
+`AGENTS.md`, malformed markers or failed insertion checks skip the block
+with a diagnostic. The rest still installs. Both `--check` and the weekly
+update check report a missing or changed block ([Updates](#updates)).
+
+The installed rules require an issue before implementation, including docs
+and chores, unless the operator explicitly waives it for the named change.
+For the request, approval and claim paths see [Labels](labels.md). The
+operator also controls filing unrelated discoveries. These rules govern
+implementers. Automated reviewers have a separate, limited
+[backlog tool](#issues-the-reviewer-files).
 
 ### Maintaining an installation
 
+Read this section at the installed commit (`ref` in
+`.github/gh-agent-kit.lock`). The default branch may describe a later kit.
+Run `install.sh` only at the operator's request.
+
 - **File ownership.** Change this block and kit-owned workflows, MCP server,
-  skills, the local security scan command and label script upstream in
+  skills, stand-in procedure, local scan command and label script upstream in
   gh-agent-kit, including issue forms when `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
   Each repository owns its [security review instructions](#the-scans-instructions-file).
 - **Workflow pins.** Merge Dependabot bumps through the normal PR process.
@@ -305,8 +317,9 @@ KIT_REVIEW_SKILLS: acme-code-review
   directory is removed like any other. Claude Code and OpenCode's CLI both
   read that checkout. Both prompts list the restored repository review skills
   with a regular `SKILL.md`. Under *Limits*, the report names each
-  repository review skill in `## Project specifics` that the reviewer
-  read from the pull request because it was absent from that list.
+  unlisted repository skill in `## Project specifics` and any first-adoption
+  fallback. The reviewer uses `show` for references outside the restored
+  set. Missing evidence is a limit, never proof the base lacks a file.
 - **First adoption.** A listed skill whose `SKILL.md` the base branch
   does not have yet keeps the pull request's copy, as the kit's own skills do on the pull
   request that installs the kit, and the run's log says so. A name neither
@@ -942,13 +955,9 @@ allows (all read 2026-10-26 unless a date is given):
   does not ask for a hurried report: it says to post the report if the
   review is complete; otherwise to finish the review first; and, only if
   the steps or time left do not allow that, to post a report that lists
-  what was not read under *Limits*, with the verdict *Changes required*
-  if a blocking finding is open, and otherwise *Operator decision needed*
-  (the operator has to accept the part that was not read; the verdict
-  check records it as `action_required`), never *No blocking findings*.
-  No skill names a verdict for an incomplete review; the message names
-  those, as `review-guidelines` defines them. It is asked only once; only
-  with three steps or more left (with three, it has none to read and can
+  what was not read under *Limits* and uses the [incomplete review
+  verdict](#the-verdict-check). The retry prompt runs once at most, with
+  three or more steps left (with three, it has none to read and can
   only post); and only while the review job's time limit less the same
   five-minute reserve as the carry-on has time left (a warning says when
   either is short). The ask runs under `timeout` for that time, so it
@@ -1051,6 +1060,14 @@ offers named tools:
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
 
 ### Issues the reviewer files
+
+The `github-pr-review` skill requires explicit standing operator permission
+in the trusted base's `AGENTS.md` under *Project specifics* to file unrelated,
+non-security findings. Without it the reviewer notes them in the report.
+To retain filing on upgrade, record that permission there for the automated
+reviewer. This is a rule for the reviewer. It does not change workflow
+permissions or disable the server's `file_issue` tool. The PR updating the
+skill is reviewed under the base's previous rules.
 
 An issue the reviewer files is opened by `github-actions[bot]`. The
 triage workflow needs an issue's author to have write access before a
@@ -1226,6 +1243,16 @@ public-content check as on an error, so a cancelled run shows whether the
 request was waiting, retrying or stalled.
 
 ### The local security scan
+
+**Arrived from an older installed block?** Before using these instructions,
+check `kit-manifest.txt` at the kit `ref` recorded in the target's
+default-branch `.github/gh-agent-kit.lock`. If that revision predates
+`.github/gh-agent-kit/scan-stand-in.md`, follow the installed rules and
+*The local security scan* in `bydradev/gh-agent-kit`'s `docs/setup.md`
+at that same revision. Only use a stand-in those rules allow.
+If the manifest lists the procedure but it is missing from the target's
+default branch, or the installation cannot be verified, no stand-in is
+available. Report the gap.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
@@ -1535,63 +1562,12 @@ took the comment, so it says to check the pull request for the comment
 before posting again. `--dry-run` prints the comment without posting. It writes no check run, never edits the hosted
 scan's record comment, and leaves the `security-scan` check red.
 
-**When it stands in.** When the hosted scan has twice failed to complete
-on the pull request's current head, each time in a way that qualifies, an
-agent may run the local scan and post its result, and an eligible result
-stands in for the hosted scan on that head. A failure qualifies when
-GitHub cancelled the scan job at its time limit
-(`KIT_SECURITY_TIMEOUT_MINUTES`), which the job's annotation shows as
-"The job has exceeded the maximum execution time" (GitHub's own message,
-which names no class; a job cancelled by hand or by a newer run is
-cancelled too, without those words), or when the run's annotation names
-one of these classes after `cause:` ([When a model run
-fails](#when-a-model-run-fails)):
-
-- *capacity refusal*, *provider overload or server error*, *rate limit*
-  and *time budget* qualify: the provider or the job's time limit stopped
-  the scan, not the change or the settings.
-- *key or credit* and *turn limit* do not: a refused key or no credit is
-  for the operator to fix in the repository's secret, and the local scan
-  keeps the same turn limit, so it would end the same way. *other* does
-  not either.
-- Any other failure whose annotation names no class does not: a job
-  cancelled by hand or by a newer run, a missing key secret, a model or
-  effort setting the pinned OpenCode does not list or offer, OpenCode's
-  model list that could not be read, OpenCode's server that did not
-  start, a size limit, a refusal for lack of write access, a failed
-  settings job, a moved base, and any other step's error.
-
-A run that hangs is not a cause of its own: the job's time limit ends it
-(a qualifying failure, whatever its progress lines showed) or it ends in
-one of the classes above, and it is judged by that. A `cause:` that does
-not qualify decides even when the job then reaches its time limit.
-
-The provider key is one the operator supplied for that repository's
-scans: set in the command's environment (`ANTHROPIC_API_KEY`, or
-`OPENCODE_API_KEY` on OpenCode Go) by the operator, or read from a file
-the operator named. A key counts as supplied only when the operator has
-said, for that repository's scans, which variable or file holds it; a
-key that is merely present in the agent's environment does not count.
-It must be the key for the repository's scan provider (the command picks
-the variable from `KIT_SECURITY_PROVIDER`): if the key the scan would use
-is not the one the operator named, the stand-in is unavailable. The
-agent passes it only into the scan command's environment, never on
-its command line, and never prints, stores or searches for one: from a
-file, for that one command, as in `ANTHROPIC_API_KEY="$(cat <file>)" node
-"$scan" --pr 42`. With no key supplied, the stand-in is unavailable, and
-the agent says so instead of looking for a key.
-
-Re-running the failed hosted scan once to get the second attempt is an
-ordinary re-run and is allowed. The stand-in lapses when the head moves.
-Findings are handled as any scan finding is. The rule narrows only the "checks pass" terms of
-`github-issue-e2e` and of *Autonomy and escalation*: with an eligible
-stand-in posted, the failed `security-scan` check does not keep an agent
-from reporting the pull request ready, and the agent's report says the
-check is red and why. The check itself stays red, the stand-in neither
-re-runs nor overrides it, a `security-scan` check that branch protection
-requires is never bypassed, and merging stays the operator's decision. The
-rule is in the [Work tracking block](#the-work-tracking-block) and in
-`github-issue-e2e`.
+**When it stands in.** Follow the [installed stand-in
+procedure](../.github/gh-agent-kit/scan-stand-in.md) from the target's
+default branch. It gives the qualifying failure classes, operator and
+provider requirements, trusted launch, posting and reporting steps. An
+eligible result alone does not prove that two qualifying attempts failed.
+The exception affects readiness reporting only. It never clears a check.
 
 ### Other guards
 
@@ -1779,6 +1755,12 @@ predates that, keeps the verdict of the report before it):
 | Changes required | `failure` |
 | Operator decision needed, or none stated | `action_required` |
 
+Both runners give *Operator decision needed* first for disputed blockers,
+risk acceptance or blockers remaining after three rounds. Otherwise an
+open blocker means *Changes required*. Report incomplete coverage under
+*Limits* and use *Operator decision needed* if neither earlier rule applies.
+A successful job alone does not establish a successful verdict.
+
 After a rebase, the reviewer carries the verdict forward only when the patch
 and messages match, the earlier review covered the affected areas, and the
 requested outcome and relevant base behaviour are unchanged. If coverage
@@ -1898,6 +1880,11 @@ its `pr-issue-link` check fails when the body has neither
 - a line starting `No issue:` (also as a list item or in bold) with the
   reason after it, which is how a pull request says the operator's request
   skipped the issue (the *Work tracking* block).
+
+Write `Closes #12` with a space, on its own line. The link check accepts
+`Closes:#12` but the reviewer and its report checks require whitespace
+after the keyword or colon. A passing link check alone cannot establish
+which issues the reviewer read.
 
 Text inside HTML comments, such as a pull request template's hints, and
 inside fenced code does not count. An unclosed comment hides the rest of

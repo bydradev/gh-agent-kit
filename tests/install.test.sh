@@ -503,6 +503,25 @@ check contains "$work/out" "unchanged  AGENTS.md (Work tracking block)"
 check cmp -s "$work/agents.before" "$t/AGENTS.md"
 check test "$(check_mode "$t"; echo $?)" = 0
 
+it "the block and implementation skill route to the installed scan rule, which survives check-only drift detection"
+rule=.github/gh-agent-kit/scan-stand-in.md
+check contains "$t/.github/gh-agent-kit.lock" "\"$rule\""
+check contains "$t/AGENTS.md" "$rule"
+check contains "$t/.agents/skills/github-issue-e2e/SKILL.md" "$rule"
+check contains "$t/$rule" 'command -v gh base64 mktemp node'
+check contains "$t/$rule" 'gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \'
+check contains "$t/$rule" "-f 'ref=main' --jq .content | base64 -d > \"\$scan\" &&"
+check contains "$t/$rule" 'test -s "$scan" &&'
+check contains "$t/$rule" 'node "$scan" --pr 42 --head HEAD_SHA'
+check contains "$t/$rule" 'test -s "$scan" && node "$scan" post --result RESULT_FILE'
+printf 'Edited.\n' > "$t/$rule"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "updated    $rule"
+check contains "$t/$rule" 'Edited.'
+check install "$t"
+check cmp -s "$kit/$rule" "$t/$rule"
+check test "$(check_mode "$t"; echo $?)" = 0
+
 it "an edited block is reported by --check, then replaced, and a subsection after it is kept"
 sed -i.bak 's/^### Work tracking$/### Work tracking (edited)/' "$t/AGENTS.md"
 rm -f "$t/AGENTS.md.bak"

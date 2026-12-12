@@ -3,7 +3,7 @@
 GitHub Issues as the backlog for coding agents, with AI triage, pull
 request review and security scanning in GitHub Actions.
 
-The kit is five GitHub Actions workflows, an MCP server, five skills, the
+The kit is six GitHub Actions workflows, an MCP server, five skills, the
 local security scan command, issue forms, a label script and the *Work
 tracking* rules for your `AGENTS.md`.
 `install.sh` copies them into your repository as plain files, pinned to a
@@ -32,6 +32,9 @@ scan runs on your own macOS or Linux checkout.
   `pr-review verdict` check. It runs once when the pull request opens, or
   on every push. Later reviews cover the changes and revisit the full PR
   when the earlier review no longer applies or left an affected area unchecked.
+  Incomplete coverage precludes a clean verdict. [Filing unrelated
+  findings](docs/setup.md#issues-the-reviewer-files) needs standing operator
+  permission in the trusted base's `AGENTS.md`.
 - **Security scan.** A model scans each pull request's change for
   vulnerabilities, once or on every push. A second run, in a fresh session,
   checks each candidate against the code and drops the ones it rejects; the
@@ -41,7 +44,7 @@ scan runs on your own macOS or Linux checkout.
   ([The security scan](docs/setup.md#the-security-scan)). The same scan
   runs from a local checkout too, and its result can stand in for a hosted
   scan that twice failed to complete, only under the conditions the
-  [local security scan](docs/setup.md#the-local-security-scan) section
+  [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
   sets: the failures that qualify, a provider key the operator supplied,
   and a result the command marks eligible.
 - **An update notice.** A weekly check opens one issue when the kit's
@@ -249,26 +252,12 @@ decisions).
 
 ## Layout
 
-The kit's files sit in this repository at the paths they take in a target,
-so this repository runs them on itself. `kit-manifest.txt` lists these
-nineteen, and `install.sh` copies them:
-
-```text
-.github/workflows/pr-review.yml
-.github/workflows/security-scan.yml
-.github/workflows/issue-triage.yml
-.github/workflows/kit-update-check.yml
-.github/workflows/pr-issue-link.yml
-.github/workflows/rerun-on-runner-shutdown.yml
-.github/scripts/mcp-server.mjs
-.github/scripts/sync-labels.sh
-.github/scripts/security-scan-local.mjs
-.github/ISSUE_TEMPLATE/{bug,task,config}.yml
-.github/security-review-instructions.md   (seed: copied once, then yours)
-.agents/skills/{github-pr-review,github-security-scan}/SKILL.md
-.agents/skills/{github-issue-triage,github-issue-e2e,github-issue-file}/SKILL.md
-.github/gh-agent-kit/LICENSE              (a copy of this repository's LICENSE)
-```
+[`kit-manifest.txt`](kit-manifest.txt) lists the 20 files `install.sh`
+copies, at the same paths the kit uses here. They include the
+[scan stand-in procedure](.github/gh-agent-kit/scan-stand-in.md) and a
+copy of the licence. The installer seeds
+`.github/security-review-instructions.md` only when missing. The target
+owns it afterwards.
 
 With `--issue-forms=own`, the three files in `.github/ISSUE_TEMPLATE/` are
 left out. `install.sh` also writes the block between the markers in

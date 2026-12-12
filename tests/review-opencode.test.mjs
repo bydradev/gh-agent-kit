@@ -927,12 +927,10 @@ test("pr-review.yml, Run the review on OpenCode: the message asking again is not
   assert.deepEqual([...branches].sort((a, b) => a - b), branches, ask);
   assert.match(ask, /Do not hurry a report/);
   assert.match(ask, /lists under Limits everything you did not read/);
-  // The verdict review-guidelines gives: Changes required with a blocking
-  // finding open, Operator decision needed for the unread part otherwise.
-  assert.match(
-    ask,
-    /with the verdict Changes required if a blocking finding is open, and otherwise Operator decision needed, since the operator has to accept what was not read/,
-  );
+  // Incomplete coverage cannot reverse the higher-priority escalation rule.
+  assert.match(ask, /Give Operator decision needed first for unresolved disputes over blockers, risk acceptance or blockers remaining after three rounds/);
+  assert.match(ask, /Otherwise give Changes required for an open or partly fixed blocker, and Operator decision needed for remaining incomplete coverage/);
+  assert.match(ask, /Never give a clean verdict for incomplete coverage/);
   assert.doesNotMatch(ask, /no blocking findings/i);
   // The budget it has: the steps it may read in (one fewer than it has
   // left, less one to post and one to end), and the minutes before the run
