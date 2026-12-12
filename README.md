@@ -3,7 +3,7 @@
 GitHub Issues as the backlog for coding agents, with AI triage, pull
 request review and security scanning in GitHub Actions.
 
-The kit is five GitHub Actions workflows, an MCP server, five skills, the
+The kit is six GitHub Actions workflows, an MCP server, five skills, the
 local security scan command, issue forms, a label script and the *Work
 tracking* rules for your `AGENTS.md`.
 `install.sh` copies them into your repository as plain files, pinned to a
@@ -41,7 +41,7 @@ scan runs on your own macOS or Linux checkout.
   ([The security scan](docs/setup.md#the-security-scan)). The same scan
   runs from a local checkout too, and its result can stand in for a hosted
   scan that twice failed to complete, only under the conditions the
-  [local security scan](docs/setup.md#the-local-security-scan) section
+  [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
   sets: the failures that qualify, a provider key the operator supplied,
   and a result the command marks eligible.
 - **An update notice.** A weekly check opens one issue when the kit's

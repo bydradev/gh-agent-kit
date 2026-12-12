@@ -1535,63 +1535,12 @@ took the comment, so it says to check the pull request for the comment
 before posting again. `--dry-run` prints the comment without posting. It writes no check run, never edits the hosted
 scan's record comment, and leaves the `security-scan` check red.
 
-**When it stands in.** When the hosted scan has twice failed to complete
-on the pull request's current head, each time in a way that qualifies, an
-agent may run the local scan and post its result, and an eligible result
-stands in for the hosted scan on that head. A failure qualifies when
-GitHub cancelled the scan job at its time limit
-(`KIT_SECURITY_TIMEOUT_MINUTES`), which the job's annotation shows as
-"The job has exceeded the maximum execution time" (GitHub's own message,
-which names no class; a job cancelled by hand or by a newer run is
-cancelled too, without those words), or when the run's annotation names
-one of these classes after `cause:` ([When a model run
-fails](#when-a-model-run-fails)):
-
-- *capacity refusal*, *provider overload or server error*, *rate limit*
-  and *time budget* qualify: the provider or the job's time limit stopped
-  the scan, not the change or the settings.
-- *key or credit* and *turn limit* do not: a refused key or no credit is
-  for the operator to fix in the repository's secret, and the local scan
-  keeps the same turn limit, so it would end the same way. *other* does
-  not either.
-- Any other failure whose annotation names no class does not: a job
-  cancelled by hand or by a newer run, a missing key secret, a model or
-  effort setting the pinned OpenCode does not list or offer, OpenCode's
-  model list that could not be read, OpenCode's server that did not
-  start, a size limit, a refusal for lack of write access, a failed
-  settings job, a moved base, and any other step's error.
-
-A run that hangs is not a cause of its own: the job's time limit ends it
-(a qualifying failure, whatever its progress lines showed) or it ends in
-one of the classes above, and it is judged by that. A `cause:` that does
-not qualify decides even when the job then reaches its time limit.
-
-The provider key is one the operator supplied for that repository's
-scans: set in the command's environment (`ANTHROPIC_API_KEY`, or
-`OPENCODE_API_KEY` on OpenCode Go) by the operator, or read from a file
-the operator named. A key counts as supplied only when the operator has
-said, for that repository's scans, which variable or file holds it; a
-key that is merely present in the agent's environment does not count.
-It must be the key for the repository's scan provider (the command picks
-the variable from `KIT_SECURITY_PROVIDER`): if the key the scan would use
-is not the one the operator named, the stand-in is unavailable. The
-agent passes it only into the scan command's environment, never on
-its command line, and never prints, stores or searches for one: from a
-file, for that one command, as in `ANTHROPIC_API_KEY="$(cat <file>)" node
-"$scan" --pr 42`. With no key supplied, the stand-in is unavailable, and
-the agent says so instead of looking for a key.
-
-Re-running the failed hosted scan once to get the second attempt is an
-ordinary re-run and is allowed. The stand-in lapses when the head moves.
-Findings are handled as any scan finding is. The rule narrows only the "checks pass" terms of
-`github-issue-e2e` and of *Autonomy and escalation*: with an eligible
-stand-in posted, the failed `security-scan` check does not keep an agent
-from reporting the pull request ready, and the agent's report says the
-check is red and why. The check itself stays red, the stand-in neither
-re-runs nor overrides it, a `security-scan` check that branch protection
-requires is never bypassed, and merging stays the operator's decision. The
-rule is in the [Work tracking block](#the-work-tracking-block) and in
-`github-issue-e2e`.
+**When it stands in.** Follow the [installed stand-in
+procedure](../.github/gh-agent-kit/scan-stand-in.md) from the target's
+default branch. It gives the qualifying failure classes, operator and
+provider requirements, trusted launch, posting and reporting steps. An
+eligible result alone does not prove that two qualifying attempts failed.
+The exception affects readiness reporting only. It never clears a check.
 
 ### Other guards
 
