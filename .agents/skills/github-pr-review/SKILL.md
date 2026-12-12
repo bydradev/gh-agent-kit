@@ -136,8 +136,11 @@ for a change of base branch, `edited-title` for a change of title alone, or
      `needs-operator` issue, then vouches for it with `needs-triage` or closes it.
 5. **Post the report.** Use `post_report` once, in the `review-guidelines`
    format with *Coverage* and *Limits*. Finish the review before posting.
-   If coverage is incomplete, list every gap under *Limits*. Use *Changes
-   required* with an open blocker, otherwise *Operator decision needed*.
+   If coverage is incomplete, list every gap under *Limits*.
+   Give *Operator decision needed* first for unresolved disputes over
+   blockers, risk acceptance or blockers remaining after three rounds.
+   Otherwise use *Changes required* for an open or partly fixed blocker,
+   then *Operator decision needed* for incomplete coverage.
    Only a complete review with no blocking finding or decision pending earns
    *No blocking findings*. The heading names the verdict, exactly as
    `review-guidelines` spells it (`## Review R2: Changes required`), and an

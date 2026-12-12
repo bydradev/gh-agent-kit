@@ -955,12 +955,9 @@ allows (all read 2026-10-26 unless a date is given):
   does not ask for a hurried report: it says to post the report if the
   review is complete; otherwise to finish the review first; and, only if
   the steps or time left do not allow that, to post a report that lists
-  what was not read under *Limits*, with the verdict *Changes required*
-  if a blocking finding is open, and otherwise *Operator decision needed*
-  (the operator has to accept the part that was not read; the verdict
-  check records it as `action_required`), never *No blocking findings*.
-  Both runners follow that same rule in `github-pr-review`. The retry
-  prompt runs once at most, with three or more steps left (with three, it has none to read and can
+  what was not read under *Limits* and uses the [incomplete review
+  verdict](#the-verdict-check). The retry prompt runs once at most, with
+  three or more steps left (with three, it has none to read and can
   only post); and only while the review job's time limit less the same
   five-minute reserve as the carry-on has time left (a warning says when
   either is short). The ask runs under `timeout` for that time, so it
@@ -1246,6 +1243,16 @@ public-content check as on an error, so a cancelled run shows whether the
 request was waiting, retrying or stalled.
 
 ### The local security scan
+
+**Arrived from an older installed block?** Before using these instructions,
+check `kit-manifest.txt` at the kit `ref` recorded in the target's
+default-branch `.github/gh-agent-kit.lock`. If that revision predates
+`.github/gh-agent-kit/scan-stand-in.md`, follow the installed rules and
+*The local security scan* in `bydradev/gh-agent-kit`'s `docs/setup.md`
+at that same revision. Only use a stand-in those rules allow.
+If the manifest lists the procedure but it is missing from the target's
+default branch, or the installation cannot be verified, no stand-in is
+available. Report the gap.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
@@ -1748,10 +1755,11 @@ predates that, keeps the verdict of the report before it):
 | Changes required | `failure` |
 | Operator decision needed, or none stated | `action_required` |
 
-Both runners must report incomplete coverage under *Limits* and give
-*Changes required* with an open blocker, otherwise *Operator decision
-needed*. The workflow reads the verdict heading. A successful job and
-a successful verdict are separate results.
+Both runners give *Operator decision needed* first for disputed blockers,
+risk acceptance or blockers remaining after three rounds. Otherwise an
+open blocker means *Changes required*. Report incomplete coverage under
+*Limits* and use *Operator decision needed* if neither earlier rule applies.
+A successful job alone does not establish a successful verdict.
 
 After a rebase, the reviewer carries the verdict forward only when the patch
 and messages match, the earlier review covered the affected areas, and the

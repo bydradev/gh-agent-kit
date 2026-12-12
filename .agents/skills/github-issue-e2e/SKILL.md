@@ -105,7 +105,9 @@ plan details, and disclose differences. Ask when ambiguity changes the work.
 Handle discoveries under *Work tracking*. Never implement them here or
 keep a private backlog in notes or memory.
 
-If blocked before readiness, stop work and hand back the claim:
+If blocked before readiness, stop work and hand back the claim. The same
+handover applies if approval changes, lapses or is withdrawn after the PR
+was reported ready:
 
 - Preserve the branch. Push only within authority and after local checks
   and publication rules pass. Never push against withdrawn approval.
@@ -193,10 +195,13 @@ Comment on the issue with the PR's final evidence:
 - New issues: #<a>, #<b>
 ```
 
-Keep `in-progress` while the ready PR is open. Handle later findings
-from step 5, rechecking approval for the existing claim. Merge only with
-separate explicit operator authority for this PR and after all repository
-merge gates pass. Recheck approval before merging.
+Keep `in-progress` while the ready PR is open and approval remains valid.
+Handle later findings from step 5, rechecking approval for the existing
+claim. If the issue changes or approval lapses, stop, comment on both the
+issue and PR, remove `in-progress` and leave the PR open (step 3).
+
+Merge only with separate explicit operator authority for this PR and after
+all repository merge gates pass. Recheck approval before merging.
 
 Whoever closes the issue, including an agent merging a closing
 PR, must verify closure and remove `in-progress`. If someone else will

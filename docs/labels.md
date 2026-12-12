@@ -127,6 +127,7 @@ Use `github-issue-e2e` to check the open issue, approval actor and
 timestamps before claiming and throughout implementation. The operator
 personally applies `agent:approved` after the plan. For `requested` the
 recorded request sets scope. A claim adds `in-progress` and leaves approval
-in place. Keep the claim while the ready PR is open. Whoever closes the
-issue must remove `in-progress`, including after a closing PR merges.
+in place. Keep it while the ready PR is open and approval holds. A late
+reset still requires handover on both the issue and PR. Whoever closes
+the issue must remove `in-progress`, including after a closing PR merges.
 The kit has no close-event cleanup.

@@ -60,6 +60,8 @@ test("approval, review, readiness and closure have distinct gates", () => {
     /before opening a ready PR or marking a draft ready/, /After three rounds with a blocker still open, stop/,
     /`pr-review verdict` and scan record/, /mandatory validation actually ran and passed/,
     /separate explicit operator authority for this PR/, /Recheck approval before merging/,
+    /after the PR was reported ready/,
+    /If the issue changes or approval lapses, stop, comment on both the issue and PR, remove `in-progress` and leave the PR open/,
     /verify closure and remove `in-progress`/,
   ]) assert.match(pickup, rule);
 });
@@ -72,11 +74,23 @@ test("bot permissions and incomplete coverage have explicit outcomes", () => {
     /Never call `file_issue` or describe them/, /`file_issue` only with explicit standing operator authority/,
     /trusted base's `AGENTS.md` under \*Project specifics\*/, /When absent or uncertain, note the finding for the operator without filing/,
     /If coverage is incomplete, list every gap under \*Limits\*/,
-    /\*Changes required\* with an open blocker, otherwise \*Operator decision needed\*/,
+    /\*Operator decision needed\* first for unresolved disputes over blockers, risk acceptance or blockers remaining after three rounds/,
+    /Otherwise use \*Changes required\* for an open or partly fixed blocker, then \*Operator decision needed\* for incomplete coverage/,
     /Only a complete review with no blocking finding or decision pending earns \*No blocking findings\*/,
   ]) assert.match(review, rule);
   const triage = skill("github-issue-triage");
   assert.match(triage, /Never apply `agent:approved` or set or remove `requested`/);
   assert.match(triage, /Plan a `requested` issue within the recorded request/);
   assert.match(triage, /Your plan grants none/);
+});
+
+// Older blocks, including v0.12.0, link to this anchor on main.
+test("older scan links select the installed rules before launch without excusing a missing procedure", () => {
+  const start = read("docs/setup.md").split("### The local security scan\n")[1];
+  assert.ok(start);
+  const beforeLaunch = flat(start.split("`.github/scripts/security-scan-local.mjs`")[0]);
+  assert.match(beforeLaunch, /`kit-manifest.txt` at the kit `ref` recorded in the target's default-branch `.github\/gh-agent-kit.lock`/);
+  assert.match(beforeLaunch, /predates `.github\/gh-agent-kit\/scan-stand-in.md`, follow the installed rules/);
+  assert.match(beforeLaunch, /`docs\/setup.md` at that same revision/);
+  assert.match(beforeLaunch, /lists the procedure but it is missing .*no stand-in is available/);
 });
