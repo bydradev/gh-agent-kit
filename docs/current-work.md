@@ -6,6 +6,12 @@ decisions and when they were made, and anything deliberately not set up yet.
 
 Date each entry, and delete it once it no longer applies.
 
+## Maintainer instructions (2026-12-12)
+
+This repository adopted [gh-repo-bootstrapper v0.29.2](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.29.2).
+The updated review rules, skills and runbook apply to work on the kit
+itself. The files the kit installs in other repositories are unchanged.
+
 ## In progress
 
 ### Where the local scan's command comes from (2026-12-12)
