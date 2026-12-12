@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/bydradev/gh-agent-kit/compare/v0.12.1...v0.12.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* count confirmed job timeouts toward the local scan fallback ([2e6b33e](https://github.com/bydradev/gh-agent-kit/commit/2e6b33e341a1246bfe4a625aec391b2259f56158))
+
 ## [0.12.1](https://github.com/bydradev/gh-agent-kit/compare/v0.12.0...v0.12.1) (2026-12-12)
 
 
