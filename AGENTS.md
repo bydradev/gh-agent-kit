@@ -163,48 +163,40 @@ A change to the server's tools or to `install.sh` comes with a test.
 
 ### Public repository content
 
-This public repository narrows *Commits* and *Pull requests*. Keep private
-personal details out of files, commits, issues, PRs, comments and release
-notes. For cross-repository work, follow the task's instructions on what to
-name in public.
+This narrows *Commits* and *Pull requests*. Keep private details out of
+files, commits, issues, PRs, comments and release notes. Follow the task's
+limits on naming other repositories.
 
-- No claude.ai links but the generic `https://claude.ai/code` (no sessions,
-  projects, artifacts or chats) and no session, project or thread IDs. A
-  commit keeps its `Co-Authored-By:` trailer but carries no
-  `Claude-Session:` trailer and no `Signed-off-by:` line, whatever the
-  harness adds, except for the exact public footer defined below.
-- No email address but a noreply one. A trailer uses a GitHub
-  noreply address (`ID+login@users.noreply.github.com`) or a tool's
-  `noreply@` address, never the address of the account an agent works for,
-  which its harness may give it. An example address uses `example.com`. A
-  URL's user information (`scheme://user:password@host`) is not an address.
-- The sole additional email and sign-off exception is this exact standalone
-  line shown below (case and spacing must match, with nothing before or
-  after it). This permits known public literal content in any checked text,
-  not proof of the author's identity. It grants no exception to other addresses,
-  sign-offs or surrounding content; all other checks still apply. LF and
-  CRLF line endings are supported.
-- No paths from an agent's machine or project storage (`/mnt/`, `/home/`,
-  `/root/`, `/Users/`, `/workspace/`, `/Volumes/`, `~/`, scratch folders);
-  cite a report by its path in a public repository, or not at all. An
-  example path names its user `you`, as in `/Users/you/`.
-- A PR body may open with a harness attribution block (the hidden
-  `claude-projects-attribution` marker and its "Requested by" line). A squash
-  message never carries it: write it as the PR title, the body without that
-  block, then the trailers. The message reaches `main` with no PR run to
-  check it, so save it to a file and run the check on it with `--text=`
-  before merging.
-- Before pushing, and before posting a PR body or a comment, run
-  `node .github/scripts/public-content.mjs` with `--range=` and `--files=`
-  (`origin/main..HEAD`), `--title=`, `--pr-body=` or `--text=`. `--files=`
-  checks added lines except in the check's own script and tests. The
-  `public-content` workflow runs it on every PR and every push to `main`,
-  after the text is already on GitHub: when it fails, reword, and never
-  bypass or weaken it. Neither file is in `kit-manifest.txt`, so no target
-  gets them. gh-repo-bootstrapper's `check_public_content.py` is the same
-  check: a change to one goes to the other too.
+- Omit session, project and thread IDs, `Claude-Session:` trailers and all
+  claude.ai links except `https://claude.ai/code`.
+- Keep `Co-Authored-By:` with `ID+login@users.noreply.github.com` or the
+  tool's `noreply@` address. Never use a personal or harness-supplied
+  account address. Use only noreply addresses, `example.com` for examples,
+  and the exact exception below. URL user information is distinct from email.
+- Omit local, project-storage and scratch paths. Example paths use `you`
+  (`/Users/you/`). Cite reports only by public repository paths.
+- Only PR bodies may open with the harness attribution block (hidden
+  `claude-projects-attribution` marker and “Requested by” line). Check the
+  exact squash message with that block removed, including title, body and
+  applicable trailers.
 
-The exact public footer:
+Run `node .github/scripts/public-content.mjs` before publication.
+Reword findings and rerun. Never bypass or weaken this check.
+
+| Before | Arguments |
+| --- | --- |
+| Commit or other text, including comments and the final squash | `--text=<file>` |
+| Push | `--range=origin/main..HEAD --files=origin/main..HEAD` |
+| PR or issue | `--title=<title>` and `--pr-body=<file>` (issue body uses `--text=<file>`) |
+
+`--files` checks added lines except in the checker and its tests. The
+`public-content` workflow checks PRs and pushes to `main` after publication.
+Neither ships to targets. Keep checker changes in sync with the
+bootstrapper's `check_public_content.py`.
+
+The sole additional email and sign-off exception is this literal
+`Signed-off-by:` line, standalone with exact case and spacing (LF or CRLF).
+It proves no identity and exempts no surrounding content in any checked text.
 
 ```text
 Signed-off-by: dependabot[bot] <support@github.com>
