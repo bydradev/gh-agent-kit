@@ -1504,13 +1504,13 @@ the SHA-256 of the diff between the result's base and head, worked out
 again from the repository, must be the result's. Before any of that, and
 before it prints a launch line, it checks what it trusts against the
 repository rather than the result: the result's repository must be
-`origin`'s and its default branch the one GitHub names, and the command
-must be the copy at the tip of `origin/<default branch>` here, the branch
-as it stands (fetch it first when it may be behind). A result whose base
-is not the default branch is labelled not eligible, whatever reasons it
-records. Those are all it can verify: the rest of the result
-(the reasons it is or is not eligible, the settings, the CLI and the
-findings) is reported by the person who ran it,
+`origin`'s and its default branch the one GitHub names, `origin/<default
+branch>` here must be at the commit GitHub has for it (fetch it first
+otherwise), and the command must be the copy at that commit, the branch
+as it stands. A result whose base is not the default branch is labelled
+not eligible, whatever reasons it records. Those are all it can verify:
+the rest of the result (the other reasons it is or is not eligible, the
+settings, the CLI and the findings) is reported by the person who ran it,
 and the comment says so. It works eligibility out from the reasons the
 result records, not from its `eligible` field. When the default branch's
 copy has changed since the scan, it says to scan again with the current

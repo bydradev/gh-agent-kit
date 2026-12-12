@@ -587,6 +587,35 @@ function readRepository(repo) {
   }
 }
 
+// The repository's default branch and its commit, as GitHub has them now,
+// or null with the reason. GraphQL takes the names as variables, so no
+// branch name goes into a URL.
+function readDefaultBranchTip(repo) {
+  const [owner, name] = repo.split("/");
+  const r = gh([
+    "api",
+    "graphql",
+    "-f",
+    "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }",
+    "-f",
+    `owner=${owner}`,
+    "-f",
+    `name=${name}`,
+  ]);
+  if (r.status !== 0) {
+    warn(`gh could not read ${repo}: ${(r.stderr || "gh is not installed").trim().slice(0, 200)}`);
+    return { tip: null, why: "gh could not read the repository's default branch" };
+  }
+  try {
+    const ref = JSON.parse(r.stdout)?.data?.repository?.defaultBranchRef;
+    if (!isBranch(ref?.name) || !isCommit(ref?.target?.oid))
+      return { tip: null, why: "gh did not name the default branch and its commit" };
+    return { tip: { name: ref.name, oid: ref.target.oid } };
+  } catch {
+    return { tip: null, why: "gh's answer for the default branch was not JSON" };
+  }
+}
+
 // The repository's variables the workflow's vars context would hold for
 // these names (a repository variable wins over an organization one:
 // docs.github.com, "Variables reference", read 2026-12-07), or null with
@@ -3068,7 +3097,7 @@ export function commentBody(result) {
     );
   lines.push(
     "",
-    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository. The rest (what made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
+    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check are the default branch's as GitHub has it, with a base other than that branch never eligible. The rest (what else made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
   );
   if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
   if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);
@@ -3184,12 +3213,12 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(
         `the result's repository ${result.repo} is not origin's, ${originRepo ?? "not a GitHub repository"}; post from a checkout of the repository it scanned`,
       );
-    const { info, why } = readRepository(result.repo);
-    if (!info?.defaultBranch || !isBranch(info.defaultBranch))
+    const { tip, why } = readDefaultBranchTip(result.repo);
+    if (!tip)
       fail(
-        `${why ?? "gh did not name the default branch"}, so the default branch this command trusts cannot be checked; nothing is posted`,
+        `${why}, so the default branch this command trusts cannot be checked; nothing is posted`,
       );
-    const defaultBranch = info.defaultBranch;
+    const defaultBranch = tip.name;
     if (result.default_branch.ref !== defaultBranch)
       fail(
         `the result's default branch ${result.default_branch.ref} is not the repository's, ${defaultBranch}; scan again`,
@@ -3200,6 +3229,10 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       { ok: true },
     );
     if (!defaultTip) fail(`there is no origin/${defaultBranch} here; fetch it and post again`);
+    if (defaultTip !== tip.oid)
+      fail(
+        `origin/${defaultBranch} here is ${defaultTip.slice(0, 12)}, but GitHub's ${defaultBranch} is ${tip.oid.slice(0, 12)}: fetch ${defaultBranch} and post again, so the copy and the check are the branch's as it stands`,
+      );
     // The default branch's copy, as it stands, and the one the scan ran.
     const selfSha = sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
     const tipCopy = selfAt(run, defaultTip);

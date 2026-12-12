@@ -1798,13 +1798,20 @@ function completed(fx, over = {}) {
   };
 }
 
-function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT, pathPrefix = "", repository = {} } = {}) {
+// GitHub's default branch for post: main at origin/main's commit here,
+// unless a test says otherwise.
+const defaultRefRule = (fx, over = {}) => ({
+  match: "^api graphql ",
+  stdout: { data: { repository: { defaultBranchRef: { name: "main", target: { oid: fx.git("rev-parse", "refs/remotes/origin/main") }, ...over } } } },
+});
+
+function runPost(t, fx, resultObj, { args = [], live = {}, env = {}, mergeBase = fx.base, script = SCRIPT, pathPrefix = "", defaultRef = {} } = {}) {
   const dir = tempDir(t);
   const file = path.join(dir, "result.json");
   fs.writeFileSync(file, JSON.stringify(resultObj));
   const gh = stubGh(dir, [
     { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base, ...live } },
-    { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main", ...repository } },
+    defaultRefRule(fx, defaultRef),
     { match: "^api --method GET repos/acme/widgets/compare/", stdout: `${mergeBase}\n` },
     { match: "^api --method POST repos/acme/widgets/issues/7/comments ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
@@ -1834,7 +1841,7 @@ test("post puts one comment on the pull request with what the operator needs to 
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
   // What post checked, and what it takes on the word of whoever ran it.
-  assert.match(body, /checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository\. The rest \(what made it eligible or not, the settings, the CLI and the findings\) is reported by the person who ran it\./);
+  assert.match(body, /checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check are the default branch's as GitHub has it, with a base other than that branch never eligible\. The rest \(what else made it eligible or not, the settings, the CLI and the findings\) is reported by the person who ran it\./);
   const json = body.match(/````json\n([\s\S]*?)\n````/)[1];
   assert.deepEqual(JSON.parse(json).findings, completed(fx).findings);
   // It is never the hosted scan's record.
@@ -1843,7 +1850,9 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.equal(r.status, 0, r.stderr);
   // Reads the repository's default branch and the pull request, then one
   // POST of an issue comment; no check run, no edit of any comment.
-  assert.deepEqual(r.calls.map((c) => c.args.slice(0, 4).join(" ")), ["api --method GET repos/acme/widgets", "pr view 7 --repo", "api --method POST repos/acme/widgets/issues/7/comments"]);
+  assert.deepEqual(r.calls.map((c) => (c.args[1] === "graphql" ? "api graphql" : c.args.slice(0, 4).join(" "))), ["api graphql", "pr view 7 --repo", "api --method POST repos/acme/widgets/issues/7/comments"]);
+  // The repository and branch go to GraphQL as variables, never in a URL.
+  assert.ok(r.calls[0].args.includes("owner=acme") && r.calls[0].args.includes("name=widgets"), JSON.stringify(r.calls[0].args));
   assert.equal(r.posted.length, 1);
   assert.doesNotMatch(JSON.stringify(r.calls), /check-runs|PATCH|statuses/);
   const ineligible = runPost(t, fx, completed(fx, { eligible: false, ineligible: ["--model overrides KIT_SECURITY_MODEL"] }), { args: ["--dry-run"] });
@@ -3158,7 +3167,7 @@ test("the default branch's copy is launched, written outside the checkout, and a
   assert.match(other.stderr, /not the default branch's copy/);
   // Only the repository's default branch is read first: no pull request,
   // no comment.
-  assert.deepEqual(other.calls.map((c) => c.args.slice(0, 4).join(" ")), ["api --method GET repos/acme/widgets"]);
+  assert.deepEqual(other.calls.map((c) => c.args.slice(0, 2).join(" ")), ["api graphql"]);
   // The default branch advanced and changed the command since the scan:
   // post says to scan again. It does so whether the local ref is current or
   // still names the scan's commit, since the documented launch reads the
@@ -3242,7 +3251,7 @@ test("a pull request against another branch runs none of that branch's code and 
   const renamed = runPost(t, fx, completed(fx, { default_branch: { ref: "lookalike", commit: lookalike } }), { args: ["--dry-run"] });
   assert.equal(renamed.status, local.EXIT.INCOMPLETE);
   assert.match(renamed.stderr, /the result's default branch lookalike is not the repository's, main; scan again/);
-  const unreadable = runPost(t, fx, completed(fx), { args: ["--dry-run"], repository: { default_branch: null } });
+  const unreadable = runPost(t, fx, completed(fx), { args: ["--dry-run"], defaultRef: { name: null } });
   assert.equal(unreadable.status, local.EXIT.INCOMPLETE);
   assert.match(unreadable.stderr, /the default branch this command trusts cannot be checked; nothing is posted/);
   // A repository that is not origin's: refused before gh is asked anything,
@@ -3265,8 +3274,13 @@ test("a pull request against another branch runs none of that branch's code and 
   // runs the check as it stands, not the one at the scan's commit.
   fx.git("checkout", "-q", "main");
   fx.commit(".github/scripts/public-content.mjs", "process.exit(5);\n", "the default branch changes its check");
-  fx.git("update-ref", "refs/remotes/origin/main", fx.git("rev-parse", "main"));
   fx.git("checkout", "-q", "feature");
+  // Before origin/main here is fetched, GitHub's tip is ahead of it: post
+  // says to fetch, rather than run the check the branch has replaced.
+  const ahead = runPost(t, fx, completed(fx), { args: ["--dry-run"], defaultRef: { target: { oid: fx.git("rev-parse", "main") } } });
+  assert.equal(ahead.status, local.EXIT.INCOMPLETE, ahead.stdout + ahead.stderr);
+  assert.match(ahead.stderr, /origin\/main here is [0-9a-f]{12}, but GitHub's main is [0-9a-f]{12}: fetch main and post again/);
+  fx.git("update-ref", "refs/remotes/origin/main", fx.git("rev-parse", "main"));
   const moved = runPost(t, fx, completed(fx), { args: ["--dry-run"] });
   assert.equal(moved.status, local.EXIT.INCOMPLETE, moved.stdout + moved.stderr);
   assert.match(moved.stderr, /the default branch's public-content check could not run \(exit 5\)/);
@@ -3372,7 +3386,7 @@ test("an interrupt while post runs says to check the pull request for the commen
   fs.writeFileSync(file, JSON.stringify(completed(fx)));
   const gh = stubGh(dir, [
     { match: "^pr view 7 ", stdout: { state: "OPEN", headRefOid: fx.head, baseRefName: "main", baseRefOid: fx.base } },
-    { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main" } },
+    defaultRefRule(fx),
     { match: "^api --method POST ", stdout: "https://github.com/acme/widgets/pull/7#issuecomment-1\n" },
   ]);
   // gh hangs on the POST, as a slow network does, after the request may
