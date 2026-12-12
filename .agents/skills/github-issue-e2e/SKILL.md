@@ -11,6 +11,12 @@ Take one approved issue to a reviewed, open PR. Follow `AGENTS.md`,
 repository's validation rules. Approval covers only the agreed scope.
 It grants no merge, deployment or unrelated external action.
 
+**Operator waived the issue?** Skip the issue, approval-label and claim
+steps throughout. Use the request for scope and criteria, follow steps
+4–6 for verification, review and readiness (including the hosted scan
+rule), and give the report directly to the operator. Use the `No issue:`
+line in *Work tracking* instead of a closing reference.
+
 ## 1. Check approval
 
 Before claiming, before adding `in-progress`, before opening or readying a

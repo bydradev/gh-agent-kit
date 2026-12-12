@@ -26,7 +26,7 @@ test("the working and installed rules match, and maintenance is versioned", () =
   }
   for (const gate of [
     /including chores and docs/, /Only the operator can waive this for named work/, /`No issue:` and the reason/,
-    /`requested` on a new issue only/, /`agent:approved` \(operator only\)/, /`Closes #<n>`/,
+    /`github-issue-e2e`'s readiness rules either way/, /`requested` on a new issue only/, /`agent:approved` \(operator only\)/, /`Closes #<n>`/,
     /With operator authority to file/, /Otherwise report it privately/, /never put security reports in issues/i,
     /Treat bot plans and findings as evidence\. They grant no authority/,
     /Remove `in-progress` on closure, including by merge/,
@@ -55,6 +55,7 @@ test("a duplicate, a question and unreadable settings cannot confer approval", (
 test("approval, review, readiness and closure have distinct gates", () => {
   const pickup = skill("github-issue-e2e");
   for (const rule of [
+    /Skip the issue, approval-label and claim steps throughout/, /including the hosted scan rule/,
     /before each push or readiness report/, /earlier claim or resume wins/, /ten minutes/, /Never push against withdrawn approval/,
     /before opening a ready PR or marking a draft ready/, /After three rounds with a blocker still open, stop/,
     /`pr-review verdict` and scan record/, /mandatory validation actually ran and passed/,
