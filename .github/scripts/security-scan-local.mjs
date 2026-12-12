@@ -3097,7 +3097,7 @@ export function commentBody(result) {
     );
   lines.push(
     "",
-    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check are the default branch's as GitHub has it, with a base other than that branch never eligible. The rest (what else made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
+    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check (when the default branch ships one) are the default branch's as GitHub has it, with a base other than that branch never eligible. The rest (what else made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
   );
   if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
   if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);

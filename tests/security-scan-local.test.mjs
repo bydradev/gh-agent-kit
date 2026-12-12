@@ -1841,7 +1841,7 @@ test("post puts one comment on the pull request with what the operator needs to 
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
   // What post checked, and what it takes on the word of whoever ran it.
-  assert.match(body, /checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check are the default branch's as GitHub has it, with a base other than that branch never eligible\. The rest \(what else made it eligible or not, the settings, the CLI and the findings\) is reported by the person who ran it\./);
+  assert.match(body, /checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check \(when the default branch ships one\) are the default branch's as GitHub has it, with a base other than that branch never eligible\. The rest \(what else made it eligible or not, the settings, the CLI and the findings\) is reported by the person who ran it\./);
   const json = body.match(/````json\n([\s\S]*?)\n````/)[1];
   assert.deepEqual(JSON.parse(json).findings, completed(fx).findings);
   // It is never the hosted scan's record.
