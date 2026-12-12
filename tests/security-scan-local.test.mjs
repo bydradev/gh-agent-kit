@@ -1920,24 +1920,40 @@ test("the installer ships one stand-in procedure and all entry points route to i
   }
 });
 
+test("a confirmed scan job timeout qualifies a generic stop signal, never an excluded cause", () => {
+  const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+  const attempts = read(".github/gh-agent-kit/scan-stand-in.md").split("## Check both attempts\n")[1].split("\n## ")[0];
+  const text = attempts.replace(/\s+/g, " ");
+  assert.match(text, /Count a timeout only when GitHub annotates that attempt's scan job with "The job has exceeded the maximum execution time"/);
+  assert.match(text, /Exclude a job cancelled by hand or by a newer run, or lost to a confirmed runner shutdown/);
+  assert.match(text, /If several causes appear, every applicable row must say Yes/);
+
+  // Read the shipped decision table, including the column order. The signal
+  // alone must fail, and a timeout must not override a disqualifying cause.
+  const rows = attempts.split("\n").filter((line) => line.startsWith("|"))
+    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+  assert.deepEqual(rows[0], ["Scan job `cause:`", "No confirmed timeout", "Confirmed timeout"]);
+  assert.deepEqual(rows.slice(2), [
+    ["*capacity refusal*, *provider overload or server error*, *rate limit* or *time budget*", "Yes", "Yes"],
+    ["No `cause:`", "No", "Yes"],
+    ["*runner shutdown or cancel*", "No", "Yes"],
+    ["*key or credit*, *turn limit*, *other* or any unknown class", "No", "No"],
+  ]);
+  assert.match(read(".github/workflows/security-scan.yml"), /cause: runner shutdown or cancel/);
+});
+
 test("the stand-in requires two qualifying failures, a supplied key, a trusted launch and an eligible post", () => {
   const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
   const rule = read(".github/gh-agent-kit/scan-stand-in.md").replace(/\s+/g, " ");
-  const [yes, no] = rule.split("- *Key or credit*, *turn limit*, *other* and unknown classes never qualify.");
-  assert.ok(no);
+  const [attempts, safeguards] = rule.split("Exclude all other unclassified failures");
+  assert.ok(safeguards);
   for (const part of [
     /PR must target the default branch/,
     /failed twice to complete on the PR's current head, each time for a qualifying reason/,
     /may rerun the failed hosted scan once to get the second attempt/,
-    /`cause:` of \*capacity refusal\*, \*provider overload or server error\*, \*rate limit\* or \*time budget\* qualifies/,
-    /Without a `cause:`, only a scan job GitHub cancelled at its time limit qualifies/,
-    /"The job has exceeded the maximum execution time"/,
-  ]) assert.match(yes, part);
-  assert.doesNotMatch(yes, /key or credit|turn limit|\bother\b/i);
+  ]) assert.match(attempts, part);
   for (const part of [
-    /`cause:` decides even if the job later times out/,
-    /Exclude a job cancelled by hand or by a newer run/,
-    /Exclude all other unclassified failures/, /a missing key secret/, /a model or effort the pinned CLI cannot use or check/,
+    /a missing key secret/, /a model or effort the pinned CLI cannot use or check/,
     /unreadable model list/, /OpenCode's server failing to start/, /size limit, a refusal for lack of write access, a failed settings job or a moved base/,
     /operator must name the variable or file for this repository's scans/,
     /key merely present in the environment does not count/, /use that key for the configured provider/,
@@ -1950,8 +1966,8 @@ test("the stand-in requires two qualifying failures, a supplied key, a trusted l
     /Any other status means incomplete/, /Verify the posted comment says eligible on that head/,
     /Resolve findings as for a hosted scan/, /check stays red/, /stand-in neither re-runs nor overrides it/,
     /Never bypass a required check/, /Merging needs separate operator authority/, /lapses when the head moves/,
-  ]) assert.match(no, part);
-  assert.doesNotMatch(no, /capacity refusal|provider overload or server error|rate limit|time budget/);
+  ]) assert.match(safeguards, part);
+  assert.doesNotMatch(safeguards, /capacity refusal|provider overload or server error|rate limit|time budget/);
   assert.doesNotMatch(rule, /a stall|nothing re-runs or overrides it/);
   // The classes the rule names are the ones the workflow prints.
   const workflow = read(".github/workflows/security-scan.yml");

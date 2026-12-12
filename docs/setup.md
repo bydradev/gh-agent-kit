@@ -1564,9 +1564,10 @@ scan's record comment, and leaves the `security-scan` check red.
 
 **When it stands in.** Follow the [installed stand-in
 procedure](../.github/gh-agent-kit/scan-stand-in.md) from the target's
-default branch. It gives the qualifying failure classes, operator and
-provider requirements, trusted launch, posting and reporting steps. An
-eligible result alone does not prove that two qualifying attempts failed.
+default branch. Check each attempt against its own scan job annotations.
+Follow the procedure's operator and provider requirements, trusted launch,
+posting and reporting steps. An eligible result alone does not prove that
+two qualifying attempts failed.
 The exception affects readiness reporting only. It never clears a check.
 
 ### Other guards
