@@ -99,22 +99,34 @@ replaces what is between the markers and nothing else. Keep the
 repository's own additions in a subsection of their own after the end
 marker.
 
-The section ends at the next heading of level one or two. Headings and
-markers inside fenced code do not count, and the rest of the file keeps its
-bytes, its mode and a missing final newline. The install writes no block,
-says why on its output and goes on with the rest, when the target has no
-`AGENTS.md` (or a symlink there), not exactly one `## Project specifics`
-heading, markers that are not one start followed by one end, a fenced code
-block left open in the section, or a `### Work tracking` section without
-the markers, pasted by hand from an earlier release. For the last, move the
-repository's own lines to a subsection of their own, delete the section and
-install again. `--check` counts each of these, and an edited block, as a
-change, and so does the weekly update check ([Updates](#updates)).
+A single ordered marker pair suffices for replacement, even if *Project
+specifics* moved or is missing. For first insertion the installer requires
+exactly one `## Project specifics` heading, a closed final fence in that
+section and no unmarked `### Work tracking` heading. The section ends at
+the next level-one or level-two heading. Move any local rules under their
+own subsection and delete the hand-pasted heading and old rules first.
+
+Headings and markers in fenced code do not count. The installer preserves
+other bytes, mode and a missing final newline. A missing or symlinked
+`AGENTS.md`, malformed markers or failed insertion checks skip the block
+with a diagnostic. The rest still installs. Both `--check` and the weekly
+update check report a missing or changed block ([Updates](#updates)).
+
+The installed rules require an issue before implementation, including docs
+and chores, unless the operator explicitly waives it for the named change.
+For the request, approval and claim paths see [Labels](labels.md). The
+operator also controls filing unrelated discoveries. These rules govern
+implementers. Automated reviewers have a separate, limited
+[backlog tool](#issues-the-reviewer-files).
 
 ### Maintaining an installation
 
+Read this section at the installed commit (`ref` in
+`.github/gh-agent-kit.lock`). The default branch may describe a later kit.
+Run `install.sh` only at the operator's request.
+
 - **File ownership.** Change this block and kit-owned workflows, MCP server,
-  skills, the local security scan command and label script upstream in
+  skills, stand-in procedure, local scan command and label script upstream in
   gh-agent-kit, including issue forms when `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
   Each repository owns its [security review instructions](#the-scans-instructions-file).
 - **Workflow pins.** Merge Dependabot bumps through the normal PR process.

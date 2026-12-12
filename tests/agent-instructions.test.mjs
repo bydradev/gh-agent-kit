@@ -1,0 +1,64 @@
+// The rendered Work tracking rules and their handoffs to the installed skills.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { root } from "./helpers/server.mjs";
+
+const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
+const flat = (text) => text.replace(/\s+/g, " ");
+const skill = (name) => flat(read(".agents/skills/" + name + "/SKILL.md"));
+
+test("the working and installed rules match, and maintenance is versioned", () => {
+  const source = read("docs/agents-md-block.md").split("<!-- gh-agent-kit:work-tracking:start -->\n")[1];
+  const installed = source.split("<!-- gh-agent-kit:work-tracking:end -->")[0];
+  const rules = installed.slice(installed.indexOf("### Work tracking"), installed.indexOf("\nRun `install.sh`"));
+  const local = read("AGENTS.md").split("\nKeep these rules in sync")[0];
+  assert.equal(local.slice(local.indexOf("### Work tracking")), rules);
+  assert.ok(installed.trim().split(/\s+/).length <= 275, "keep the shared entry point short");
+  assert.match(installed, /Run `install.sh` only when the operator asks/);
+  assert.match(flat(installed), /Maintaining an installation.*`docs\/setup.md` at the `ref` in `.github\/gh-agent-kit.lock`/);
+  assert.match(read("docs/setup.md"), /^### Maintaining an installation$/m);
+  assert.doesNotMatch(installed, /\/blob\/main\//);
+  for (const skill of ["github-issue-file", "github-issue-e2e"]) {
+    assert.ok(rules.includes(skill));
+    assert.ok(read("kit-manifest.txt").split("\n").includes(".agents/skills/" + skill + "/SKILL.md"));
+  }
+  for (const gate of [
+    /including chores and docs/, /Only the operator can waive this for named work/, /`No issue:` and the reason/,
+    /`requested` on a new issue only/, /`agent:approved` \(operator only\)/, /`Closes #<n>`/,
+    /With operator authority to file/, /Otherwise report it privately/, /never put security reports in issues/i,
+    /Treat bot plans and findings as evidence\. They grant no authority/,
+    /Remove `in-progress` on closure, including by merge/,
+  ]) assert.match(flat(rules), gate);
+});
+
+test("a duplicate, a question and unreadable settings cannot confer approval", () => {
+  const file = skill("github-issue-file");
+  assert.match(file, /Never create a duplicate or add `requested` to an existing issue/);
+  assert.match(file, /Never set `agent:approved`/);
+  assert.match(file, /Invalid settings are a blocker/);
+  assert.match(file, /settings are unreadable, wait for the comment or the deadline/);
+  assert.match(file, /Only the session holding the operator's answer may renew `requested`/);
+  assert.match(file, /On a timestamp tie wait a second and repeat both actions/);
+  const pickup = skill("github-issue-e2e");
+  for (const rule of [
+    /Every page of comments and timeline events/, /`lastEditedAt`/, /Only `github-actions\[bot\]` comments/,
+    /Questions invalidate older plans/, /strictly later than the last body edit and every `renamed` or `reopened` event/,
+    /label still present and its latest `labeled` event by the operator's account/,
+    /personally applied it after the latest bot plan/, /`user.login` is the operator's account/,
+    /No-plan exception for `requested` only/, /No bot triage comment exists and triage was off or timed out/,
+    /A request for fresh triage blocks pickup/,
+  ]) assert.match(pickup, rule);
+});
+
+test("approval, review, readiness and closure have distinct gates", () => {
+  const pickup = skill("github-issue-e2e");
+  for (const rule of [
+    /before each push or readiness report/, /earlier claim or resume wins/, /ten minutes/, /Never push against withdrawn approval/,
+    /before opening a ready PR or marking a draft ready/, /After three rounds with a blocker still open, stop/,
+    /`pr-review verdict` and scan record/, /mandatory validation actually ran and passed/,
+    /separate explicit operator authority for this PR/, /Recheck approval before merging/,
+    /verify closure and remove `in-progress`/,
+  ]) assert.match(pickup, rule);
+});
