@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/bydradev/gh-agent-kit/compare/v0.12.0...v0.12.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* clarify agent authority from issue filing to PR readiness ([232eb2f](https://github.com/bydradev/gh-agent-kit/commit/232eb2fa4bb8cc91791f588a8569451dae9e3279))
+
 ## [0.12.0](https://github.com/bydradev/gh-agent-kit/compare/v0.11.5...v0.12.0) (2026-12-12)
 
 
