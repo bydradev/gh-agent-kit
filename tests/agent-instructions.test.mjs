@@ -9,6 +9,13 @@ const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 const flat = (text) => text.replace(/\s+/g, " ");
 const skill = (name) => flat(read(".agents/skills/" + name + "/SKILL.md"));
 
+test("the README layout points to the complete installation inventory", () => {
+  const files = read("kit-manifest.txt").split("\n").filter((line) => line && !line.startsWith("#"));
+  const layout = flat(read("README.md").split("## Layout\n")[1].split("## ")[0]);
+  assert.ok(layout.includes("[`kit-manifest.txt`](kit-manifest.txt) lists the " + files.length + " files"));
+  assert.ok(layout.includes("(.github/gh-agent-kit/scan-stand-in.md)"));
+});
+
 test("the working and installed rules match, and maintenance is versioned", () => {
   const source = read("docs/agents-md-block.md").split("<!-- gh-agent-kit:work-tracking:start -->\n")[1];
   const installed = source.split("<!-- gh-agent-kit:work-tracking:end -->")[0];

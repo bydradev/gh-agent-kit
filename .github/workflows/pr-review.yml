@@ -2440,18 +2440,15 @@ jobs:
           # above. With no state file (a run that never called pr or a
           # posting tool, or a server from before the file) nothing is
           # known, and nothing is asked. The message gives that step budget
-          # and the minutes left, and does not ask for a hurried report: a
-          # complete review is posted, an incomplete one is finished first,
-          # and only when the steps or time left do not allow that is a
-          # report posted that names what was not read, with the verdict
-          # Changes required when a blocking finding is open and Operator
-          # decision needed otherwise (the operator accepts the unread part
-          # or not). The ask runs under timeout for the time that is left;
-          # only timeout's 10 s kill grace and the CLI's shutdown come out
-          # of the reserve. An attempt that ends in error, runs out of that
-          # time, is closed or reaches the turn limit fails here as the run
-          # above would; a clean one still without a report fails at "Fail
-          # when no review report was posted". Claude Code keeps no session
+          # and the minutes left. If too little remains to finish the
+          # review, list the gaps under Limits and apply the
+          # github-pr-review skill's verdict order. Partial coverage can
+          # never earn a clean verdict. The ask runs under timeout for
+          # the remaining time. Only timeout's 10 s kill grace and the
+          # CLI's shutdown come out of the reserve. An error, timeout,
+          # closure or turn limit still fails the run. A clean exit without
+          # a report fails at "Fail when no review report was posted".
+          # Claude Code keeps no session
           # (--no-session-persistence), so its runner is not asked again.
           state="$RUNNER_TEMP/agent-kit-state.json"
           unreported=$(jq -r '.report == false and (.stale // "") == ""' "$state" 2>/dev/null || echo false)

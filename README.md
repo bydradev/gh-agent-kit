@@ -252,26 +252,12 @@ decisions).
 
 ## Layout
 
-The kit's files sit in this repository at the paths they take in a target,
-so this repository runs them on itself. `kit-manifest.txt` lists these
-nineteen, and `install.sh` copies them:
-
-```text
-.github/workflows/pr-review.yml
-.github/workflows/security-scan.yml
-.github/workflows/issue-triage.yml
-.github/workflows/kit-update-check.yml
-.github/workflows/pr-issue-link.yml
-.github/workflows/rerun-on-runner-shutdown.yml
-.github/scripts/mcp-server.mjs
-.github/scripts/sync-labels.sh
-.github/scripts/security-scan-local.mjs
-.github/ISSUE_TEMPLATE/{bug,task,config}.yml
-.github/security-review-instructions.md   (seed: copied once, then yours)
-.agents/skills/{github-pr-review,github-security-scan}/SKILL.md
-.agents/skills/{github-issue-triage,github-issue-e2e,github-issue-file}/SKILL.md
-.github/gh-agent-kit/LICENSE              (a copy of this repository's LICENSE)
-```
+[`kit-manifest.txt`](kit-manifest.txt) lists the 20 files `install.sh`
+copies, at the same paths the kit uses here. They include the
+[scan stand-in procedure](.github/gh-agent-kit/scan-stand-in.md) and a
+copy of the licence. The installer seeds
+`.github/security-review-instructions.md` only when missing. The target
+owns it afterwards.
 
 With `--issue-forms=own`, the three files in `.github/ISSUE_TEMPLATE/` are
 left out. `install.sh` also writes the block between the markers in
