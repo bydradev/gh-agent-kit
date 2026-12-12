@@ -368,7 +368,8 @@ release to bump from Release Please proposed 0.1.0 as the first release
 (release-please v17.6.0, the version release-please-action v5.0.0 depends
 on, `src/strategies/base.ts`, read 2026-10-27). v0.1.0 was released on
 2026-10-27. Release Please ignores `initial-version` once a release exists,
-so the setting can stay.
+so the setting was removed on 2026-12-12, when the kit adopted
+gh-repo-bootstrapper v0.29.0, whose template does not set it.
 
 Set when it went public, on 2026-10-27:
 
