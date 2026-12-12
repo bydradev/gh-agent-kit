@@ -1283,8 +1283,7 @@ it, and the result says it cannot stand in.
 
 The command needs no other file of the kit. It compares itself with the
 default branch's copy and stops (exit 3), saying how to launch it, when it
-is not that copy; `post` does the same with the default branch commit the
-result records. That check runs after the file has been read, so it
+is not that copy; `post` does the same with the default branch's tip. That check runs after the file has been read, so it
 cannot undo what another copy has already done, and such a copy need not
 check at all: it only catches launching the checkout's or the base's copy
 by mistake. The default branch is trusted as it stands: the kit does not
@@ -1502,26 +1501,30 @@ scanned; when
 the base branch has moved since, it must not have moved the merge base
 with the head (the hosted *Record the completed scan* step's rule); and
 the SHA-256 of the diff between the result's base and head, worked out
-again from the repository, must be the result's. The default branch the
-result names must be the repository's, and its commit on
-`origin/<default branch>` here, since `post` runs that commit's
-public-content check. Those are all it can verify: the rest of the result
+again from the repository, must be the result's. Before any of that, and
+before it prints a launch line, it checks what it trusts against the
+repository rather than the result: the result's repository must be
+`origin`'s and its default branch the one GitHub names, and the command
+must be the copy at the tip of `origin/<default branch>` here, the branch
+as it stands (fetch it first when it may be behind). A result whose base
+is not the default branch is labelled not eligible, whatever reasons it
+records. Those are all it can verify: the rest of the result
 (the reasons it is or is not eligible, the settings, the CLI and the
 findings) is reported by the person who ran it,
 and the comment says so. It works eligibility out from the reasons the
 result records, not from its `eligible` field. When the default branch's
-copy has changed since the scan and the running copy is the current one,
-it says to scan again with the current copy, not only that this is not
-the scan's. It
+copy has changed since the scan, it says to scan again with the current
+copy (and to fetch first when the local ref still holds the scan's), not
+only that this is not the scan's. It
 posts one comment marked as a local scan, saying whether it is eligible (if
 the hosted scan twice failed to complete on this head) and carrying the
 head and base commits, the SHA-256 of the scanned diff, the kit's lock ref
 and the command's SHA-256, the CLI version and checksum, the model and
-effort, the findings and the structured result. It runs the default
-branch's public-content check on the comment first (the hosted scan runs
-the base's, on a runner that holds none of your credentials; here it
-would run on your machine, so never the base's), as the hosted scan does
-for its findings, and posts nothing when the check refuses it or cannot run: the
+effort, the findings and the structured result. It runs the
+public-content check at the default branch's tip on the comment first
+(the hosted scan runs the base's, on a runner that holds none of your
+credentials; here it would run on your machine, so never the base's), as
+the hosted scan does for its findings, and posts nothing when the check refuses it or cannot run: the
 check runs with `PATH` and, only if you set it in your environment, the
 `PRIVATE_REPO_NAMES` the hosted scan takes from a secret, so supply it
 locally when the repository's check reads it. A result too long for one

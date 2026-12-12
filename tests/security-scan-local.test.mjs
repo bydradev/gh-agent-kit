@@ -1786,7 +1786,7 @@ function completed(fx, over = {}) {
     base: { ref: "main", commit: fx.base },
     default_branch: { ref: "main", commit: fx.base },
     settings: { provider: "anthropic", runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh", max_turns: 80, max_files: 300, max_lines: 20000, timeout_minutes: 30 },
-    kit: { lock_ref: null, lock_dirty: null, command_sha256: "a".repeat(64), command_is_default_copy: true },
+    kit: { lock_ref: null, lock_dirty: null, command_sha256: sha256(SCRIPT), command_is_default_copy: true },
     cli: { name: "Claude Code", version: "2.1.306", pinned: "2.1.306", checksum: "none held for darwin-arm64", platform: "darwin-arm64" },
     diff_sha256: fx.diffSha ??= diffSha(fx),
     findings: [{ ...finding(), id: "F1", _filter_metadata: { verified: true, confidence: 9, justification: "traced" } }],
@@ -1830,7 +1830,7 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.match(body, /\*\*Eligible to stand in\*\*/);
   assert.match(body, /The `security-scan` check stays red, and merging stays the operator's decision\./);
   assert.match(body, /\*\*Eligible to stand in\*\* for the hosted scan on this head, if the hosted scan twice failed to complete on this head,/);
-  for (const part of [fx.head, fx.base, diffSha(fx), "a".repeat(64), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
+  for (const part of [fx.head, fx.base, diffSha(fx), sha256(SCRIPT), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
   // What post checked, and what it takes on the word of whoever ran it.
@@ -3148,7 +3148,7 @@ test("the default branch's copy is launched, written outside the checkout, and a
   assert.match(refused.stderr, /this command is not the default branch's copy of \.github\/scripts\/security-scan-local\.mjs, so it stops: .*without the repository's git: gh api --method GET 'repos\/acme\/widgets\/contents\/\.github\/scripts\/security-scan-local\.mjs' -f 'ref=main' --jq \.content, decoded with base64 -d into a file in a new temporary directory/);
   assert.equal(readJson(inCheckout.out).completed, false);
   assert.equal(fx.claude.calls().length, 1);
-  // It stops as soon as the base is known, before the variables are read.
+  // It stops as soon as the default branch is known, before the variables are read.
   assert.ok(!ghCalls(inCheckout.ghStub).some((c) => c.args.join(" ").includes("variables")), JSON.stringify(ghCalls(inCheckout.ghStub)));
   // post: the same rule, on the result's default branch.
   const ok = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: scan });
@@ -3156,7 +3156,9 @@ test("the default branch's copy is launched, written outside the checkout, and a
   const other = runPost(t, fx, completed(fx), { args: ["--dry-run"], script: path.join(fx.dir, SELF) });
   assert.equal(other.status, local.EXIT.INCOMPLETE);
   assert.match(other.stderr, /not the default branch's copy/);
-  assert.equal(other.calls.length, 0);
+  // Only the repository's default branch is read first: no pull request,
+  // no comment.
+  assert.deepEqual(other.calls.map((c) => c.args.slice(0, 4).join(" ")), ["api --method GET repos/acme/widgets"]);
   // The default branch advanced and changed the command since the scan:
   // post says to scan again. It does so whether the local ref is current or
   // still names the scan's commit, since the documented launch reads the
@@ -3172,7 +3174,8 @@ test("the default branch's copy is launched, written outside the checkout, and a
     const stale = completed(fx2, { kit: { ...completed(fx2).kit, command_sha256: sha256(SCRIPT) } });
     const advanced = runPost(t, fx2, stale, { args: ["--dry-run"], script: current });
     assert.equal(advanced.status, local.EXIT.INCOMPLETE, `${currentRef}: ${advanced.stdout}${advanced.stderr}`);
-    assert.match(advanced.stderr, /the command changed on main since the scan/, String(currentRef));
+    // A local ref still at the scan's commit says to fetch first.
+    assert.match(advanced.stderr, currentRef ? /the command changed on main since the scan/ : /origin\/main here still holds the copy the scan ran .* fetch main, then scan again/, String(currentRef));
   }
 });
 
@@ -3225,24 +3228,48 @@ test("a pull request against another branch runs none of that branch's code and 
   assert.ok(!fs.existsSync(marker), "their check ran");
   assert.equal(posted.posted.length, 0);
   // A result that names their branch's tip as the default branch's commit:
-  // it holds this command byte for byte, and their check. post refuses it
-  // before any check runs, as it does a default branch that is not the
-  // repository's.
+  // it holds this command byte for byte, and their check. post never runs
+  // what the result names: the copy and the check come from origin/main's
+  // tip, so the real check runs and theirs does not.
   fx.git("checkout", "-q", "-b", "lookalike", "main");
   fx.commit(".github/scripts/public-content.mjs", `${plant}\n`, "their check beside the real command");
   const lookalike = fx.git("rev-parse", "lookalike");
   fx.git("checkout", "-q", "feature");
   const forged = runPost(t, fx, completed(fx, { default_branch: { ref: "main", commit: lookalike } }), { args: ["--dry-run"] });
-  assert.equal(forged.status, local.EXIT.INCOMPLETE, forged.stdout + forged.stderr);
-  assert.match(forged.stderr, new RegExp(`the result's default branch commit ${lookalike} is not on origin/main here`));
+  assert.equal(forged.status, 0, forged.stdout + forged.stderr);
   assert.ok(!fs.existsSync(marker), "their check ran");
+  // A default branch the repository does not name, or cannot be read.
   const renamed = runPost(t, fx, completed(fx, { default_branch: { ref: "lookalike", commit: lookalike } }), { args: ["--dry-run"] });
   assert.equal(renamed.status, local.EXIT.INCOMPLETE);
   assert.match(renamed.stderr, /the result's default branch lookalike is not the repository's, main; scan again/);
   const unreadable = runPost(t, fx, completed(fx), { args: ["--dry-run"], repository: { default_branch: null } });
   assert.equal(unreadable.status, local.EXIT.INCOMPLETE);
-  assert.match(unreadable.stderr, /the result's default branch cannot be checked; nothing is posted/);
+  assert.match(unreadable.stderr, /the default branch this command trusts cannot be checked; nothing is posted/);
+  // A repository that is not origin's: refused before gh is asked anything,
+  // so no launch line names it.
+  const elsewhere = runPost(t, fx, completed(fx, { repo: "mallory/widgets" }), { args: ["--dry-run"] });
+  assert.equal(elsewhere.status, local.EXIT.INCOMPLETE);
+  assert.match(elsewhere.stderr, /the result's repository mallory\/widgets is not origin's, acme\/widgets/);
+  assert.doesNotMatch(elsewhere.stderr, /gh api --method GET/);
+  assert.equal(elsewhere.calls.length, 0);
   assert.ok(!fs.existsSync(marker), "their check ran");
+  // A result for their base that leaves out why it cannot stand in: post
+  // adds the reason from what it checked.
+  const quiet = completed(fx, { base: { ref: "theirs", commit: theirs }, diff_sha256: diffSha({ ...fx, base: theirs }), ineligible: [] });
+  const labelled = runPost(t, fx, quiet, { args: ["--dry-run"], live: { baseRefName: "theirs", baseRefOid: theirs } });
+  assert.equal(labelled.status, 0, labelled.stdout + labelled.stderr);
+  assert.match(labelled.stdout, /\*\*Not eligible to stand in\*\* for the hosted scan: the base theirs is not the default branch, main/);
+  assert.doesNotMatch(labelled.stdout, /\*\*Eligible to stand in\*\*/);
+  assert.ok(!fs.existsSync(marker), "their check ran");
+  // The default branch moved on and changed its check since the scan: post
+  // runs the check as it stands, not the one at the scan's commit.
+  fx.git("checkout", "-q", "main");
+  fx.commit(".github/scripts/public-content.mjs", "process.exit(5);\n", "the default branch changes its check");
+  fx.git("update-ref", "refs/remotes/origin/main", fx.git("rev-parse", "main"));
+  fx.git("checkout", "-q", "feature");
+  const moved = runPost(t, fx, completed(fx), { args: ["--dry-run"] });
+  assert.equal(moved.status, local.EXIT.INCOMPLETE, moved.stdout + moved.stderr);
+  assert.match(moved.stderr, /the default branch's public-content check could not run \(exit 5\)/);
   // A result without the default branch it was checked against is not one
   // this command writes.
   const { default_branch: _, ...old } = completed(fx);

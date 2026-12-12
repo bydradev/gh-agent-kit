@@ -3172,60 +3172,50 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     // says what to check, then finally removes the working files. The
     // signal handler runs only after post has returned.
     const run = scratchRepo(repoDir, work);
-    // The default branch's copy, as the scan is.
-    const trusted = result.default_branch;
-    let own = false;
-    try {
-      own = isSelf(run, trusted.commit);
-    } catch {
-      fail("the result's default branch commit is not in this repository; fetch it and post again");
-    }
-    if (!own) {
-      // The running copy may be the current default branch's, not the
-      // scan's: say so when that branch has changed the command since,
-      // rather than only that this is not the scan's copy.
-      const selfSha = sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
-      const current = git(
-        repoDir,
-        ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${trusted.ref}^{commit}`],
-        { ok: true },
+    // What this command trusts comes from the repository, never from the
+    // result file alone, before anything the result names is printed as a
+    // command or run: the repository is origin's, its default branch is the
+    // one GitHub names, and the copy and the public-content check are
+    // those at that branch's tip as origin's ref holds it here.
+    const originRepo = repoFromUrl(
+      git(repoDir, ["config", "--get", "remote.origin.url"], { ok: true }) ?? "",
+    );
+    if (!originRepo || originRepo.toLowerCase() !== result.repo.toLowerCase())
+      fail(
+        `the result's repository ${result.repo} is not origin's, ${originRepo ?? "not a GitHub repository"}; post from a checkout of the repository it scanned`,
       );
-      let currentCopy = null;
-      try {
-        currentCopy = current ? selfAt(run, current) : null;
-      } catch {
-        currentCopy = null;
-      }
-      const recorded = result.kit?.command_sha256;
-      if (recorded && recorded !== selfSha && (currentCopy === selfSha || currentCopy === recorded))
-        fail(
-          `the command changed on ${trusted.ref} since the scan (the scan ran ${String(recorded).slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with a freshly fetched copy. ${notDefaultCopy(result.repo, trusted.ref)}`,
-        );
-      fail(notDefaultCopy(result.repo, trusted.ref));
-    }
-    // The result names the default branch, but only the repository can
-    // vouch for it: the branch must be the repository's default, and the
-    // commit on it as this repository's origin ref holds it. Otherwise a
-    // result could name a commit on any branch, holding this command's
-    // bytes and its own public-content check, which post would then run.
     const { info, why } = readRepository(result.repo);
-    if (!info?.defaultBranch)
+    if (!info?.defaultBranch || !isBranch(info.defaultBranch))
       fail(
-        `${why ?? "gh did not name the default branch"}, so the result's default branch cannot be checked; nothing is posted`,
+        `${why ?? "gh did not name the default branch"}, so the default branch this command trusts cannot be checked; nothing is posted`,
       );
-    if (info.defaultBranch !== trusted.ref)
+    const defaultBranch = info.defaultBranch;
+    if (result.default_branch.ref !== defaultBranch)
       fail(
-        `the result's default branch ${trusted.ref} is not the repository's, ${info.defaultBranch}; scan again`,
+        `the result's default branch ${result.default_branch.ref} is not the repository's, ${defaultBranch}; scan again`,
       );
     const defaultTip = git(
       repoDir,
-      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${trusted.ref}^{commit}`],
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${defaultBranch}^{commit}`],
       { ok: true },
     );
-    if (!defaultTip) fail(`there is no origin/${trusted.ref} here; fetch it and post again`);
-    if (run(["merge-base", "--is-ancestor", trusted.commit, defaultTip], { ok: true }) === null)
+    if (!defaultTip) fail(`there is no origin/${defaultBranch} here; fetch it and post again`);
+    // The default branch's copy, as it stands, and the one the scan ran.
+    const selfSha = sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
+    const tipCopy = selfAt(run, defaultTip);
+    const recorded = result.kit?.command_sha256;
+    if (tipCopy !== selfSha) {
+      if (recorded && recorded !== selfSha && tipCopy === recorded)
+        fail(
+          `origin/${defaultBranch} here still holds the copy the scan ran (${String(recorded).slice(0, 12)}), not this one (${selfSha.slice(0, 12)}): fetch ${defaultBranch}, then scan again with its copy. ${notDefaultCopy(result.repo, defaultBranch)}`,
+        );
       fail(
-        `the result's default branch commit ${trusted.commit} is not on origin/${trusted.ref} here; fetch ${trusted.ref} and post again, or scan again`,
+        `${notDefaultCopy(result.repo, defaultBranch)}. If origin/${defaultBranch} here is older than GitHub's, fetch it first`,
+      );
+    }
+    if (recorded !== selfSha)
+      fail(
+        `the command changed on ${defaultBranch} since the scan (the scan ran ${String(recorded ?? "an unrecorded copy").slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with this copy`,
       );
     const r = gh([
       "pr",
@@ -3293,11 +3283,23 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(
         `the result's diff SHA-256 is not that of the diff between its base and head (${diff}), so it is not posted`,
       );
+    // The branch rule, from what post has checked, not only from the
+    // reasons the result records: a base other than the default branch
+    // stands in for nothing.
+    if (
+      result.base.ref !== defaultBranch &&
+      !result.ineligible.some((r) =>
+        r.startsWith(`the base ${result.base.ref} is not the default branch`),
+      )
+    )
+      result.ineligible.push(
+        `the base ${result.base.ref} is not the default branch, ${defaultBranch}, so it stands in for no hosted scan`,
+      );
     const body = commentBody(result);
     // The default branch's public-content check, as the hosted scan holds
     // its text: run here, so from the branch this command trusts, never
     // the base's, which any writer can make.
-    const check = publicContentCheck({ run, base: trusted.commit, text: body, env });
+    const check = publicContentCheck({ run, base: defaultTip, text: body, env });
     if (check.status === 1)
       fail(
         `the default branch's public-content check found in the comment ${check.kinds.join("; ")}, so it is not posted (the text stays in the result file)`,
