@@ -61,10 +61,9 @@ The installed files are Apache-2.0. A copy of the licence is one of them,
 gives its recipients the copy the licence's section 4 asks for without
 further work; the lock's `source` names this repository.
 
-The Bug and Task forms tell a reporter not to file a security issue there
-and to follow the repository's security policy instead, so a public target
-should have one: a `SECURITY.md`, or private vulnerability reporting
-turned on.
+The Bug and Task forms direct security reports to a private channel.
+Document one for public repositories, for example in `SECURITY.md`.
+If none is listed, reporters should ask for one without sharing details.
 
 A repository with issue forms of its own can keep them:
 
@@ -1054,7 +1053,7 @@ offers named tools:
 
 | Run | Reads | Writes |
 | --- | --- | --- |
-| Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for non-security findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`); a security-relevant finding outside the pull request's scope is not posted; the repository's private vulnerability reporting is the route for it. All refused once the pull request changes under the run (closed, back in draft, retargeted, a new head, or a base move that changes its diff); the server, not the model, writes the report's reviewed lines, and the workflow, not the model, then sets the verdict check |
+| Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for non-security findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`); a security-relevant finding outside the pull request's scope is not posted; the report carries only a generic notice for the operator. All refused once the pull request changes under the run (closed, back in draft, retargeted, a new head, or a base move that changes its diff); the server, not the model, writes the report's reviewed lines, and the workflow, not the model, then sets the verdict check |
 | Triage (one issue) | The issue, its comments, other issues and pull requests, repository metadata; a comment on the issue, another issue, or the title of an issue or pull request it lists, by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld, and a pull request by such an author never counts as closing the issue | Named label moves on that issue (never `agent:approved` or `requested`), one comment |
 | Sweep | The list of eligible issues the workflow computed | One `issue-triage` dispatch per listed issue, on the current branch, queued by the server and started after the model's run by a job of its own that runs no model, which checks each issue's state again first; besides the re-run listener ([A run whose runner shut down](#a-run-whose-runner-shut-down)), it is the only job with `actions: write`. A sweep cancelled before that job starts none, and the next sweep lists them again. When the job fails to start some, leave them to the next sweep, or start each that still needs triage by hand on the sweep's branch (`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`, as the error spells out) rather than re-running the job, which would start every queued issue again and cancel the runs already going |
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
@@ -1068,6 +1067,13 @@ To retain filing on upgrade, record that permission there for the automated
 reviewer. This is a rule for the reviewer. It does not change workflow
 permissions or disable the server's `file_issue` tool. The PR updating the
 skill is reviewed under the base's previous rules.
+
+An unrelated security matter stays private even when issue filing is
+authorized. The automated reviewer has no private channel. Its only
+output for that finding is a generic operator notice. In a private
+session, use the trusted base's reporting instructions if available.
+Otherwise ask the operator privately how to proceed. File a private
+report only if asked.
 
 An issue the reviewer files is opened by `github-actions[bot]`. The
 triage workflow needs an issue's author to have write access before a
