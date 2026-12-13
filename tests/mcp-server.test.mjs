@@ -77,6 +77,8 @@ test("tools/list names every review tool and an unknown tool is an error", async
     assert.ok(names.includes(name), name);
   const fileIssue = list.result.tools.find((x) => x.name === "file_issue");
   assert.match(fileIssue.description, /Never use it for a security-relevant finding/);
+  assert.match(fileIssue.description, /generic operator notice/);
+  assert.doesNotMatch(fileIssue.description, /SECURITY\.md|private vulnerability reporting/);
   const r = await server.call("no_such_tool");
   assert.ok(r.rpcError);
 });
