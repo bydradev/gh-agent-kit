@@ -1068,12 +1068,14 @@ reviewer. This is a rule for the reviewer. It does not change workflow
 permissions or disable the server's `file_issue` tool. The PR updating the
 skill is reviewed under the base's previous rules.
 
-An unrelated security matter stays private even when issue filing is
-authorized. The automated reviewer has no private channel. Its only
-output for that finding is a generic operator notice. In a private
-session, use the trusted base's reporting instructions if available.
-Otherwise ask the operator privately how to proceed. File a private
-report only if asked.
+For an unrelated security matter, the automated reviewer has no private
+channel. It posts only a generic operator notice, even with filing authority.
+
+An agent working privately with the operator follows
+[`github-issue-file`](../.agents/skills/github-issue-file/SKILL.md).
+It points to the private route documented on the trusted base or asks
+the operator privately if none is documented. It sends a private report
+only at the operator's request.
 
 An issue the reviewer files is opened by `github-actions[bot]`. The
 triage workflow needs an issue's author to have write access before a
