@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.3](https://github.com/bydradev/gh-agent-kit/compare/v0.12.2...v0.12.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* avoid assuming a private reporting channel exists ([08f9b15](https://github.com/bydradev/gh-agent-kit/commit/08f9b156db84514f7c261b0422ca08480e267501))
+
 ## [0.12.2](https://github.com/bydradev/gh-agent-kit/compare/v0.12.1...v0.12.2) (2026-12-12)
 
 
