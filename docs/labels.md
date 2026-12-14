@@ -69,7 +69,7 @@ the issue and stays until the issue closes or is sent back to the bot.
   PR opened, "Closes #n"   needs-operator (claim released; the comment asks)
         │
         ▼ PR merged
-  verify closure and remove in-progress
+  verify closure, remove in-progress and confirm absence
 ```
 
 Side paths:
@@ -130,4 +130,5 @@ recorded request sets scope. A claim adds `in-progress` and leaves approval
 in place. Keep it while the ready PR is open and approval holds. A late
 reset still requires handover on both the issue and PR. Whoever closes
 the issue must remove `in-progress`, including after a closing PR merges.
-The kit has no close-event cleanup.
+Read the issue again to confirm the label is absent. The kit has no
+close-event cleanup.

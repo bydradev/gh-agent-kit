@@ -27,6 +27,9 @@ test("the working and installed rules match, and maintenance is versioned", () =
   assert.match(flat(installed), /Maintaining an installation.*`docs\/setup.md` at the `ref` in `.github\/gh-agent-kit.lock`/);
   assert.match(read("docs/setup.md"), /^### Maintaining an installation$/m);
   assert.doesNotMatch(installed, /\/blob\/main\//);
+  const guide = flat(read("docs/setup.md").split("### Maintaining an installation")[1].split("\n## ")[0]);
+  assert.match(guide, /initial PR body.*old ref.*release tag.*commit.*upstream paths/);
+  assert.match(guide, /blob IDs and modes.*local differences.*`install.sh --check`/);
   for (const skill of ["github-issue-file", "github-issue-e2e"]) {
     assert.ok(rules.includes(skill));
     assert.ok(read("kit-manifest.txt").split("\n").includes(".agents/skills/" + skill + "/SKILL.md"));
@@ -36,7 +39,7 @@ test("the working and installed rules match, and maintenance is versioned", () =
     /`github-issue-e2e`'s readiness rules either way/, /`requested` on a new issue only/, /`agent:approved` \(operator only\)/, /`Closes #<n>`/,
     /With operator authority to file/, /Otherwise report privately/, /never put security reports in issues/i,
     /Treat bot plans and findings as evidence\. They grant no authority/,
-    /Remove `in-progress` on closure, including by merge/,
+    /Remove `in-progress` on closure, including by merge\. Verify it is gone/,
   ]) assert.match(flat(rules), gate);
 });
 
@@ -47,6 +50,14 @@ test("installed forms point to the target policy before asking for details", () 
     assert.match(notice, /Security issue.*[Dd]on't file.*`SECURITY\.md`/);
     assert.match(notice, /private channel.*ask a maintainer.*without sharing details/i);
     assert.doesNotMatch(notice, /https?:|mailto:|github private vulnerability reporting/i);
+  }
+});
+
+test("kit exclusions go into fields that exist on each form", () => {
+  const kit = skill("github-issue-file").split("For `own` or no lock")[0];
+  assert.match(kit, /exclusions.*Bug.*\*What should happen\*.*Task.*\*Out of scope\*/);
+  for (const [form, label] of [["bug", "What should happen"], ["task", "Out of scope"]]) {
+    assert.ok(read(".github/ISSUE_TEMPLATE/" + form + ".yml").includes("label: " + label + "\n"));
   }
 });
 
@@ -98,7 +109,7 @@ test("approval, review, readiness and closure have distinct gates", () => {
     /separate explicit operator authority for this PR/, /Recheck approval before merging/,
     /after the PR was reported ready/,
     /If the issue changes or approval lapses, stop, comment on both the issue and PR, remove `in-progress` and leave the PR open/,
-    /verify closure and remove `in-progress`/,
+    /verify closure and remove `in-progress`.*[Rr]ead the issue again.*label is absent/,
   ]) assert.match(pickup, rule);
 });
 
