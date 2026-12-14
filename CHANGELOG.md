@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.4](https://github.com/bydradev/gh-agent-kit/compare/v0.12.3...v0.12.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* consult the trusted security policy before directing private reports ([defc916](https://github.com/bydradev/gh-agent-kit/commit/defc916bcadcac15a1bb76fbd2e8b5dcd6f12e48))
+
 ## [0.12.3](https://github.com/bydradev/gh-agent-kit/compare/v0.12.2...v0.12.3) (2026-12-13)
 
 
