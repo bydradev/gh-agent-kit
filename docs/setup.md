@@ -61,8 +61,8 @@ The installed files are Apache-2.0. A copy of the licence is one of them,
 gives its recipients the copy the licence's section 4 asks for without
 further work; the lock's `source` names this repository.
 
-The Bug and Task forms direct security reports to a private channel.
-Document it in `SECURITY.md` on the default branch. In a private repository,
+The Bug and Task forms point to your repository’s `SECURITY.md`.
+Document a private channel there on the default branch. In a private repository,
 direct collaborators to contact the owner privately. For a public repository,
 verify [GitHub private reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately)
 is enabled before relying on it (checked 2026-12-14). Revisit the policy
@@ -1932,13 +1932,12 @@ any workflow change.
 
 ## The scan's instructions file
 
-The `github-security-scan` skill sends the scanner, and the verification,
-to `.github/security-review-instructions.md` for repository-specific focus,
-read from the base branch like the skill and `AGENTS.md`. `install.sh` seeds
-a generic copy when the target has none and never overwrites one: replace
-its bullets with the *Code review rules* of your `AGENTS.md`, the things a
-security reviewer of this repository should look at first. Without the file
-the scanner works from the skill and `AGENTS.md` alone and says nothing.
+`install.sh` adds `.github/security-review-instructions.md` only when
+missing. The repository owns it. Keep local priorities there and shared
+rules in `github-security-scan`. Both scan and verification read the skill,
+`AGENTS.md` (including *Code review rules*) and the local file from the
+base branch. If the file is absent, both use the skill and `AGENTS.md`
+without warning.
 
 ## The lock file
 
