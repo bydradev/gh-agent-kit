@@ -40,6 +40,16 @@ test("the working and installed rules match, and maintenance is versioned", () =
   ]) assert.match(flat(rules), gate);
 });
 
+test("installed forms point to the target policy before asking for details", () => {
+  for (const form of ["bug", "task"]) {
+    const notice = read(".github/ISSUE_TEMPLATE/" + form + ".yml").split(/\n  - type: /)[1];
+    assert.match(notice, /^markdown\n/);
+    assert.match(notice, /Security issue.*[Dd]on't file.*`SECURITY\.md`/);
+    assert.match(notice, /private channel.*ask a maintainer.*without sharing details/i);
+    assert.doesNotMatch(notice, /https?:|mailto:|github private vulnerability reporting/i);
+  }
+});
+
 test("private reports follow the trusted policy and require operator authority", () => {
   const routing = skill("github-issue-file").split("## 2.")[0];
   assert.match(routing, /trusted base's `SECURITY.md`/);

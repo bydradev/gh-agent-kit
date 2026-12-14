@@ -1,6 +1,4 @@
-Repository-specific security focus, derived from the Code review rules in
-AGENTS.md. Replace these bullets with the ones that matter in this
-repository; the scanner reads this file as its first focus.
+# Security review
 
 - Secrets stay out of source, logs, command-line arguments and workflow
   output; a token reaches only the process that needs it.
