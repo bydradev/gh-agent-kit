@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.6](https://github.com/bydradev/gh-agent-kit/compare/v0.12.5...v0.12.6) (2026-12-14)
+
+
+### Bug Fixes
+
+* keep custom issue forms’ fields when filing by CLI or API ([895688d](https://github.com/bydradev/gh-agent-kit/commit/895688d0e0a49fb5b54810af457851bbf2bbd6ab))
+
 ## [0.12.5](https://github.com/bydradev/gh-agent-kit/compare/v0.12.4...v0.12.5) (2026-12-14)
 
 
