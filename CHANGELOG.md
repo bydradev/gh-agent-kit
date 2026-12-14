@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.7](https://github.com/bydradev/gh-agent-kit/compare/v0.12.6...v0.12.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* clarify issue filing, closure and kit update evidence ([5f4154f](https://github.com/bydradev/gh-agent-kit/commit/5f4154f8a1f3c9866a88652b84c47253707a424f))
+
 ## [0.12.6](https://github.com/bydradev/gh-agent-kit/compare/v0.12.5...v0.12.6) (2026-12-14)
 
 
