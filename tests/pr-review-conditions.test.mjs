@@ -325,17 +325,32 @@ test("the evaluator reads expressions as GitHub does", () => {
   assert.equal(runs("Success()", { status: "failure" }), false);
 });
 
-test("a push cancels an in-flight review only when it cannot be the one that skips", () => {
+test("a push can cancel settings work even when it waits for review", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
+  const settings = text.slice(text.indexOf("\n  settings:\n"), text.indexOf("\n  review:\n"));
+  const cond = settings.match(/cancel-in-progress: (.*)/)[1];
+  for (const mode of ["", "open", "push"]) {
+    const run = (action) => runs(cond, { github: { event: { action } }, vars: { KIT_REVIEW_MODE: mode } });
+    assert.equal(run("synchronize"), true);
+    assert.equal(run("edited"), false);
+  }
+});
+
+test("only the push variable requests cancellation on synchronize in valid enabled modes", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
   const main = text.slice(text.indexOf("\n  review:\n"));
   const cond = main.match(/cancel-in-progress: (.*)/)[1];
-  const run = (action, mode) =>
-    runs(cond, { github: { event: { action } }, vars: { KIT_REVIEW_MODE: mode } });
-  // Open mode, or a mode only in the settings file, may skip on a push.
-  assert.equal(run("synchronize", "open"), false);
-  assert.equal(run("synchronize", ""), false);
-  // Push mode always reviews the new head, so it cancels as before.
-  assert.equal(run("synchronize", "push"), true);
-  assert.equal(run("opened", "open"), true);
-  assert.equal(run("edited", "push"), false);
+  for (const result of ["success", "skipped"]) {
+    const run = (action, mode) =>
+      runs(cond, {
+        github: { event: { action } },
+        vars: { KIT_REVIEW_MODE: mode, KIT_REVIEW_TIMEOUT_MINUTES: result === "skipped" ? "30" : "" },
+        needs: { settings: { result, outputs: result === "skipped" ? {} : { KIT_REVIEW_MODE: mode || "push" } } },
+      });
+    assert.equal(run("synchronize", "open"), false);
+    assert.equal(run("synchronize", ""), false); // File-only push, even when settings resolved it.
+    assert.equal(run("synchronize", "push"), true);
+    assert.equal(run("opened", "open"), true);
+    assert.equal(run("edited", "push"), false);
+  }
 });
