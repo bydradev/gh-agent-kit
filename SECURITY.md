@@ -20,7 +20,8 @@ the release that fixes it and names that release.
 
 ## Handling reports
 
-A proof of concept and a suggested fix are welcome in the private advisory.
+Include a proof of concept in the private advisory only when needed to
+reproduce and confirm the report. Suggested fixes are welcome there.
 A merged fix follows [CONTRIBUTING.md](CONTRIBUTING.md). The maintainer
 provides updates in the advisory until the report is fixed or declined,
 with no guaranteed response time.
