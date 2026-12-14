@@ -50,6 +50,17 @@ test("installed forms point to the target policy before asking for details", () 
   }
 });
 
+test("custom forms keep their fields when kit headings are absent", () => {
+  const file = skill("github-issue-file");
+  const form = file.split("For `own` or no lock")[1].split("## 5.")[0];
+  assert.match(form, /attributes\.label` in order.*needs-triage/);
+  assert.match(form, /field mappings in `AGENTS\.md`.*closest existing field/);
+  assert.match(form, /Never add kit headings/);
+  assert.match(form, /Direct request only.*### Operator request/);
+  assert.match(file.split("For `own` or no lock")[0], /For kit forms, list related issues under \*References\*/);
+  assert.match(form, /\*Outcome\*, \*What happens\* or the local equivalent/);
+});
+
 test("private reports follow the trusted policy and require operator authority", () => {
   const routing = skill("github-issue-file").split("## 2.")[0];
   assert.match(routing, /trusted base's `SECURITY.md`/);
