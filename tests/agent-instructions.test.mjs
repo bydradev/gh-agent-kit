@@ -28,7 +28,7 @@ test("the working and installed rules match, and maintenance is versioned", () =
   assert.match(read("docs/setup.md"), /^### Maintaining an installation$/m);
   assert.doesNotMatch(installed, /\/blob\/main\//);
   const guide = flat(read("docs/setup.md").split("### Maintaining an installation")[1].split("\n## ")[0]);
-  assert.match(guide, /initial PR body.*old ref.*release tag.*commit.*upstream paths/);
+  assert.match(guide, /initial body of each kit update PR.*old ref.*release tag.*commit.*upstream paths/);
   assert.match(guide, /blob IDs and modes.*local differences.*`install.sh --check`/);
   for (const skill of ["github-issue-file", "github-issue-e2e"]) {
     assert.ok(rules.includes(skill));

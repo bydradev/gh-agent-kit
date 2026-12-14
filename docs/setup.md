@@ -137,8 +137,8 @@ Run `install.sh` only at the operator's request.
   Each repository owns its [security review instructions](#the-scans-instructions-file).
 - **Workflow pins.** Merge Dependabot bumps through the normal PR process.
   The next [kit update](#updates) restores the release's pins.
-- **Update evidence.** In the initial PR body, give reviewers enough to
-  check the update offline. Include the old ref, release tag and full commit,
+- **Update evidence.** In the initial body of each kit update PR, include
+  enough for offline review. Give the old ref, release tag and full commit,
   a release summary and all changed upstream paths. Compare changed installed
   files with the tag by Git blob IDs and modes. Explain lock and managed
   block changes, ownership exceptions and local differences. Report the
@@ -420,10 +420,11 @@ and no key is spent either way.
 
 A push can cancel an older settings job. For eligible pushes with valid
 settings, only the repository variable `KIT_REVIEW_MODE=push` requests
-cancellation of a running review. File-only
-`push` waits, even when the settings job resolved it. This holds with or
-without the timeout variable. Edits and pushes in `open` mode may skip
-after waiting. Check the report and verdict for the commit under review.
+cancellation of a running review. If only `.github/gh-agent-kit.yml` sets
+`KIT_REVIEW_MODE` to `push`, the new review waits, even when the settings
+job resolved the mode. This holds with or without the timeout variable.
+Edits and pushes in `open` mode may skip after waiting. Check the report
+and verdict for the commit under review.
 
 ## 4. Merge the install pull request
 
