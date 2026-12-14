@@ -387,8 +387,7 @@ Set when it went public, on 2026-10-27:
 
 - branch protection on `main`: the `validate-title`, `tests` and
   `public-content` checks, conversation resolution, and admins included;
-- private vulnerability reporting, which `SECURITY.md` names as the only
-  reporting channel;
+- private vulnerability reporting on GitHub,
 - gh-repo-bootstrapper's `bootstrap.py --configure-only`: the Actions
   policy, with fork pull request approval for all outside contributors,
   secret scanning, push protection and CodeQL default setup (Dependabot
