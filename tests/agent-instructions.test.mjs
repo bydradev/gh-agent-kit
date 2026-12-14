@@ -40,6 +40,14 @@ test("the working and installed rules match, and maintenance is versioned", () =
   ]) assert.match(flat(rules), gate);
 });
 
+test("private reports follow the trusted policy and require operator authority", () => {
+  const routing = skill("github-issue-file").split("## 2.")[0];
+  assert.match(routing, /trusted base's `SECURITY.md`/);
+  assert.match(routing, /If the policy is missing, check other reporting guidance on that base/);
+  assert.match(routing, /ask the operator privately without disclosing details/);
+  assert.match(routing, /Send a private report only at the operator's explicit request/);
+});
+
 test("a duplicate, a question and unreadable settings cannot confer approval", () => {
   const file = skill("github-issue-file");
   assert.match(file, /Never create a duplicate or add `requested` to an existing issue/);

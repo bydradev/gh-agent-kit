@@ -62,8 +62,12 @@ gives its recipients the copy the licence's section 4 asks for without
 further work; the lock's `source` names this repository.
 
 The Bug and Task forms direct security reports to a private channel.
-Document one for public repositories, for example in `SECURITY.md`.
-If none is listed, reporters should ask for one without sharing details.
+Document it in `SECURITY.md` on the default branch. In a private repository,
+direct collaborators to contact the owner privately. For a public repository,
+verify [GitHub private reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately)
+is enabled before relying on it (checked 2026-12-14). Revisit the policy
+when visibility changes. The installer leaves it alone. If the channel
+is unclear, ask privately without sharing details.
 
 A repository with issue forms of its own can keep them:
 
@@ -1073,8 +1077,9 @@ channel. It posts only a generic operator notice, even with filing authority.
 
 An agent working privately with the operator follows
 [`github-issue-file`](../.agents/skills/github-issue-file/SKILL.md).
-It points to the private route documented on the trusted base or asks
-the operator privately if none is documented. It sends a private report
+It checks `SECURITY.md` on the trusted base first, then other guidance
+there if the policy is absent. It asks the operator privately if the
+route is unclear, inconsistent or unavailable. It sends a private report
 only at the operator's request.
 
 An issue the reviewer files is opened by `github-actions[bot]`. The
