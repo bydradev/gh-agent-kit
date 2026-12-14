@@ -57,7 +57,8 @@ test("custom forms keep their fields when kit headings are absent", () => {
   assert.match(form, /field mappings in `AGENTS\.md`.*closest existing field/);
   assert.match(form, /Never add kit headings/);
   assert.match(form, /Direct request only.*### Operator request/);
-  assert.doesNotMatch(file, /List related issues under \*References\*\./);
+  assert.match(file.split("For `own` or no lock")[0], /For kit forms, list related issues under \*References\*/);
+  assert.match(form, /\*Outcome\*, \*What happens\* or the local equivalent/);
 });
 
 test("private reports follow the trusted policy and require operator authority", () => {

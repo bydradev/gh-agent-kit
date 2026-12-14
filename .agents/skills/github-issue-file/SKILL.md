@@ -48,6 +48,8 @@ The CLI and API skip forms. Reproduce the headings and labels in
 | Bug | something behaves wrongly | What happens, What should happen, Steps to reproduce, References, Severity you expect | `needs-triage`, `bug` |
 | Task | feature, chore or docs | Outcome, Acceptance criteria, References, Out of scope, Size | `needs-triage` |
 
+For kit forms, list related issues under *References*.
+
 For `own` or no lock, choose by `name` and `description` among the
 repository's forms (exclude `config.yml`). Use each non-Markdown field's
 `attributes.label` in order and the form's `labels`. Always include
