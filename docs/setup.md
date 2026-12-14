@@ -84,12 +84,15 @@ without the option, and the update check leaves the kit's forms out;
 An installer from a release without the option ignores the choice and
 writes the kit's forms, so update such a target from a release that has
 it.
-Triage does not need the kit's forms: a new issue starts it whether or not
-its form adds `needs-triage`. The `github-issue-file` skill reads the lock
-and has an agent file with your forms' headings and labels; if a field of
-yours stands in for the kit's *Acceptance criteria* or *What should
-happen*, say which in a subsection of your own after the *Work tracking*
-block.
+
+When triage is enabled, eligible new issues enter triage even if the form
+omits `needs-triage`. Agents filing by CLI or API always include it.
+`github-issue-file` uses your form's headings and labels. Map kit fields
+in `AGENTS.md` after the *Work tracking* block. For example, a bug's
+*Expected* under *What happened?* can serve as *What should happen*.
+A feature's *Proposed behaviour* can hold *Acceptance criteria*.
+Use the closest existing field for other details, such as links under
+*Additional context* when there is no *References* field.
 
 ### The Work tracking block
 

@@ -35,7 +35,7 @@ the issue and stays until the issue closes or is sent back to the bot.
 
 | Label | Meaning | Set by | Removed by |
 | --- | --- | --- | --- |
-| `needs-triage` | Waiting for the triage bot | The issue forms; the operator, to ask for a fresh plan or to vouch for an issue `github-actions[bot]` opened | The bot, when it has posted its triage |
+| `needs-triage` | Waiting for the triage bot | The kit forms and agents filing issues, including with custom forms. The operator can request a fresh plan or vouch for an issue opened by `github-actions[bot]` | The bot, when it has posted its triage |
 | `triaged` | Assessed and planned by the bot; stays while `in-progress` is added | The bot | The bot, when it swaps it for `needs-operator` or re-triages; nobody else needs to |
 | `needs-operator` | A question or decision only the operator can answer | The bot, instead of `triaged`; an agent that hands an issue back with a question (its comment asks it); `kit-update-check`, on its update notice; the reviewer's `file_issue`, on each issue it files | The operator, by answering and re-applying `needs-triage` (or, after an agent's question, by answering and removing it); the bot, when a re-triage plans the issue; `kit-update-check` closes its notice once the copy is current. On an issue `file_issue` filed (author `github-actions[bot]`), the operator adds `needs-triage` to vouch for its text and have it planned, or closes it |
 | `in-progress` | An agent has claimed the issue; the claim comment names it | The agent | The agent on handover, the bot on reopen, or whoever closes the issue, including by merging its PR |
