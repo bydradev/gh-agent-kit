@@ -49,9 +49,9 @@ jobs:
   # so this job reads both, checks each value and passes them on.
   settings:
     name: pr-review settings
-    # A group of its own, with the review job's cancel rule: a newer run
-    # cancels an older one still reading its settings, so the older one's
-    # review job never starts after the newer one's and cancels it.
+    # In this group every event except an edit requests cancellation of
+    # older settings work. This keeps a slow settings read from starting
+    # a stale review. The review group has its own rule for pushes.
     concurrency:
       group: pr-review-settings-${{ github.event.pull_request.number || github.event.inputs.pr }}
       cancel-in-progress: ${{ github.event.action != 'edited' }}

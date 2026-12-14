@@ -418,8 +418,9 @@ One difference: such an edit by an actor without write access is now
 skipped instead of refused, as the scan already did; nothing is reviewed
 and no key is spent either way.
 
-For an eligible push to a PR, only the repository variable
-`KIT_REVIEW_MODE=push` requests cancellation of a running review. File-only
+A push can cancel an older settings job. For eligible pushes with valid
+settings, only the repository variable `KIT_REVIEW_MODE=push` requests
+cancellation of a running review. File-only
 `push` waits, even when the settings job resolved it. This holds with or
 without the timeout variable. Edits and pushes in `open` mode may skip
 after waiting. Check the report and verdict for the commit under review.

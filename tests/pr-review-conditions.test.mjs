@@ -325,6 +325,17 @@ test("the evaluator reads expressions as GitHub does", () => {
   assert.equal(runs("Success()", { status: "failure" }), false);
 });
 
+test("a push can cancel settings work even when it waits for review", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
+  const settings = text.slice(text.indexOf("\n  settings:\n"), text.indexOf("\n  review:\n"));
+  const cond = settings.match(/cancel-in-progress: (.*)/)[1];
+  for (const mode of ["", "open", "push"]) {
+    const run = (action) => runs(cond, { github: { event: { action } }, vars: { KIT_REVIEW_MODE: mode } });
+    assert.equal(run("synchronize"), true);
+    assert.equal(run("edited"), false);
+  }
+});
+
 test("only the push variable requests cancellation on synchronize in valid enabled modes", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/pr-review.yml"), "utf8");
   const main = text.slice(text.indexOf("\n  review:\n"));
