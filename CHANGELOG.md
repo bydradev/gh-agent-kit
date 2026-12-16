@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.9](https://github.com/bydradev/gh-agent-kit/compare/v0.12.8...v0.12.9) (2026-12-16)
+
+
+### Bug Fixes
+
+* **issue-triage:** refuse to install the MCP server through a symlink ([33a65b6](https://github.com/bydradev/gh-agent-kit/commit/33a65b61f2d813448c190cc99a65295b71b5a395))
+* **issue-triage:** remove the checkout's symlinks on either runner ([5de0051](https://github.com/bydradev/gh-agent-kit/commit/5de0051b2b769ed2afb9879c75a8ebb59ce818f1))
+
 ## [0.12.8](https://github.com/bydradev/gh-agent-kit/compare/v0.12.7...v0.12.8) (2026-12-16)
 
 
