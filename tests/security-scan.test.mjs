@@ -223,6 +223,25 @@ test("the scan's rules come from the base, and no CLAUDE.md is left to load", (t
     assert.ok(!fs.existsSync(path.join(repo.dir, gone)), gone);
 });
 
+// Git applies the working tree's .gitattributes on checkout, and that is
+// the head's: without the base's, a head could re-encode the base's rules
+// so the scanner reads none of them.
+test("a head's .gitattributes cannot re-encode or convert the restored rules", (t) => {
+  const repo = rulesRepo(t);
+  repo.commit(
+    ".gitattributes",
+    "AGENTS.md working-tree-encoding=UTF-16LE\n*.md text eol=crlf\n",
+    "head attributes",
+  );
+  const step = runStep(repo.dir, rulesScript, { BASE: "main", GH_TOKEN: "x" });
+  assert.equal(step.status, 0, step.stderr);
+  const read = (f) => fs.readFileSync(path.join(repo.dir, f), "utf8");
+  assert.equal(read("AGENTS.md"), "base rules\n");
+  assert.equal(read("sub/AGENTS.md"), "base sub rules\n");
+  assert.equal(read(".agents/skills/github-security-scan/SKILL.md"), "base scan skill\n");
+  assert.equal(read(".agents/skills/review-guidelines/SKILL.md"), "base guidelines\n");
+});
+
 test("a base that ships scan instructions keeps its own copy", (t) => {
   const repo = gitRepo(t);
   repo.commit(".github/security-review-instructions.md", "base instructions\n", "instructions");
