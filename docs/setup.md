@@ -1687,7 +1687,9 @@ The workflows also:
 - remove every symlink from triage's checkout too, on either runner,
   before the model starts. Triage checks out the branch it runs on, which
   takes write access to change, so this is defence in depth: a link there
-  cannot lead the bot's reads to a runner file, such as the token file. A
+  cannot lead the bot's reads to a runner file, such as the token file,
+  and a run refuses to install its MCP server through a linked
+  `.github`, `.github/scripts` or `mcp-server.mjs`, as the review does. A
   file committed as a symlink, such as an `AGENTS.md` linked to another
   file, is then unreadable to triage, as to the review and the scan, so
   commit the file itself;
