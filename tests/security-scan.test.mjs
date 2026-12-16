@@ -351,6 +351,32 @@ test("the limits step counts a rename's lines, not its paths", (t) => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
+// The scanner's diff takes .gitattributes from the base, so the count of
+// its lines does too: a head that marks its files -diff gets no numstat
+// counts for them from its own attributes, and would pass a diff past the
+// limit to the scanner.
+test("the limits step counts with the base's .gitattributes, not the head's", (t) => {
+  const repo = gitRepo(t);
+  const base = repo.commit("a.txt", "a\n", "base");
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.commit(".gitattributes", "*.js -diff\n", "hide js");
+  repo.commit("big.js", "1\n2\n3\n4\n5\n", "big");
+  repo.git("update-ref", "refs/remotes/origin/main", base);
+  // The event's counts are under the limit (as when the base moved since
+  // the event); the checkout's diff, read as the scanner reads it, is not.
+  const r = runStep(repo.dir, limitsScript, {
+    BASE: "main",
+    CHANGED: "2",
+    ADDED: "1",
+    DELETED: "0",
+    KIT_SECURITY_MAX_FILES: "300",
+    KIT_SECURITY_MAX_LINES: "3",
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::the checkout's diff against main has +2 files and 6 changed lines/);
+  oneError(r.stdout);
+});
+
 test("every symlink in the checkout is removed, a directory link inside it too", (t) => {
   const repo = gitRepo(t);
   repo.commit("a.txt", "a\n", "base");

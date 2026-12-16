@@ -1687,7 +1687,8 @@ The workflows also:
   (300 files or 20,000 lines), or lower limits the repository set, and when
   GitHub cut the diff or the checkout shows fewer changed files than the
   pull request reports, and for the scan when the checkout's own diff
-  against the base is beyond those limits (files without a text
+  against the base, counted with the base's `.gitattributes` as the
+  scanner's diff is written, is beyond those limits (files without a text
   diff are the exception above: passed unread and named in the record);
 - fail the run when the model ended in error or posted no report, so a
   skipped review never shows as a green check, unless the pull request
