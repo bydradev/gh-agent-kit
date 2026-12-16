@@ -69,6 +69,40 @@ test("the tools step gives a triage run its tools and a sweep only the dispatch 
   }
 });
 
+// Root copies the server from the checkout before the checkout's symlinks
+// are removed, so a link on its path is refused and nothing is installed.
+test("the tools step refuses to install the server through a symlink", (t) => {
+  for (const linked of [".github", ".github/scripts", ".github/scripts/mcp-server.mjs"]) {
+    const dir = tempDir(t);
+    const outside = tempDir(t);
+    fs.mkdirSync(path.join(outside, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(outside, "scripts/mcp-server.mjs"), "// elsewhere\n");
+    fs.writeFileSync(path.join(outside, "secret"), "token\n");
+    if (linked === ".github") fs.symlinkSync(outside, path.join(dir, ".github"));
+    else {
+      fs.mkdirSync(path.join(dir, ".github"), { recursive: true });
+      if (linked === ".github/scripts") fs.symlinkSync(path.join(outside, "scripts"), path.join(dir, ".github/scripts"));
+      else {
+        fs.mkdirSync(path.join(dir, ".github/scripts"));
+        fs.symlinkSync(path.join(outside, "secret"), path.join(dir, ".github/scripts/mcp-server.mjs"));
+      }
+    }
+    const sudo = sudoStub(t);
+    const githubEnv = path.join(dir, "github-env");
+    fs.writeFileSync(githubEnv, "");
+    const r = runStep(dir, stepScript(FILE, "Scope the bot's tools to this run"), {
+      PATH: `${sudo.bin}${path.delimiter}${process.env.PATH}`,
+      ISSUE: "8",
+      GITHUB_ENV: githubEnv,
+      RUNNER_TEMP: "/rt",
+      GITHUB_WORKSPACE: "/w",
+    });
+    assert.equal(r.status, 1, linked);
+    assert.match(r.stdout, new RegExp(`^::error::${linked.replace(/\./g, "\\.")} is a symlink; the triage server is not installed through one$`, "m"));
+    assert.deepEqual(fs.readdirSync(sudo.installed), [], linked);
+  }
+});
+
 const DAY = 86400 * 1000;
 const ago = (days) => new Date(Date.now() - days * DAY).toISOString().replace(/\.\d+Z$/, "Z");
 

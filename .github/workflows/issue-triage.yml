@@ -876,6 +876,15 @@ jobs:
           echo "DISPATCH_LOG=$RUNNER_TEMP/dispatched" >> "$GITHUB_ENV"
           echo "DISPATCH_QUEUE=$RUNNER_TEMP/dispatch-queue" >> "$GITHUB_ENV"
           echo "ELIGIBLE_ISSUES=$RUNNER_TEMP/eligible-issues" >> "$GITHUB_ENV"
+          # Root copies the server out of the checkout, before "Remove the
+          # checkout's symlinks" runs, so a link there would copy whatever
+          # it leads to, as pr-review.yml's restore step says.
+          for p in .github .github/scripts .github/scripts/mcp-server.mjs; do
+            if [ -L "$p" ]; then
+              echo "::error::$p is a symlink; the triage server is not installed through one"
+              exit 1
+            fi
+          done
           sudo install -d -o root -g root -m 0755 /opt/agent-kit
           sudo install -o root -g root -m 0755 .github/scripts/mcp-server.mjs /opt/agent-kit/mcp-server.mjs
           # The model gets no Bash, no file-writing tool, no network tool,
