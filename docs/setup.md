@@ -1166,7 +1166,10 @@ run's log ([Public repository content](#public-repository-content)).
 Before the scan, every `CLAUDE.md` and `CLAUDE.local.md` in the checkout is
 removed, so Claude Code loads no project memory (and no file a `CLAUDE.md`
 imports) from the head, and the skill has the scanner read the base's
-`AGENTS.md` files itself; every symlink is removed too, so a link the head
+`AGENTS.md` files itself, which the job restores in the checkout with the
+scan skill, `review-guidelines` and any instructions file (the base's
+`.gitattributes` apply to the restored files, not the pull request's);
+every symlink is removed too, so a link the head
 commits cannot lead the model's reads to a runner file; the change to the
 link is still in the diff. The scan treats
 [repository review skills](#repository-review-skills) as pull request
