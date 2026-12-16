@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.8](https://github.com/bydradev/gh-agent-kit/compare/v0.12.7...v0.12.8) (2026-12-16)
+
+
+### Bug Fixes
+
+* **security-scan:** count the diff's lines with the base's .gitattributes ([58ce571](https://github.com/bydradev/gh-agent-kit/commit/58ce571194f8970e6e6b3c033c8b2fa5f77b46cd))
+* **security-scan:** count the local scan's diff with the base's .gitattributes ([45320a1](https://github.com/bydradev/gh-agent-kit/commit/45320a146c681a47190173c5f658ae41c00b3163))
+* **security-scan:** restore the base's rules with the base's .gitattributes ([1885163](https://github.com/bydradev/gh-agent-kit/commit/188516323b3837ffd4bdb48d659214a03a9631b4))
+
 ## [0.12.7](https://github.com/bydradev/gh-agent-kit/compare/v0.12.6...v0.12.7) (2026-12-14)
 
 
