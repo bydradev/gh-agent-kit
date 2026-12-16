@@ -448,8 +448,51 @@ test("issue-triage.yml: the checkout's OpenCode configuration goes before OpenCo
   }
 });
 
-test("issue-triage.yml: before OpenCode runs, .git and the symlinks leave the checkout", (t) => {
-  const NAME = "Hide .git and the checkout's symlinks from OpenCode";
+// Either runner's read tool follows a symlink, so every run removes the
+// checkout's symlinks before the model starts; on OpenCode .git then
+// moves out too.
+test("issue-triage.yml: before either runner runs, the checkout's symlinks are removed", (t) => {
+  const NAME = "Remove the checkout's symlinks";
+  assert.equal(stepIf(NAME), "steps.gate.outputs.skip != 'true'");
+  const dir = tempDir(t);
+  const work = path.join(dir, "checkout");
+  fs.mkdirSync(path.join(work, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".git", "config"), "[core]\n");
+  // A link under .git is git's own, and stays.
+  fs.symlinkSync("config", path.join(work, ".git", "config-link"));
+  fs.mkdirSync(path.join(work, ".claude", "skills"), { recursive: true });
+  fs.mkdirSync(path.join(work, ".agents", "skills", "triage"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".agents", "skills", "triage", "SKILL.md"), "skill\n");
+  fs.symlinkSync("../../.agents/skills/triage", path.join(work, ".claude", "skills", "triage"));
+  fs.symlinkSync("/proc/self/environ", path.join(work, "environ"));
+  fs.symlinkSync("../runner-temp/gh-token", path.join(work, "notes"));
+  const script = path.join(dir, "step.sh");
+  fs.writeFileSync(script, stepScript(FILE, NAME));
+  const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", script], {
+    cwd: work,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: dir },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const link of ["environ", "notes", ".claude/skills/triage"]) {
+    assert.throws(() => fs.lstatSync(path.join(work, link)), { code: "ENOENT" }, link);
+  }
+  assert.ok(fs.lstatSync(path.join(work, ".git", "config-link")).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(work, ".git", "config"), "utf8"), "[core]\n");
+  assert.equal(fs.readFileSync(path.join(work, ".agents", "skills", "triage", "SKILL.md"), "utf8"), "skill\n");
+  assert.match(r.stdout, /^removed a symlink: \.\/environ$/m);
+  assert.match(r.stdout, /^removed a symlink: \.\/notes$/m);
+  // It comes before either runner first runs, and before .git moves.
+  const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
+  const at = (name) => text.indexOf(`- name: ${name}\n`);
+  for (const later of ["Run the triage", "Hide .git from OpenCode", "Run the triage on OpenCode"]) {
+    assert.notEqual(at(later), -1, later);
+    assert.ok(at(NAME) < at(later), `${NAME} before ${later}`);
+  }
+});
+
+test("issue-triage.yml: before OpenCode runs, .git leaves the checkout", (t) => {
+  const NAME = "Hide .git from OpenCode";
   assert.equal(
     stepIf(NAME),
     "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'",
@@ -460,11 +503,7 @@ test("issue-triage.yml: before OpenCode runs, .git and the symlinks leave the ch
   const work = path.join(dir, "checkout");
   fs.mkdirSync(path.join(work, ".git"), { recursive: true });
   fs.writeFileSync(path.join(work, ".git", "config"), "[core]\n");
-  fs.mkdirSync(path.join(work, ".claude", "skills"), { recursive: true });
-  fs.mkdirSync(path.join(work, ".agents", "skills", "triage"), { recursive: true });
-  fs.writeFileSync(path.join(work, ".agents", "skills", "triage", "SKILL.md"), "skill\n");
-  fs.symlinkSync("../../.agents/skills/triage", path.join(work, ".claude", "skills", "triage"));
-  fs.symlinkSync("/proc/self/environ", path.join(work, "environ"));
+  fs.writeFileSync(path.join(work, "README.md"), "readme\n");
   const script = path.join(dir, "step.sh");
   fs.writeFileSync(script, stepScript(FILE, NAME));
   const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", script], {
@@ -475,11 +514,7 @@ test("issue-triage.yml: before OpenCode runs, .git and the symlinks leave the ch
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.ok(!fs.existsSync(path.join(work, ".git")));
   assert.equal(fs.readFileSync(path.join(temp, "checkout-git", "config"), "utf8"), "[core]\n");
-  for (const link of ["environ", ".claude/skills/triage"]) {
-    assert.throws(() => fs.lstatSync(path.join(work, link)), { code: "ENOENT" }, link);
-  }
-  assert.equal(fs.readFileSync(path.join(work, ".agents", "skills", "triage", "SKILL.md"), "utf8"), "skill\n");
-  assert.match(r.stdout, /^removed a symlink: \.\/environ$/m);
+  assert.equal(fs.readFileSync(path.join(work, "README.md"), "utf8"), "readme\n");
   // It comes before OpenCode first runs.
   const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
   assert.ok(text.indexOf(`- name: ${NAME}\n`) < text.indexOf("- name: Run the triage on OpenCode\n"));
@@ -725,7 +760,7 @@ test("issue-triage.yml: .git comes back after the run, whether or not it succeed
     assert.notEqual(i, -1, name);
     return i;
   };
-  const order = ["Hide .git and the checkout's symlinks from OpenCode", "Run the triage on OpenCode", NAME, "Remove the token file"];
+  const order = ["Hide .git from OpenCode", "Run the triage on OpenCode", NAME, "Remove the token file"];
   for (let i = 1; i < order.length; i++) assert.ok(at(order[i - 1]) < at(order[i]), `${order[i - 1]} before ${order[i]}`);
   // No step between the move and the return calls git.
   const between = text.slice(at(order[0]), at(NAME));
