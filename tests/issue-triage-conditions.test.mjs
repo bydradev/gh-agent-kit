@@ -112,6 +112,8 @@ test("the gate runs for one issue, and the steps after it unless it skipped", ()
   const gated = [
     { uses: "actions/checkout@" },
     { step: "Scope the bot's tools to this run" },
+    // Both runners' reads follow a symlink: every run removes them.
+    { step: "Remove the checkout's symlinks" },
     { step: "Install the default branch's public-content check" },
     { step: "Write the model's settings and the MCP server's configuration" },
     { step: "Record when the run started" },
@@ -129,7 +131,7 @@ test("each runner installs and runs only its own CLI, unless the gate skipped", 
   const opencode = [
     "Remove the checkout's OpenCode configuration",
     "Install OpenCode",
-    "Hide .git and the checkout's symlinks from OpenCode",
+    "Hide .git from OpenCode",
     "Run the triage on OpenCode",
   ];
   for (const step of [...claude, ...opencode]) {
