@@ -1366,7 +1366,8 @@ and `--head` choose others; with `--pr` the base is the pull request's.
 (the checkout must already hold them), and a result from it cannot stand
 in.
 It follows the workflow step by step: it fetches the base from `origin`,
-refuses a diff past the scan's limits, writes the head into a temporary
+refuses a diff past the scan's limits (counted with the base's
+`.gitattributes`), writes the head into a temporary
 directory with no `.git`, removes every `CLAUDE.md` and `CLAUDE.local.md`,
 every symlink and the Claude Code and OpenCode configuration the head
 carries, restores every `AGENTS.md`, the scan and `review-guidelines`
