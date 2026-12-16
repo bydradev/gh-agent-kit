@@ -98,7 +98,10 @@ test("the tools step refuses to install the server through a symlink", (t) => {
       GITHUB_WORKSPACE: "/w",
     });
     assert.equal(r.status, 1, linked);
-    assert.match(r.stdout, new RegExp(`^::error::${linked.replace(/\./g, "\\.")} is a symlink; the triage server is not installed through one$`, "m"));
+    assert.ok(
+      r.stdout.split("\n").includes(`::error::${linked} is a symlink; the triage server is not installed through one`),
+      r.stdout,
+    );
     assert.deepEqual(fs.readdirSync(sudo.installed), [], linked);
   }
 });
