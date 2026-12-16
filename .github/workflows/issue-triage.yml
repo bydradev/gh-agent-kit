@@ -1413,16 +1413,17 @@ jobs:
           sudo install -o root -g root -m 0755 "$RUNNER_TEMP/opencode-release/opencode" /opt/agent-kit/opencode
           rm -rf -- "$RUNNER_TEMP/opencode.tar.gz" "$RUNNER_TEMP/opencode-release"
           HOME="$RUNNER_TEMP" OPENCODE_DISABLE_AUTOUPDATE=1 /opt/agent-kit/opencode --version
-      # Claude Code's Read follows a symlink, and its read rules check the
-      # path asked for rather than where it leads, so a link in the
-      # checkout could lead the model's reads to a runner file (the token
-      # file, a process's environment). OpenCode's read tool follows one
-      # too. The checkout is the branch the run started on, which takes
+      # Either runner's read tool follows a symlink, so a link in the
+      # checkout could lead the model's reads to a runner file outside it
+      # (the token file, a process's environment). A link that resolves
+      # inside the checkout is no guard: a directory link a few levels up,
+      # followed by "..", leaves it on disk while the path still reads as
+      # inside. So every symlink is removed, as the review and the scan do,
+      # and a file committed as a symlink (a linked AGENTS.md, say) is not
+      # read. The checkout is the branch the run started on, which takes
       # write access to change, and a dispatch on another branch runs that
       # branch's own workflow, so this is defence in depth rather than a
-      # boundary; it holds the triage to the same rule as the review and
-      # the scan, on either runner. .git stays (OpenCode's step below moves
-      # it out).
+      # boundary. .git stays (OpenCode's step below moves it out).
       - name: Remove the checkout's symlinks
         if: steps.gate.outputs.skip != 'true'
         run: |

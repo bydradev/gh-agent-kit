@@ -1687,7 +1687,10 @@ The workflows also:
 - remove every symlink from triage's checkout too, on either runner,
   before the model starts. Triage checks out the branch it runs on, which
   takes write access to change, so this is defence in depth: a link there
-  cannot lead the bot's reads to a runner file, such as the token file;
+  cannot lead the bot's reads to a runner file, such as the token file. A
+  file committed as a symlink, such as an `AGENTS.md` linked to another
+  file, is then unreadable to triage, as to the review and the scan, so
+  commit the file itself;
 - refuse pull requests a run could not read whole: at GitHub's diff limits
   (300 files or 20,000 lines), or lower limits the repository set, and when
   GitHub cut the diff or the checkout shows fewer changed files than the
