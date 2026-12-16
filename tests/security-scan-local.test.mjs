@@ -2214,6 +2214,23 @@ test("an AGENTS.md the base keeps in a .claude directory is the base's copy, alo
   assert.equal(tree["sub/.claude/AGENTS.md"], "base nested claude rules\n");
 });
 
+// The limits count the diff as the workflow's limits step does, with the
+// base's .gitattributes: a file the base marks -diff counts no lines (it
+// passes unread, as on a runner), and one the head marks -diff still does.
+test("the limits count the diff's lines with the base's .gitattributes", (t) => {
+  const repo = gitRepo(t);
+  repo.commit(".gitattributes", "*.js -diff\n", "base attributes");
+  const base = repo.commit("a.txt", "a\n", "base");
+  repo.git("checkout", "-q", "-b", "feature");
+  const baseHidden = repo.commit("big.js", "1\n2\n3\n4\n5\n", "base-hidden");
+  const limits = (head) =>
+    local.checkLimits({ run: local.scratchRepo(repo.dir, tempDir(t)), base, head, maxFiles: 300, maxLines: 3 });
+  assert.deepEqual(limits(baseHidden), { count: 1, lines: 0 });
+  repo.commit(".gitattributes", "*.js -diff\n*.txt -diff\n", "head attributes");
+  const headHidden = repo.commit("big.txt", "1\n2\n3\n4\n5\n", "head-hidden");
+  assert.throws(() => limits(headHidden), (e) => e instanceof local.Incomplete && /has 3 files and 6 changed lines/.test(e.message));
+});
+
 test("the prepared checkout is checked against the base before any CLI starts", (t) => {
   const fx = fixture(t, { instructions: true });
   const work = tempDir(t);
