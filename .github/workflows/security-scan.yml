@@ -979,7 +979,10 @@ jobs:
                 [ -L "$dir" ] && rm -f -- "$dir"
               done
               rm -rf -- "$f"
-              git checkout "origin/$BASE" -- "$f"
+              # The base's .gitattributes, not the head's, so a head cannot
+              # re-encode or convert the restored bytes on checkout
+              # (--attr-source needs git 2.41, as the scan's diff steps do).
+              git --attr-source="origin/$BASE" checkout "origin/$BASE" -- "$f"
             fi
           done
           git ls-files -z -- 'AGENTS.md' '*/AGENTS.md' | while IFS= read -r -d '' f; do
