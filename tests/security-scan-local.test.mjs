@@ -48,7 +48,7 @@ exec /bin/sleep 0.05
 // after the answer's stderrParts (hex, one write each) and stderr text, if
 // it has them, leaving a helper that holds stderr open for `linger`
 // seconds, if it says so.
-function claudeStub(dir, version = "2.1.306") {
+function claudeStub(dir, version = "2.1.352") {
   const spec = path.join(dir, "claude-answers.json");
   const log = path.join(dir, "claude-calls.jsonl");
   const counter = path.join(dir, "claude-asked");
@@ -122,7 +122,7 @@ const pinsWorkflow = (claude, opencode) => `jobs:
     steps:
       - name: Install Claude Code
         env:
-          VERSION: 2.1.306
+          VERSION: 2.1.352
           SHA256: ${sha256(claude)}
         run: |
           true
@@ -886,7 +886,7 @@ test("an override, an unpinned CLI or a head that is not the pull request's cann
   assert.equal(eligible.status, 0, eligible.stderr);
   assert.equal(eligible.result.eligible, true, JSON.stringify(eligible.result.ineligible));
   assert.match(eligible.stdout, /^Eligible to stand in for the hosted scan on this head, if the hosted scan twice failed to complete on this head\.$/m);
-  assert.equal(eligible.result.cli.version, "2.1.306");
+  assert.equal(eligible.result.cli.version, "2.1.352");
   assert.equal(
     eligible.result.cli.checksum,
     `${process.platform}-${process.arch}` === "linux-x64" ? "matches the kit's linux-x64 pin" : `none held for ${process.platform}-${process.arch}`,
@@ -937,7 +937,7 @@ test("a CLI that is not the pinned version needs --allow-unpinned, and then cann
   other.answer([result({ files_reviewed: 1, findings: [] })]);
   const refused = localScan(t, fx, { args: ["--claude", other.stub] });
   assert.equal(refused.status, local.EXIT.INCOMPLETE);
-  assert.match(refused.stderr, /Claude Code is 2\.1\.300, not 2\.1\.306, the version the kit pins.*--allow-unpinned/);
+  assert.match(refused.stderr, /Claude Code is 2\.1\.300, not 2\.1\.352, the version the kit pins.*--allow-unpinned/);
   assert.equal(other.calls().length, 0);
   const allowed = localScan(t, fx, { args: ["--claude", other.stub, "--allow-unpinned"] });
   assert.equal(allowed.status, 0, allowed.stderr);
@@ -949,9 +949,9 @@ test("the checksum is checked where the kit holds one for the platform", (t) => 
   const dir = tempDir(t);
   const cli = path.join(dir, "claude");
   fs.writeFileSync(cli, "a build\n");
-  const pin = { version: "2.1.306", checksums: { "linux-x64": sha256(cli) } };
-  const check = (over) => local.checkCli({ runner: "claude-code", cli, pin, platform: "linux-x64", versionText: "2.1.306 (Claude Code)", allowUnpinned: false, ...over });
-  assert.deepEqual(check({}), { version: "2.1.306", pinned: "2.1.306", checksum: "matches the kit's linux-x64 pin", ineligible: [] });
+  const pin = { version: "2.1.352", checksums: { "linux-x64": sha256(cli) } };
+  const check = (over) => local.checkCli({ runner: "claude-code", cli, pin, platform: "linux-x64", versionText: "2.1.352 (Claude Code)", allowUnpinned: false, ...over });
+  assert.deepEqual(check({}), { version: "2.1.352", pinned: "2.1.352", checksum: "matches the kit's linux-x64 pin", ineligible: [] });
   assert.deepEqual(check({ platform: "darwin-arm64" }).checksum, "none held for darwin-arm64");
   assert.deepEqual(check({ platform: "darwin-arm64" }).ineligible, []);
   const other = { ...pin, checksums: { "linux-x64": "0".repeat(64) } };
@@ -1787,7 +1787,7 @@ function completed(fx, over = {}) {
     default_branch: { ref: "main", commit: fx.base },
     settings: { provider: "anthropic", runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh", max_turns: 80, max_files: 300, max_lines: 20000, timeout_minutes: 30 },
     kit: { lock_ref: null, lock_dirty: null, command_sha256: sha256(SCRIPT), command_is_default_copy: true },
-    cli: { name: "Claude Code", version: "2.1.306", pinned: "2.1.306", checksum: "none held for darwin-arm64", platform: "darwin-arm64" },
+    cli: { name: "Claude Code", version: "2.1.352", pinned: "2.1.352", checksum: "none held for darwin-arm64", platform: "darwin-arm64" },
     diff_sha256: fx.diffSha ??= diffSha(fx),
     findings: [{ ...finding(), id: "F1", _filter_metadata: { verified: true, confidence: 9, justification: "traced" } }],
     excluded_findings: [],
@@ -1837,7 +1837,7 @@ test("post puts one comment on the pull request with what the operator needs to 
   assert.match(body, /\*\*Eligible to stand in\*\*/);
   assert.match(body, /The `security-scan` check stays red, and merging stays the operator's decision\./);
   assert.match(body, /\*\*Eligible to stand in\*\* for the hosted scan on this head, if the hosted scan twice failed to complete on this head,/);
-  for (const part of [fx.head, fx.base, diffSha(fx), sha256(SCRIPT), "Claude Code 2.1.306", "`claude-opus-5-5` on anthropic, effort xhigh"])
+  for (const part of [fx.head, fx.base, diffSha(fx), sha256(SCRIPT), "Claude Code 2.1.352", "`claude-opus-5-5` on anthropic, effort xhigh"])
     assert.ok(body.includes(part), part);
   assert.match(body, /^- \*\*HIGH\*\* `command_injection` in `app\/api\.js:2`/m);
   // What post checked, and what it takes on the word of whoever ran it.
@@ -2878,7 +2878,7 @@ for (const how of ["ignores SIGTERM", "answers on SIGTERM"]) {
     fs.writeFileSync(
       stub,
       `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "2.1.306 (Claude Code)"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "2.1.352 (Claude Code)"; exit 0; fi
 echo $$ > ${JSON.stringify(pidFile)}
 echo "$HOME" > ${JSON.stringify(homeFile)}
 ${onTerm}

@@ -3,8 +3,8 @@
 // deny list name the same tools. Beside the shell, writes and the network,
 // they include the subagent tools, since --max-turns counts only the main
 // session's turns, the scheduling and worktree tools, and the tools that
-// send something out of the run (names from the 2.1.306 and 2.1.331
-// binaries and Claude Code's tools reference, 2026-11-24).
+// send something out of the run (names from the pinned 2.1.352 binary and
+// Claude Code's tools reference, 2026-12-24).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
