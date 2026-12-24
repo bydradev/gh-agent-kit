@@ -2276,8 +2276,13 @@ jobs:
           wait "$model_also" 2>/dev/null || true
           model_also=""
           if [ "$listed" -ne 0 ]; then
-            tail -n 20 "$RUNNER_TEMP/opencode-models-serve.log" >&2
-            tail -n 20 "$RUNNER_TEMP/opencode-models-stderr" >&2
+            # Log lines can look like workflow commands: stop them, as the
+            # other log tails do, and end the last line with awk 1.
+            stop=$(openssl rand -hex 16)
+            echo "::stop-commands::$stop"
+            tail -n 20 "$RUNNER_TEMP/opencode-models-serve.log" | awk 1
+            tail -n 20 "$RUNNER_TEMP/opencode-models-stderr" | awk 1
+            echo "::$stop::"
             echo "::error::OpenCode could not list its models (exit status $listed), so KIT_REVIEW_MODEL could not be checked"
             exit 1
           fi

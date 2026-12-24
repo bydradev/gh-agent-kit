@@ -236,6 +236,7 @@ function run(
     effort = "",
     models,
     modelsExit,
+    modelsError,
     serverArgs,
     serverEnv = {},
     state,
@@ -249,7 +250,7 @@ function run(
   modelErrorGuard(temp, FILE);
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, stateFile });
   const sleep = sleepStub(dir);
   const timeoutArgs = path.join(dir, "timeout-args");
   if (timeoutStub) writeTimeoutStub(dir, timeoutStub, timeoutArgs);
@@ -446,8 +447,32 @@ test("pr-review.yml, Run the review on OpenCode: a model the pinned CLI does not
     /^::error::OpenCode could not list its models \(exit status 1\), so KIT_REVIEW_MODEL could not be checked$/m,
   );
   oneError(failed.stdout);
-  assert.match(failed.stderr, /Error: no provider/);
+  assert.match(failed.stdout, /Error: no provider/);
   assert.equal(failed.env, null);
+});
+
+test("pr-review.yml, Run the review on OpenCode: a model-list failure log is printed inside stop-commands", (t) => {
+  const r = run(t, {
+    modelsExit: 1,
+    models: "Error: no provider\n",
+    modelsError: `${LOG_LINE}\n::error::steered\n`,
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const begin = lines.findIndex((l) => /^::stop-commands::[0-9a-f]{32}$/.test(l));
+  assert.notEqual(begin, -1, r.stdout);
+  const token = lines[begin].slice("::stop-commands::".length);
+  const end = lines.indexOf(`::${token}::`);
+  assert.ok(end > begin, r.stdout);
+  for (const line of [LOG_LINE, "::error::steered"]) {
+    const at = lines.indexOf(line);
+    assert.ok(at > begin && at < end, `${line}\n${r.stdout}`);
+  }
+  assert.deepEqual(
+    lines.slice(end + 1).filter((l) => l.startsWith("::error::")),
+    ["::error::OpenCode could not list its models (exit status 1), so KIT_REVIEW_MODEL could not be checked"],
+    r.stdout,
+  );
 });
 
 test("pr-review.yml, Run the review on OpenCode: everything is denied but reads and the review's server tools", (t) => {

@@ -179,6 +179,7 @@ function run(
     serverEnv = {},
     models,
     modelsExit,
+    modelsError,
     model = "glm-5.3-flash",
     state,
     result,
@@ -192,7 +193,7 @@ function run(
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
   if (result !== undefined) fs.writeFileSync(path.join(temp, "opencode-events.jsonl"), result);
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, stateFile });
   const sleep = sleepStub(dir);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
@@ -293,8 +294,32 @@ test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout, /^::error::OpenCode could not list its models \(exit status 1\), so KIT_TRIAGE_MODEL could not be checked$/m);
   oneError(failed.stdout);
-  assert.match(failed.stderr, /Error: no provider/);
+  assert.match(failed.stdout, /Error: no provider/);
   assert.equal(failed.env, null);
+});
+
+test("issue-triage.yml, Run the triage on OpenCode: a model-list failure log is printed inside stop-commands", (t) => {
+  const r = run(t, {
+    modelsExit: 1,
+    models: "Error: no provider\n",
+    modelsError: `${LOG_LINE}\n::error::steered\n`,
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const begin = lines.findIndex((l) => /^::stop-commands::[0-9a-f]{32}$/.test(l));
+  assert.notEqual(begin, -1, r.stdout);
+  const token = lines[begin].slice("::stop-commands::".length);
+  const end = lines.indexOf(`::${token}::`);
+  assert.ok(end > begin, r.stdout);
+  for (const line of [LOG_LINE, "::error::steered"]) {
+    const at = lines.indexOf(line);
+    assert.ok(at > begin && at < end, `${line}\n${r.stdout}`);
+  }
+  assert.deepEqual(
+    lines.slice(end + 1).filter((l) => l.startsWith("::error::")),
+    ["::error::OpenCode could not list its models (exit status 1), so KIT_TRIAGE_MODEL could not be checked"],
+    r.stdout,
+  );
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: everything is denied but reads and the run's server tools", (t) => {

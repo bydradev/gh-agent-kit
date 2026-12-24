@@ -403,7 +403,27 @@ test("security-scan.yml, Run the scan on OpenCode: the model and effort are chec
     oneError(r.stdout);
     assert.equal(r.calls.length, 0, JSON.stringify(opts));
   }
-  assert.match(scan(t, { models: null }).stderr, /Error: no provider/);
+  assert.match(scan(t, { models: null }).stdout, /Error: no provider/);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a model-list failure log is printed inside stop-commands", (t) => {
+  const r = scan(t, { models: null, modelsError: `${LOG_LINE}\n::error::steered\n` });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const begin = lines.findIndex((l) => /^::stop-commands::[0-9a-f]{32}$/.test(l));
+  assert.notEqual(begin, -1, r.stdout);
+  const token = lines[begin].slice("::stop-commands::".length);
+  const end = lines.indexOf(`::${token}::`);
+  assert.ok(end > begin, r.stdout);
+  for (const line of [LOG_LINE, "::error::steered"]) {
+    const at = lines.indexOf(line);
+    assert.ok(at > begin && at < end, `${line}\n${r.stdout}`);
+  }
+  assert.deepEqual(
+    lines.slice(end + 1).filter((l) => l.startsWith("::error::")),
+    ["::error::OpenCode could not list its models (exit status 1), so KIT_SECURITY_MODEL could not be checked"],
+    r.stdout,
+  );
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the model list waits for OpenCode Go's models", (t) => {
