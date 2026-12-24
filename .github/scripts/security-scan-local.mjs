@@ -1641,6 +1641,7 @@ export const opencodeConfig = ({ input, model, maxTurns }) => ({
   share: "disabled",
   lsp: false,
   formatter: false,
+  plugins: [],
   model: `opencode-go/${model}`,
   // 10 minutes for the response headers, not 1.19.3's 5, as the workflow's
   // run step sets out (anomalyco/opencode#67243).
@@ -1722,6 +1723,7 @@ export async function runOpencode({
   const isolated = modelEnv(work, {
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_API_KEY: keys.OPENCODE_API_KEY,

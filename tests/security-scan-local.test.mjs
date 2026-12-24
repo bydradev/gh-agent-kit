@@ -756,6 +756,8 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   assert.equal(run.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   const config = ocConfig(run);
   assert.equal(config.update, "disable");
+  assert.deepEqual(config.plugins, []);
+  assert.equal(run.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, "1");
   assert.equal(config.model, "opencode-go/deepseek-v4.1-flash");
   assert.equal(config.small_model, undefined);
   assert.equal(config.providers["opencode-go"].settings.headerTimeout, 600000);
@@ -1167,16 +1169,24 @@ test("a model run waits for the answer however late it comes, without fetch's 30
   const r = await local.runOpencode({ cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA, started: Math.floor(started / 1000), sleep: async () => {} });
   assert.equal(r.subtype, "success");
   assert.ok(Date.now() - started >= 2000);
-  // The transport alone: an HTTP error is 22 with the body, a dropped
-  // connection 7.
+  // The transport alone: a delayed answer is still delivered, an HTTP error
+  // is 22 with the body, and a dropped connection is 7.
   const server = http.createServer((req, res) => {
     if (req.url === "/drop") return req.socket.destroy();
+    if (req.url === "/slow")
+      return setTimeout(() => {
+        res.writeHead(200);
+        res.end("late");
+      }, 1200);
     res.writeHead(500);
     res.end("no");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
+  const slowStarted = Date.now();
+  assert.deepEqual(await local.serverRequest(`${base}/slow`, "GET", "Basic x"), { status: 0, text: "late" });
+  assert.ok(Date.now() - slowStarted >= 1200);
   assert.deepEqual(await local.serverRequest(`${base}/x`, "POST", "Basic x", {}), { status: 22, text: "no" });
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
 });

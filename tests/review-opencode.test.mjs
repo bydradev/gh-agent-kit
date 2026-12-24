@@ -356,9 +356,11 @@ test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and a
   // 10 minutes for the response headers, not 1.19.3's 5 (#198).
   assert.equal(r.config.providers["opencode-go"].settings.headerTimeout, 600000);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
+  assert.deepEqual(r.config.plugins, []);
   for (const name of [
     "OPENCODE_DISABLE_PROJECT_CONFIG",
     "OPENCODE_DISABLE_CLAUDE_CODE",
+    "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
     "OPENCODE_DISABLE_AUTOUPDATE",
     "OPENCODE_DISABLE_MODELS_FETCH",
   ]) {

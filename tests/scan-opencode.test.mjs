@@ -330,6 +330,7 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
     for (const name of [
       "OPENCODE_DISABLE_PROJECT_CONFIG",
       "OPENCODE_DISABLE_CLAUDE_CODE",
+      "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
       "OPENCODE_DISABLE_AUTOUPDATE",
       "OPENCODE_DISABLE_MODELS_FETCH",
     ]) {
@@ -346,6 +347,7 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
   assert.equal(config.small_model, undefined);
   assert.equal(config.update, "disable");
   assert.equal(config.share, "disabled");
+  assert.deepEqual(config.plugins, []);
   assert.deepEqual(config.agents, {
     build: { steps: 80 },
     title: { model: "opencode-go/deepseek-v4.1-flash" },

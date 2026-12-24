@@ -845,11 +845,14 @@ read 2026-10-26 unless a date is given):
   uses v2's native keys: `permissions` is an ordered rules array,
   `mcp.servers` holds the MCP server and its per-phase timeout,
   `providers.opencode-go.settings` holds the Go key and the 10-minute
-  `headerTimeout`, `update` is `"disable"`, and `agents.build.steps` and
-  `agents.title.model` set the step limit and the title model. The
-  checkout's settings, `.claude` directory and instruction files are not
-  loaded; its home and data directories are a new empty directory under the
-  runner's temp directory, so no global configuration, plugin or saved login
+  `headerTimeout`, `update` is `"disable"`, `plugins` is `[]`, and
+  `agents.build.steps` and `agents.title.model` set the step limit and the
+  title model. The checkout's settings, `.claude` directory and instruction
+  files are not loaded (`OPENCODE_DISABLE_CLAUDE_CODE=1` and
+  `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`); `OPENCODE_DISABLE_PROJECT_CONFIG=1`
+  excludes the checkout's `.agents` and `.opencode` discovery trees, and its
+  home and data directories are a new empty directory under the runner's
+  temp directory, so no global configuration, plugin, skill or saved login
   is read. The checkout's `.opencode` directory, `opencode.json` and
   `opencode.jsonc` are removed before the CLI runs: v1 1.19.3 imported the
   plugins they name even when told to ignore the project's configuration,

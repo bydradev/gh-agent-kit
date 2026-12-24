@@ -1670,7 +1670,7 @@ jobs:
             --argjson permission "$permission" --argjson server "$server" '{
               "$schema": "https://opencode.ai/config.json",
               update: "disable", share: "disabled", lsp: false, formatter: false,
-              model: $model,
+              plugins: [], model: $model,
               providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
               mcp: {servers: {"agent-kit": {type: "local", command: $server, timeout: {startup: 120000, catalog: 120000, execution: 120000}}}},
               permissions: $permission,
@@ -1682,8 +1682,8 @@ jobs:
           isolated=(HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1
-            OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
-            GH_TOKEN= GITHUB_TOKEN=)
+            OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1
+            OPENCODE_DISABLE_MODELS_FETCH=1 GH_TOKEN= GITHUB_TOKEN=)
           # The CLI with the configuration in $1 and the home above.
           oc() {
             local config=$1
