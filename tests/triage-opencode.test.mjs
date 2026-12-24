@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -180,6 +180,7 @@ function run(
     models,
     modelsExit,
     modelsError,
+    modelsPassword,
     model = "glm-5.3-flash",
     state,
     result,
@@ -193,7 +194,7 @@ function run(
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
   if (result !== undefined) fs.writeFileSync(path.join(temp, "opencode-events.jsonl"), result);
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, modelsPassword, stateFile });
   const sleep = sleepStub(dir);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
@@ -274,8 +275,23 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
     providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
   assert.equal(r.modelsEnv.HOME, home);
+  assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!r.stdout.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!r.stderr.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(r.modelsPid), true);
   // No v1 plugin-install seed is written into the empty home.
   assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
+});
+
+test("issue-triage.yml, Run the triage on OpenCode: a wrong model-list server password fails before the run", (t) => {
+  const r = run(t, { modelsPassword: "0".repeat(64) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(
+    r.stdout,
+    /^::error::OpenCode could not list its models \(exit status 22\), so KIT_TRIAGE_MODEL could not be checked$/m,
+  );
+  assert.equal(r.calls.length, 0);
+  assert.equal(processGone(r.modelsPid), true);
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and an effort level one of its variants", (t) => {

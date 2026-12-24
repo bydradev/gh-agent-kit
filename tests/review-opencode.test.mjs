@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -237,6 +237,7 @@ function run(
     models,
     modelsExit,
     modelsError,
+    modelsPassword,
     serverArgs,
     serverEnv = {},
     state,
@@ -250,7 +251,7 @@ function run(
   modelErrorGuard(temp, FILE);
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, modelsPassword, stateFile });
   const sleep = sleepStub(dir);
   const timeoutArgs = path.join(dir, "timeout-args");
   if (timeoutStub) writeTimeoutStub(dir, timeoutStub, timeoutArgs);
@@ -392,8 +393,23 @@ test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and a
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_MODELS_FETCH, "1");
   assert.equal(r.modelsEnv.GH_TOKEN, "");
+  assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!r.stdout.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!r.stderr.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(r.modelsPid), true);
   // No v1 plugin-install seed is written into the empty home.
   assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
+});
+
+test("pr-review.yml, Run the review on OpenCode: a wrong model-list server password fails before the run", (t) => {
+  const r = run(t, { modelsPassword: "0".repeat(64) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(
+    r.stdout,
+    /^::error::OpenCode could not list its models \(exit status 22\), so KIT_REVIEW_MODEL could not be checked$/m,
+  );
+  assert.equal(r.calls.length, 0);
+  assert.equal(processGone(r.modelsPid), true);
 });
 
 test("pr-review.yml, Run the review on OpenCode: an effort level is a variant the model offers", (t) => {

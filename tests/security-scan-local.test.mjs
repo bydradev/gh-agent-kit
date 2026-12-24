@@ -17,7 +17,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
-import { MODELS, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
+import { MODELS, SNAPSHOT, opencodeServerStub, processGone } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
 import * as local from "../.github/scripts/security-scan-local.mjs";
@@ -776,6 +776,28 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   assert.deepEqual(ocConfig(listing), {
     providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
+  assert.match(listing.env.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!l.stdout.includes(listing.env.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!l.stderr.includes(listing.env.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(listing.pid), true);
+});
+
+test("OpenCode's model-list server requires the run's password", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    modelsPassword: "0".repeat(64),
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(l.stderr, /OpenCode could not list its models \(exit status 22\), so KIT_SECURITY_MODEL could not be checked/);
+  const calls = fx.opencode.calls();
+  assert.deepEqual(calls.map((c) => c.command), ["--version", "serve"]);
+  const password = calls.find((c) => c.command === "serve").env.OPENCODE_SERVER_PASSWORD;
+  assert.ok(!l.stdout.includes(password));
+  assert.ok(!l.stderr.includes(password));
+  assert.equal(processGone(calls.find((c) => c.command === "serve").pid), true);
 });
 
 // ---------------------------------------------------------------------------

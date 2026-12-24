@@ -58,6 +58,7 @@ export function opencodeStub(
     runs,
     models = MODELS,
     modelsResponses,
+    modelsPassword,
     modelsExit = 0,
     modelsError = "Error: no provider\n",
     stateFile,
@@ -99,6 +100,8 @@ export function opencodeStub(
   fs.writeFileSync(path.join(dir, "models-error"), modelsError);
   if (modelsResponses !== undefined)
     fs.writeFileSync(path.join(dir, "models-responses.json"), JSON.stringify(modelsResponses));
+  if (modelsPassword !== undefined)
+    fs.writeFileSync(path.join(dir, "models-password"), modelsPassword);
   fs.writeFileSync(
     path.join(dir, "serve.cjs"),
     `const fs = require("node:fs");
@@ -107,7 +110,17 @@ const body = fs.readFileSync(${JSON.stringify(path.join(dir, "models.txt"))}, "u
 const responsesPath = ${JSON.stringify(path.join(dir, "models-responses.json"))};
 const responses = fs.existsSync(responsesPath) ? JSON.parse(fs.readFileSync(responsesPath, "utf8")) : null;
 const countPath = ${JSON.stringify(path.join(dir, "models-responses-count"))};
+const passwordPath = ${JSON.stringify(path.join(dir, "models-password"))};
+const expectedPassword = fs.existsSync(passwordPath)
+  ? fs.readFileSync(passwordPath, "utf8")
+  : (process.env.OPENCODE_SERVER_PASSWORD ?? "");
+const expectedAuth = "Basic " + Buffer.from("opencode:" + expectedPassword).toString("base64");
 const server = http.createServer((req, res) => {
+  if (!expectedPassword || req.headers.authorization !== expectedAuth) {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ name: "Unauthorized" }));
+    return;
+  }
   if (req.method === "GET" && req.url === "/api/model") {
     let reply = body;
     if (responses) {
@@ -131,6 +144,7 @@ server.listen(0, "127.0.0.1", () => {
     stub,
     `#!/bin/bash
 if [ "$1" = serve ]; then
+  echo $$ > ${JSON.stringify(path.join(dir, "models-pid"))}
   env > "${files.modelsSeen}"
   printf '%s\\n' "$@" > "${files.modelsArgv}"
   printf '%s' "$OPENCODE_CONFIG_CONTENT" > "${files.modelsConfig}"
@@ -185,7 +199,20 @@ export function recorded(files) {
     modelsConfig: fs.existsSync(files.modelsConfig)
       ? JSON.parse(fs.readFileSync(files.modelsConfig, "utf8").trim())
       : null,
+    modelsPid: fs.existsSync(path.join(path.dirname(files.stub), "models-pid"))
+      ? Number(fs.readFileSync(path.join(path.dirname(files.stub), "models-pid"), "utf8").trim())
+      : null,
   };
+}
+
+export function processGone(pid) {
+  if (!pid) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
@@ -276,6 +303,7 @@ export function opencodeServerStub(
   {
     models = MODELS,
     modelsResponses,
+    modelsPassword,
     runs,
     answers = [],
     session,
@@ -290,6 +318,7 @@ export function opencodeServerStub(
     JSON.stringify({
       models,
       modelsResponses,
+      modelsPassword,
       runs,
       answers: [answers].flat(),
       session,
@@ -327,8 +356,16 @@ if (command === "--version") {
     process.exit(1);
   }
   if (spec.logLine) console.log(spec.logLine);
+  fs.writeFileSync(${JSON.stringify(path.join(dir, "opencode-models-pid"))}, String(process.pid));
   const modelCount = ${JSON.stringify(path.join(dir, "opencode-models-count"))};
+  const expectedPassword = spec.modelsPassword !== undefined ? spec.modelsPassword : (process.env.OPENCODE_SERVER_PASSWORD ?? "");
+  const expectedAuth = "Basic " + Buffer.from("opencode:" + expectedPassword).toString("base64");
   const server = http.createServer((req, res) => {
+    if (!expectedPassword || req.headers.authorization !== expectedAuth) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ name: "Unauthorized" }));
+      return;
+    }
     if (req.method === "GET" && req.url === "/api/model") {
       let reply = spec.models;
       if (spec.modelsResponses && spec.modelsResponses.length) {
@@ -404,6 +441,7 @@ if (command === "--version") {
     fs.rmSync(log, { force: true });
     fs.rmSync(path.join(dir, "opencode-asked"), { force: true });
     fs.rmSync(path.join(dir, "opencode-models-count"), { force: true });
+    fs.rmSync(path.join(dir, "opencode-models-pid"), { force: true });
   };
   return { stub, calls, reset };
 }

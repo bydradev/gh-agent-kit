@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, opencodeStub, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -209,6 +209,7 @@ function scanSetup(
     candidates = "",
     models,
     modelsResponses,
+    modelsPassword,
     modelsExit,
     modelsError,
     startedAgo,
@@ -225,7 +226,7 @@ function scanSetup(
   progressReporter(temp);
   const schema = path.join(temp, step.startsWith("Run") ? "scan-schema.json" : "verify-schema.json");
   fs.writeFileSync(schema, JSON.stringify(SCAN_SCHEMA));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsExit, modelsError });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsPassword, modelsExit, modelsError });
   const sleep = sleepStub(dir);
   const result = path.join(temp, step.startsWith("Run") ? "scan-result.json" : "verify-result.json");
   const githubEnv = path.join(temp, "github-env");
@@ -386,7 +387,22 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
     providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
   assert.equal(r.modelsEnv.HOME, home);
+  assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!r.stdout.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!r.stderr.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(r.modelsPid), true);
   assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a wrong model-list server password fails before the run", (t) => {
+  const r = scan(t, { modelsPassword: "0".repeat(64) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(
+    r.stdout,
+    /^::error::OpenCode could not list its models \(exit status 22\), so KIT_SECURITY_MODEL could not be checked$/m,
+  );
+  assert.equal(r.calls.length, 0);
+  assert.equal(processGone(r.modelsPid), true);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the model and effort are checked before the run starts", (t) => {
