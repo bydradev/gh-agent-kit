@@ -36,6 +36,8 @@ export const FATAL = [
   ["a non-retryable transport error (400)", { type: "provider.transport", message: `Connection reset by server ${MARK}`, status: 400 }, "other"],
   ["an unknown model (404)", { type: "provider.no-route", message: `Model not found ${MARK}`, status: 404 }, "other"],
   ["an error the classifier does not know", { type: "unknown", message: `Something odd ${MARK}` }, "other"],
+  // v2 has already retried UnknownProvider internally; the kit keeps it fatal.
+  ["an unknown provider error", { type: "provider.unknown", message: `Something odd ${MARK}` }, "other"],
 ];
 
 // The v1 error shape, which the classifier still reads for older stored runs
