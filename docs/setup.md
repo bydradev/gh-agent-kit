@@ -1210,20 +1210,22 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
 - `retries` and `retry_wait` are the workflow's own retries and their
   waits in all (a carry-on on OpenCode, the rerun on Claude Code).
 - `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
-  retry state, read from its run's event stream: `busy` once events
-  arrive, `retry` with the attempt of the latest `retry` event, or `idle`
-  before any event. Only the attempt number is read, never a retry's
-  message. The state is sampled once a line, so `cli_attempt_max=0` does
-  not mean OpenCode never retried: a retry that came and went between two
-  lines is not seen.
+  retry state, read from its run's event stream: `idle` before any event,
+  `retry` with that retry's attempt while the latest state event is a
+  `retry`, and `busy` once a later step, text, tool or error event arrives.
+  Only the attempt number is read, never a retry's message.
+  `cli_attempt_max` is the highest attempt seen at a progress line, so a
+  retry that was followed by another event before the line was sampled is
+  not seen.
 - On Claude Code, which shows nothing until its run is over, `turns`,
   `since_event`, `model_progress` and the three `cli_` fields are
   `unknown`. On OpenCode before the event file holds an event, `turns`,
   `since_event` and `model_progress` are `unknown` and `cli_state` is
   `idle`.
-- When the event file cannot be read, every OpenCode field on the line
-  (`turns`, `since_event`, `model_progress`, `cli_state`, `cli_attempt`)
-  reads `unknown`.
+- When the event file cannot be read, `turns`, `since_event`,
+  `model_progress`, `cli_state` and `cli_attempt` read `unknown`;
+  `cli_attempt_max` keeps the highest attempt seen at an earlier line, or
+  `unknown` if none was seen.
 
 The lines hold only these labels and numbers, never the prompt, the
 model's text, a tool call, or the repository's content. A last line before a

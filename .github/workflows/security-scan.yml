@@ -1669,9 +1669,10 @@ jobs:
               "${progress_events:-$RUNNER_TEMP/opencode-attempt-events.jsonl}" 2>/dev/null) || { echo "unknown unknown"; return 0; }
             [ "$events" != "[]" ] || { echo "idle 0"; return 0; }
             jq -r '
-              (map(select(.type == "retry") | .attempt // empty)
-               | map(select(type == "number" and . >= 0 and . == floor and . < 1000000)) | last) as $attempt
-              | if $attempt == null then "busy 0" else "retry \($attempt)" end' <<<"$events" 2>/dev/null || echo "unknown unknown"
+              (last // {}) as $ev
+              | if $ev.type == "retry" then
+                  "retry " + ((($ev.attempt | select(type == "number" and . >= 0 and . == floor and . < 1000000) | tostring) // "unknown"))
+                else "busy 0" end' <<<"$events" 2>/dev/null || echo "unknown unknown"
           }
           progress_start() {
             rm -f "$progress_wait" 2>/dev/null || true

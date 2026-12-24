@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { LOG_LINE, opencodeStub, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
-import { oneError, progressReporter, publicContentGuard, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
+import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
 const FILE = "security-scan.yml";
 const workflow = () => fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
@@ -252,15 +252,28 @@ function scanSetup(
   };
   const script = stepScript(FILE, step).replaceAll("/opt/agent-kit/opencode", files.stub);
   const run = () => runStep(dir, script, env);
-  const finishStep = (r) => ({
-    ...r,
-    ...recorded(files),
-    slept: sleep.slept(),
-    temp,
-    input,
-    result: fs.existsSync(result) && fs.readFileSync(result, "utf8").trim() ? JSON.parse(fs.readFileSync(result, "utf8")) : null,
-    githubEnv: fs.readFileSync(githubEnv, "utf8"),
-  });
+  const finishStep = (r) => {
+    let resultJson = null;
+    if (fs.existsSync(result)) {
+      const text = fs.readFileSync(result, "utf8").trim();
+      if (text) {
+        try {
+          resultJson = JSON.parse(text);
+        } catch {
+          resultJson = null;
+        }
+      }
+    }
+    return {
+      ...r,
+      ...recorded(files),
+      slept: sleep.slept(),
+      temp,
+      input,
+      result: resultJson,
+      githubEnv: fs.readFileSync(githubEnv, "utf8"),
+    };
+  };
   return { dir, temp, input, script, env, files, run, finish: finishStep };
 }
 function scan(t, opts = {}) {
@@ -971,35 +984,55 @@ const PROGRESS =
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
 const seconds = (value) => Number(value.replace(/s$/, ""));
 
-test("security-scan.yml: the OpenCode progress reporter reads the attempt's event file", (t) => {
+test("security-scan.yml: the OpenCode progress reporter reads the attempt's event file and clears retry after a step", (t) => {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
   progressReporter(temp);
   const events = path.join(temp, "opencode-attempt.jsonl");
-  fs.writeFileSync(
-    events,
-    [
-      start(),
-      { type: "retry", sessionID: "ses_1", attempt: 2, error: { message: "at capacity" } },
-      finish({ reason: "tool-calls" }),
-      finish({ reason: "tool-calls" }),
-    ]
-      .map((e) => JSON.stringify(e))
-      .join("\n") + "\n",
-  );
-  const r = runStep(
-    dir,
-    `. "$RUNNER_TEMP/progress-reporter.sh"
+  const write = (list) =>
+    fs.writeFileSync(events, list.map((e) => JSON.stringify(e)).join("\n") + (list.length ? "\n" : ""));
+  const read = () =>
+    runStep(
+      dir,
+      `. "$RUNNER_TEMP/progress-reporter.sh"
 progress_source=opencode
 progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
 progress_messages
 progress_cli
 `,
+      { RUNNER_TEMP: temp },
+    );
+  write([
+    start(),
+    { type: "retry", sessionID: "ses_1", attempt: 2, error: { message: "at capacity" } },
+  ]);
+  const retrying = read();
+  assert.equal(retrying.status, 0, retrying.stdout + retrying.stderr);
+  assert.match(retrying.stdout, /^0 \d+ \d+\nretry 2$/m);
+  // A later step event means the retry is over.
+  write([
+    start(),
+    { type: "retry", sessionID: "ses_1", attempt: 2, error: { message: "at capacity" } },
+    finish({ reason: "tool-calls" }),
+    finish({ reason: "stop" }),
+  ]);
+  const recovered = read();
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+  assert.match(recovered.stdout, /^2 \d+ \d+\nbusy 0$/m);
+  // No events yet is idle.
+  write([]);
+  const idle = runStep(
+    dir,
+    `. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source=opencode
+progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
+progress_cli
+`,
     { RUNNER_TEMP: temp },
   );
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /^2 \d+ \d+\nretry 2$/m);
+  assert.equal(idle.status, 0, idle.stdout + idle.stderr);
+  assert.equal(idle.stdout, "idle 0\n");
   // Malformed or missing events are handled as unknown, never as model text.
   fs.writeFileSync(events, "not json\n");
   const bad = runStep(
@@ -1050,6 +1083,50 @@ test("security-scan.yml, Run the scan on OpenCode: the progress lines show a liv
   assert.ok(seconds(fields.at(-1).since_event) >= 1, r.stdout);
 });
 
+test("security-scan.yml, Run the scan on OpenCode: a slow pass shows turns rising in the progress lines", (t) => {
+  const s = scanSetup(t, { progress: 1 });
+  const slow = path.join(s.dir, "slow-opencode");
+  const answer = JSON.stringify(FINDINGS);
+  fs.writeFileSync(
+    slow,
+    `#!/bin/bash
+if [ "$1" = serve ]; then exec ${JSON.stringify(s.files.stub)} "$@"; fi
+for i in 1 2 3 4; do
+  printf '%s\\n' '{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}'
+  printf '%s\\n' '{"type":"step_finish","sessionID":"ses_1","part":{"reason":"tool-calls","cost":0.01,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}'
+  /bin/sleep 1.5
+done
+printf '%s\\n' '{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}'
+printf '%s\\n' '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":${JSON.stringify(answer)}}}'
+printf '%s\\n' '{"type":"step_finish","sessionID":"ses_1","part":{"reason":"stop","cost":0,"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}}'
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  const script = stepScript(FILE, "Run the scan on OpenCode").replaceAll("/opt/agent-kit/opencode", slow);
+  const r = s.finish(runStep(s.dir, script, s.env));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 3, r.stdout);
+  const fields = lines.map((line) => {
+    assert.match(line, PROGRESS);
+    return fieldsOf(line);
+  });
+  for (const f of fields) {
+    assert.equal(f.phase, "scan");
+    assert.equal(f.source, "opencode");
+    assert.equal(f.wrapper, "running");
+    assert.equal(f.cli_state, "busy");
+    assert.equal(f.cli_attempt, "0");
+  }
+  const turns = fields.filter((f) => f.turns !== "unknown").map((f) => Number(f.turns));
+  assert.ok(turns.length >= 3, r.stdout);
+  for (let i = 1; i < turns.length; i++) assert.ok(turns[i] >= turns[i - 1], r.stdout);
+  assert.ok(turns.at(-1) > turns[0], r.stdout);
+  assert.ok(fields.some((f) => f.model_progress === "yes"), r.stdout);
+});
+
 test("security-scan.yml, Run the scan on OpenCode: a wrapper retry shows as waiting in the progress lines", (t) => {
   const s = scanSetup(t, {
     runs: [{ events: refused(), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
@@ -1073,36 +1150,126 @@ test("security-scan.yml, Run the scan on OpenCode: a wrapper retry shows as wait
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the progress lines end when the step's shell is gone", async (t) => {
-  const s = scanSetup(t, {
-    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)) }],
-    progress: 1,
-  });
-  // A run that waits while the step's shell is killed: the reporter keeps
-  // printing only while the shell is there.
+  const s = scanSetup(t, { progress: 1 });
   const dir = s.dir;
+  const runPid = path.join(dir, "run-pid");
   const slow = path.join(dir, "slow-opencode");
   fs.writeFileSync(
     slow,
     `#!/bin/bash
 if [ "$1" = serve ]; then exec ${JSON.stringify(s.files.stub)} "$@"; fi
-sleep 5
+echo $$ > ${JSON.stringify(runPid)}
+exec /bin/sleep 60
 `,
     { mode: 0o755 },
   );
   const script = stepScript(FILE, "Run the scan on OpenCode").replaceAll("/opt/agent-kit/opencode", slow);
-  const { spawnStep } = await import("./helpers/workflow.mjs");
   const child = spawnStep(dir, script, s.env);
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d) => (stdout += d));
   child.stderr.on("data", (d) => (stderr += d));
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  process.kill(-child.pid, "SIGKILL");
-  const [status, signal] = await new Promise((resolve) => child.on("close", (code, sig) => resolve([code, sig])));
-  assert.equal(signal, "SIGKILL", stdout + stderr);
-  // The step never reached a model result, but its progress lines stayed
-  // well formed while it ran.
-  for (const line of stdout.match(/^progress: .*$/gm) ?? []) assert.match(line, PROGRESS);
+  try {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && !/^progress: /m.test(stdout)) {
+      if (child.signalCode !== null || child.exitCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.match(stdout, /^progress: /m, `no progress line\n${stdout}\n${stderr}`);
+    const killedAt = Date.now();
+    // Only the step's shell, not its process group: the reporter must
+    // notice the shell is gone and close stdout by itself.
+    process.kill(child.pid, "SIGKILL");
+    const held = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 6000);
+      const done = () => {
+        clearTimeout(timer);
+        resolve(Date.now() - killedAt);
+      };
+      if (child.stdout.readableEnded) return done();
+      child.stdout.once("end", done);
+    });
+    assert.ok(held !== null && held < 5000, `stdout stayed open ${held} ms after the shell was killed\n${stdout}\n${stderr}`);
+  } finally {
+    const pid = fs.existsSync(runPid) ? Number(fs.readFileSync(runPid, "utf8").trim()) : null;
+    if (pid) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve();
+      else child.once("close", resolve);
+    });
+  }
+});
+
+test("security-scan.yml, Verify the candidate findings on OpenCode: its progress lines have their own phase and elapsed time, and the job's total", (t) => {
+  const r = scan(t, {
+    step: "Verify the candidate findings on OpenCode",
+    candidates: "3",
+    startedAgo: 500,
+    progress: 1,
+    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)), pauseAfter: 1, pauseMs: 2300 }],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 2, r.stdout);
+  for (const line of lines) {
+    assert.match(line, PROGRESS);
+    const f = fieldsOf(line);
+    assert.equal(f.phase, "verification");
+    assert.ok(seconds(f.elapsed) < 30, line);
+    assert.ok(seconds(f.total) >= 500, line);
+  }
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the progress lines change no result", (t) => {
+  const quiet = scan(t);
+  const r = scan(t, {
+    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)), pauseAfter: 1, pauseMs: 1200 }],
+    progress: 1,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 1, r.stdout);
+  for (const line of lines) assert.match(line, PROGRESS);
+  assert.deepEqual(r.result, quiet.result);
+  const summary = (x) => fs.readFileSync(path.join(x.temp, "run-log.summary"), "utf8");
+  assert.equal(summary(r), summary(quiet));
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a step that fails while the model runs stops its progress lines", (t) => {
+  // A refusal, then a wait that fails: the step ends there, the loop still
+  // running, a line due only every 10 s.
+  const s = scanSetup(t, {
+    runs: [{ events: refused(), exit: 1 }],
+    progress: 10,
+  });
+  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(
+    path.join(s.dir, "bin", "sleep"),
+    `#!/bin/bash\nif [ "$1" = 1 ]; then exec "${realSleep}" 0.05; fi\nif [ "$1" = 60 ]; then exit 1; fi\nexec "${realSleep}" 0.05\n`,
+    { mode: 0o755 },
+  );
+  const begun = Date.now();
+  const r = s.finish(s.run());
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  // The trap stopped the loop: the step's output closed at once.
+  assert.ok(Date.now() - begun < 5000, `${Date.now() - begun} ms`);
+  assert.doesNotMatch(r.stdout, /^progress: /m);
 });
 
 test("security-scan.yml: the reporter is written once and sourced by each model run before it runs and before any EXIT trap", () => {
@@ -1134,14 +1301,18 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
     const model = ["/opt/agent-kit/claude -p", 'progress_start'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
     assert.ok(at < model[0], step);
     assert.ok(at < script.indexOf("\nprogress_start\n"), step);
+    const trap = script.search(/^trap /m);
+    assert.ok(trap !== -1 && at < trap, step);
     const me = '. "$RUNNER_TEMP/model-error-guard.sh"';
     assert.equal(script.split(`\n${me}\n`).length, 2, step);
-    assert.ok(script.indexOf(me) < script.indexOf("\nprogress_start\n"), step);
+    assert.ok(script.indexOf(me) < trap, step);
     if (source === "opencode") {
       const pc = '. "$RUNNER_TEMP/public-content-guard.sh"';
       const pcAt = script.indexOf(pc);
       assert.notEqual(pcAt, -1, step);
       assert.ok(script.indexOf("progress_stop") < pcAt, step);
+      const clear = script.indexOf("\ntrap - EXIT\n");
+      assert.ok(clear !== -1 && clear < pcAt, step);
     }
     assert.ok(script.includes(`\nprogress_source=${source}\n`), step);
     assert.equal(stepPhase(step), phase);
