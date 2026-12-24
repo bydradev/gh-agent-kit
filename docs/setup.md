@@ -1243,11 +1243,15 @@ before inference starts; 1.19.3 drops it at 5 minutes and sends it again to
 the back of the queue, and five such retries fill a 30-minute job without a
 line of output. OpenCode made 10 minutes its own default for DeepSeek and
 Gemini models after 1.19.3 (anomalyco/opencode#67243, read 2026-12-11).
-The wait between streamed chunks keeps 1.19.3's 5 minutes. When the scan
-or its verification is cancelled, its time limit included, the step after
-it prints the last 50 lines of OpenCode's log (its stderr), held to the
-base's public-content check as on an error, so a cancelled run shows
-whether the request was waiting, retrying or stalled.
+The wait between streamed chunks uses v2's 15-minute default when
+`chunkTimeout` is unset (`DEFAULT_CHUNK_TIMEOUT_MS = 900_000`;
+`packages/core/src/provider.ts` at v2.5.1, read 2026-12-24), which v2's
+source comment says providers such as DeepSeek asked for because a model
+can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
+When the scan or its verification is cancelled, its time limit included,
+the step after it prints the last 50 lines of OpenCode's log (its
+stderr), held to the base's public-content check as on an error, so a
+cancelled run shows whether the request was waiting, retrying or stalled.
 
 ### The local security scan
 
