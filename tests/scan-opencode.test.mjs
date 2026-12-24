@@ -714,6 +714,23 @@ test("security-scan.yml, Run the scan on OpenCode: a run Go turns away as at cap
   assert.deepEqual(asking.slept, ["60", "120", "180"]);
 });
 
+test("security-scan.yml, Run the scan on OpenCode: a refusal's retryAfterMs sets the wait, over message wording, up to an hour", (t) => {
+  const refusal = (error) => [start(), errorEvent(error)];
+  const capacity = "[ttft_admission_refused] the cell is at capacity";
+  for (const [error, want, timeout] of [
+    [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 90000 }, "90", "30"],
+    [{ type: "provider.rate-limit", message: `${capacity}; retry shortly (after 4 s)`, retryAfterMs: 90000 }, "90", "30"],
+    [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 999999999 }, "3600", "360"],
+  ]) {
+    const r = scan(t, {
+      timeout,
+      runs: [{ events: refusal(error), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.slept, [want], JSON.stringify(error));
+  }
+});
+
 test("security-scan.yml, Run the scan on OpenCode: the waits are 60, 120 and 180 s for refusals in a row, or the named seconds when longer", (t) => {
   const r = scan(t, {
     runs: [

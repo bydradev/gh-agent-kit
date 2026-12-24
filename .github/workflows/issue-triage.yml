@@ -1798,11 +1798,19 @@ jobs:
             # One JSON event a line; anything else on stdout is left out.
             jq -cR 'fromjson? | objects' "$RUNNER_TEMP/opencode-attempt.jsonl" > "$RUNNER_TEMP/opencode-attempt-events.jsonl"
             cat "$RUNNER_TEMP/opencode-attempt-events.jsonl" >> "$RESULT"
-            # The seconds the refusal names (0 when it names none, an hour at
-            # most) when the attempt ended on that refusal; nothing otherwise.
-            pause=$(jq -rs 'map(select(.type == "error")) | last // empty | .error | tostring
-              | select(test("ttft_admission_refused|at capacity"))
-              | (capture("after (?<s>[0-9]+) ?s\\b").s | tonumber | if . > 3600 then 3600 else . end) // 0' \
+            # The seconds the refusal asks for (`retryAfterMs` in ms, or the
+            # seconds its message names), 0 when none, an hour at most, when the
+            # attempt ended on that refusal; nothing otherwise.
+            pause=$(jq -rs 'map(select(.type == "error")) | last // empty | .error as $error
+              | ($error | tostring) as $text
+              | select($text | test("ttft_admission_refused|at capacity"))
+              | ($error | if type == "object" then . else {} end | .retryAfterMs? // null) as $retry
+              | if ($retry | type) == "number" and $retry >= 0 then
+                  ($retry / 1000 | ceil | if . > 3600 then 3600 else . end)
+                else
+                  (($text | capture("after (?<s>[0-9]+) ?s\\b").s | tonumber) // 0
+                   | if . > 3600 then 3600 else . end)
+                end' \
               "$RUNNER_TEMP/opencode-attempt-events.jsonl")
             # The class of the error the attempt ended on; other for none.
             cause=$(jq -cs 'map(select(.type == "error")) | last // {} | .error // {}' \

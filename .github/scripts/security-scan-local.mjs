@@ -1607,8 +1607,9 @@ export function readAnswer(reply, schema) {
   return value !== null && value !== undefined && fits(value, schema) ? value : null;
 }
 
-// The seconds a capacity refusal names (0 when none, an hour at most), or
-// null for any other reply: the run steps' refusal_pause.
+// The seconds a capacity refusal asks for (0 when none, an hour at most),
+// from its structured retryAfterMs or the message, or null for any other
+// reply: the run steps' refusal_pause.
 const REFUSAL_AFTER = onigRegExp("after ([0-9]+) ?s\\b");
 export function refusalPause(value) {
   let error;
@@ -1619,6 +1620,10 @@ export function refusalPause(value) {
   if (error === undefined || error === null || error === false) return null;
   const text = typeof error === "string" ? error : JSON.stringify(error);
   if (!ERROR_RE.capacity.test(text)) return null;
+  const retryAfterMs =
+    error && typeof error === "object" && !Array.isArray(error) ? error.retryAfterMs : undefined;
+  if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0)
+    return Math.min(Math.ceil(retryAfterMs / 1000), 3600);
   const m = text.match(REFUSAL_AFTER);
   return m ? Math.min(Number(m[1]), 3600) : 0;
 }

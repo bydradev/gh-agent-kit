@@ -1453,6 +1453,12 @@ test("the command reads a capacity refusal's wait as the workflow's refusal_paus
     {},
     "x",
     null,
+    { message: "[ttft_admission_refused] the cell is at capacity", retryAfterMs: 16000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 16000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 36000000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 0 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: "16000" },
+    { message: "[ttft_admission_refused] the cell is at capacity", retryAfterMs: 450 },
   ];
   const files = {
     "refusal-pause.sh": `${fn}\n`,
@@ -1478,6 +1484,7 @@ done`,
   );
   assert.deepEqual(localPauses, hostedPauses);
   assert.deepEqual(hostedPauses.slice(0, 3), ["16", "3600", "0"]);
+  assert.deepEqual(hostedPauses.slice(-6), ["16", "16", "3600", "0", "4", "1"]);
 });
 
 // The driver localScanWaits runs: the command's scan() with its waits

@@ -2112,13 +2112,20 @@ jobs:
           failures=0
           carried=0
           stopped=""
-          # The seconds the refusal names (0 when it names none, an hour at
-          # most) when the latest attempt ended on that refusal; nothing for
-          # any other attempt.
+          # The seconds the refusal asks for (`retryAfterMs` in ms, or the
+          # seconds its message names), 0 when none, an hour at most, when the
+          # latest attempt ended on that refusal; nothing for any other attempt.
           refusal_pause() {
-            jq -rs 'map(select(.type == "error")) | last // empty | .error | tostring
-              | select(test("ttft_admission_refused|at capacity"))
-              | (capture("after (?<s>[0-9]+) ?s\\b").s | tonumber | if . > 3600 then 3600 else . end) // 0' \
+            jq -rs 'map(select(.type == "error")) | last // empty | .error as $error
+              | ($error | tostring) as $text
+              | select($text | test("ttft_admission_refused|at capacity"))
+              | ($error | if type == "object" then . else {} end | .retryAfterMs? // null) as $retry
+              | if ($retry | type) == "number" and $retry >= 0 then
+                  ($retry / 1000 | ceil | if . > 3600 then 3600 else . end)
+                else
+                  (($text | capture("after (?<s>[0-9]+) ?s\\b").s | tonumber) // 0
+                   | if . > 3600 then 3600 else . end)
+                end' \
               "$RUNNER_TEMP/opencode-attempt-events.jsonl" 2>/dev/null || true
           }
           # The class of the error the latest attempt ended on; other for none.
@@ -2622,13 +2629,20 @@ jobs:
           failures=0
           carried=0
           stopped=""
-          # The seconds the refusal names (0 when it names none, an hour at
-          # most) when the latest attempt ended on that refusal; nothing for
-          # any other attempt.
+          # The seconds the refusal asks for (`retryAfterMs` in ms, or the
+          # seconds its message names), 0 when none, an hour at most, when the
+          # latest attempt ended on that refusal; nothing for any other attempt.
           refusal_pause() {
-            jq -rs 'map(select(.type == "error")) | last // empty | .error | tostring
-              | select(test("ttft_admission_refused|at capacity"))
-              | (capture("after (?<s>[0-9]+) ?s\\b").s | tonumber | if . > 3600 then 3600 else . end) // 0' \
+            jq -rs 'map(select(.type == "error")) | last // empty | .error as $error
+              | ($error | tostring) as $text
+              | select($text | test("ttft_admission_refused|at capacity"))
+              | ($error | if type == "object" then . else {} end | .retryAfterMs? // null) as $retry
+              | if ($retry | type) == "number" and $retry >= 0 then
+                  ($retry / 1000 | ceil | if . > 3600 then 3600 else . end)
+                else
+                  (($text | capture("after (?<s>[0-9]+) ?s\\b").s | tonumber) // 0
+                   | if . > 3600 then 3600 else . end)
+                end' \
               "$RUNNER_TEMP/opencode-attempt-events.jsonl" 2>/dev/null || true
           }
           # The class of the error the latest attempt ended on; other for none.
