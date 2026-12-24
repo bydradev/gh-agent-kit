@@ -1169,9 +1169,9 @@ jobs:
       # runners read this one checkout. A file or skill the base does
       # not have (a first adoption) keeps the head copy, as review-guidelines
       # says, but an AGENTS.md the base lacks is removed. The CLI runs with
-      # --restricted below, which loads no project memory (with the pinned
-      # 2.1.306, neither a CLAUDE.md nor an AGENTS.md and their @imports
-      # reached the model; tested 2026-10-23); the skill has the reviewer
+      # --restricted below, which loads no project memory (with Claude Code
+      # 2.1.306, then pinned, neither a CLAUDE.md nor an AGENTS.md and their
+      # @imports reached the model; tested 2026-10-23); the skill has the reviewer
       # read the base's rules itself. As a second guard, every CLAUDE.md and
       # CLAUDE.local.md is removed, since a CLAUDE.md would otherwise load
       # every file it imports from the checkout, which is the head. Paths
@@ -1570,8 +1570,8 @@ jobs:
       # PushNotification, Artifact, SendUserFile and ShareOnboardingGuide,
       # which send something out of the run.
       # Read-only ones such as CronList, ListAgents and ToolSearch stay
-      # (names read from the 2.1.306 and 2.1.331 binaries and the tools
-      # reference, code.claude.com/docs/en/tools-reference, 2026-11-24);
+      # (names read from the pinned 2.1.352 binary and the tools
+      # reference, code.claude.com/docs/en/tools-reference, 2026-12-24);
       # its file reads stay inside the
       # checkout (blockReadsOutsideWorkingDirectories) and out of .git; and
       # its own process and subprocesses see empty GH_TOKEN and
@@ -1914,8 +1914,8 @@ jobs:
       - name: Install Claude Code
         if: env.RUN != 'false' && env.KIT_REVIEW_RUNNER != 'opencode'
         env:
-          VERSION: 2.1.306
-          SHA256: 520bc6c1f40af466bd03a278b5ae1af1a2938bc7de5b9e5cb15526da20d71cfe
+          VERSION: 2.1.352
+          SHA256: 8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa
         # The bucket rate-limits (HTTP 429) when several runs download at
         # once, and an HTTP/2 stream can drop mid-transfer (curl exit 92),
         # which curl does not count as transient. So every failure is

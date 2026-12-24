@@ -684,8 +684,8 @@ its default for the model: `medium` on Opus 5.5, Sonnet 5.5 and Haiku 5.5,
 `xhigh` on Opus 4.7 and `high` on the other Claude models that take effort
 (<https://code.claude.com/docs/en/model-config>, read 2026-10-27), and
 `high` on a Go model it does not know ([OpenCode Go](#opencode-go)). The
-pinned CLI (2.1.306) takes the five levels above and ignores any other
-value with a warning (checked against that release's binary on 2026-10-22),
+CLI takes the five levels above and ignores any other value with a warning
+(checked against the then-pinned 2.1.306 binary on 2026-10-22),
 which is why the settings step refuses one instead. Which levels a model
 accepts is Anthropic's list for that model: Opus 5.5, Opus 5, Sonnet 5.5,
 Sonnet 5 and Haiku 5.5 take all five, while Opus 4.6 and Sonnet 4.6 have no
@@ -841,9 +841,9 @@ allows (all read 2026-10-26 unless a date is given):
   which would run the checkout's code beside the Go key (tried on
   2026-10-28). The diff still shows a change to them. A checkout's `.env`
   and `bunfig.toml`, which a Bun program can load as it starts, stay:
-  traced on 2026-10-28 in a directory holding both, the pinned OpenCode
-  (`--version`, `models`) and Claude Code (`--version`) never opened them.
-  Trace again when a pin moves.
+  traced in a directory holding both, the pinned OpenCode (`--version`,
+  `models`) on 2026-10-28 and Claude Code 2.1.352 (`--version`) on
+  2026-12-24 never opened them. Trace again when a pin moves.
 - Every [permission](https://opencode.ai/docs/permissions/) is denied but
   reads, searches and file listing inside the checkout (and, for the scan,
   its input directory) and the run's MCP tools. A denied tool is not
@@ -1064,9 +1064,9 @@ creates a worktree and branch or switches into an existing one, and
 `PushNotification`, `Artifact`, `SendUserFile` and `ShareOnboardingGuide`
 send something out of the run. Read-only tools such as
 `CronList`, `ListAgents` and `ToolSearch` stay. The names were read from
-the pinned 2.1.306 binary, the latest 2.1.331 and Claude Code's
+the pinned 2.1.352 binary and Claude Code's
 [tools reference](https://code.claude.com/docs/en/tools-reference) on
-2026-11-24. OpenCode's deny-all permissions leave its own subagent tool
+2026-12-24. OpenCode's deny-all permissions leave its own subagent tool
 out. Every GitHub read and write goes through the MCP server in
 `.github/scripts/mcp-server.mjs`, which runs from a root-owned copy
 outside the checkout, holds the job token in its own environment only, and

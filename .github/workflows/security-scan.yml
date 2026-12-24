@@ -1751,8 +1751,8 @@ jobs:
       - name: Install Claude Code
         if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER != 'opencode'
         env:
-          VERSION: 2.1.306
-          SHA256: 520bc6c1f40af466bd03a278b5ae1af1a2938bc7de5b9e5cb15526da20d71cfe
+          VERSION: 2.1.352
+          SHA256: 8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa
         # The bucket rate-limits (HTTP 429) when several runs download at
         # once, and an HTTP/2 stream can drop mid-transfer (curl exit 92),
         # which curl does not count as transient. So every failure is
