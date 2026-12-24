@@ -23,10 +23,14 @@ array, `mcp.servers`, `providers.<id>.settings`, `update`, `agents`),
 `GET /api/model` for the model and variant checks, `--standalone` for
 runs, and `run --format json` events for the scan and its verification.
 The scan no longer uses the v1 server flow or session export, and the v1
-plugin-install seed is gone. Real OpenCode Go runs (v2 error events, the
-capacity refusal, `.git` and input permission denials, the MCP server's
-timeouts) still need an `OPENCODE_API_KEY`; the tests cover them with
-stubs.
+plugin-install seed is gone. Verified on 2026-12-24 with the pinned v2.5.1
+binary and a live OpenCode Go key: a normal Go run answered `OK`; a checkout
+read worked while `.git/HEAD` and an outside file were refused (`Permission
+denied: read` and `external_directory`); the scan-input directory allowance
+worked; the agent-kit MCP server connected and `agent-kit_log` returned the
+git log; a real unavailable-model v2 error event classified as `other`; and
+a v2 capacity-refusal error event from a local endpoint classified as
+`capacity refusal` with a 1 s pause.
 
 ### Hosted scan timeouts (2026-12-12)
 
