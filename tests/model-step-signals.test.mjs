@@ -236,8 +236,8 @@ const gone = (pid) => {
 };
 const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// A stub CLI (Claude Code, or OpenCode's run) that lists `models` when
-// asked, otherwise starts a child and waits, writing its own pid and the
+// A stub CLI (Claude Code, or OpenCode's run) that answers v2's model list
+// on `serve`, or starts a child and waits, writing its own pid and the
 // child's to `pids`. On SIGTERM it stops (mode stop), stops a second later
 // (late), or ignores it, its child too (ignore), so only a SIGKILL ends
 // them. `before`, when given, is a run that comes first: it prints those
@@ -247,9 +247,31 @@ function cliStub(dir, mode, { before, stateFile, at } = {}) {
   const stub = path.join(dir, "cli");
   const pids = path.join(dir, "pids");
   fs.writeFileSync(path.join(dir, "models.txt"), MODELS);
+  fs.writeFileSync(
+    path.join(dir, "serve.cjs"),
+    `const fs = require("node:fs");
+const http = require("node:http");
+const body = fs.readFileSync(${JSON.stringify(path.join(dir, "models.txt"))}, "utf8");
+const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/api/model") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(body);
+    return;
+  }
+  res.writeHead(404, { "content-type": "application/json" });
+  res.end("{}");
+});
+server.listen(0, "127.0.0.1", () => console.log("server listening on http://127.0.0.1:" + server.address().port));
+`,
+  );
   const onTerm = { stop: "", late: "trap '/bin/sleep 1; exit 0' TERM", ignore: "trap '' TERM" }[
     mode
   ];
+  const hold = `${onTerm}
+/bin/sleep 60 &
+echo "$$ $!" > "${pids}.new" && mv "${pids}.new" "${pids}"
+wait
+wait`;
   let first = "";
   if (before) {
     fs.writeFileSync(
@@ -267,13 +289,14 @@ fi`;
   fs.writeFileSync(
     stub,
     `#!/bin/bash
-${at === "models" ? "" : `if [ "$1" = models ]; then cat "${dir}/models.txt"; exit 0; fi`}
+if [ "$1" = serve ]; then
+  if [ ${JSON.stringify(at ?? "")} = "models" ]; then
+${hold}
+  fi
+  exec ${JSON.stringify(process.execPath)} "${path.join(dir, "serve.cjs")}"
+fi
 ${first}
-${onTerm}
-/bin/sleep 60 &
-echo "$$ $!" > "${pids}.new" && mv "${pids}.new" "${pids}"
-wait
-wait
+${hold}
 `,
     { mode: 0o755 },
   );
@@ -443,18 +466,16 @@ function opencodeStep(t, [file, step, kind, allowedName, allowed], mode, options
   };
 }
 
-// The scan's stub server: `models` lists, `serve` answers the session and
-// never the message, as a model still running, and writes its pid and that
-// of a child it starts in a group of its own, as OpenCode starts its
-// tools' processes, which it does not stop. On SIGTERM it stops, stops a
-// second later or ignores it, as for the CLI. With `at` "session" the
-// session is never answered either, and with "models" the model list runs
-// until it is stopped, the same way.
-function scanStep(t, step, mode, at = "message") {
+// The scan's stub CLI: `serve` answers v2's model list at /api/model, and
+// `run` holds as a model still running, writing its pid and that of a child
+// it starts in a group of its own, as OpenCode starts its tools' processes,
+// which it does not stop. On SIGTERM it stops, stops a second later or
+// ignores it, as for the CLI. With `at` "models" the model list's server
+// never answers; otherwise the run holds until it is stopped.
+function scanStep(t, step, mode, at = "run") {
   const b = base(t, "security-scan.yml", mode);
   const stub = path.join(b.dir, "opencode");
   const pids = path.join(b.dir, "server-pids");
-  const asked = path.join(b.dir, "asked");
   const onTerm = {
     stop: "process.exit(143)",
     late: "setTimeout(() => process.exit(0), 1000)",
@@ -474,31 +495,26 @@ const hold = () => {
   child.unref();
   fs.writeFileSync(${JSON.stringify(pids)}, process.pid + " " + child.pid);
 };
-if (command === "models" && at === "models") {
-  hold();
-  fs.writeFileSync(${JSON.stringify(asked)}, "");
-  setInterval(() => {}, 1000);
-} else if (command === "models") {
-  process.stdout.write(fs.readFileSync(${JSON.stringify(path.join(b.dir, "models.txt"))}, "utf8"));
-} else if (command === "serve") {
-  hold();
-  const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      if (req.method === "POST" && req.url === "/session" && at === "session") return fs.writeFileSync(${JSON.stringify(asked)}, "");
-      if (req.method === "POST" && req.url === "/session") {
+if (command === "serve") {
+  if (at === "models") {
+    hold();
+    setInterval(() => {}, 1000);
+  } else {
+    const server = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/model") {
         res.writeHead(200, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ id: "ses_1" }));
+        return res.end(fs.readFileSync(${JSON.stringify(path.join(b.dir, "models.txt"))}, "utf8"));
       }
-      if (req.method === "POST" && req.url === "/session/ses_1/message") return fs.writeFileSync(${JSON.stringify(asked)}, "");
       res.writeHead(404);
       res.end("{}");
     });
-  });
-  server.listen(0, "127.0.0.1", () => {
-    console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
-  });
+    server.listen(0, "127.0.0.1", () => {
+      console.log("server listening on http://127.0.0.1:" + server.address().port);
+    });
+  }
+} else if (command === "run") {
+  hold();
+  setInterval(() => {}, 1000);
 }
 `,
     { mode: 0o755 },
@@ -523,7 +539,7 @@ if (command === "models" && at === "models") {
       KIT_SECURITY_TIMEOUT_MINUTES: "30",
     },
     ready: () =>
-      fs.existsSync(asked) && fs.existsSync(pids)
+      fs.existsSync(pids)
         ? fs.readFileSync(pids, "utf8").trim().split(" ").map(Number)
         : null,
   };
@@ -583,10 +599,9 @@ describe(
         checkStopped(await interrupt(s, "SIGTERM", s.cli.pids), "SIGTERM", step[1]);
       });
     for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"])
-      for (const at of ["models", "session"])
-        test(`security-scan.yml, ${step}: SIGINT at its ${at}`, async (t) => {
-          const s = scanStep(t, step, "late", at);
-          checkStopped(await interrupt(s, "SIGINT", s.ready), "SIGINT", `${step} at ${at}`);
-        });
+      test(`security-scan.yml, ${step}: SIGINT at its models`, async (t) => {
+        const s = scanStep(t, step, "late", "models");
+        checkStopped(await interrupt(s, "SIGINT", s.ready), "SIGINT", `${step} at models`);
+      });
   },
 );

@@ -157,16 +157,16 @@ test("the check is found before any model runs, and the secret reaches no step t
   for (const name of RUN_STEPS) assert.doesNotMatch(code(name), /PRIVATE_REPO_NAMES/, name);
 });
 
-test("each OpenCode run step empties the shared server log before it starts anything", () => {
-  // Otherwise a verification cancelled before its server starts would show
-  // the scan's server log as its own (#198).
+test("each OpenCode run step empties the shared OpenCode log before it starts anything", () => {
+  // Otherwise a verification cancelled before its run starts would show
+  // the scan's log as its own (#198).
   for (const name of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
     const script = stepScript(FILE, name)
       .split("\n")
       .filter((l) => l.trim() && !l.trim().startsWith("#"));
     // The prompt comes first (the prompt tests read it there), then this.
     assert.match(script[0], /^prompt="/, name);
-    assert.equal(script[1], ': > "$RUNNER_TEMP/opencode-serve.log"', name);
+    assert.equal(script[1], ': > "$RUNNER_TEMP/opencode-stderr"', name);
   }
 });
 
@@ -273,15 +273,15 @@ for (const name of ["Run the scan", "Verify the candidate findings"]) {
     ]);
   });
 
-  test(`${name}: a cancelled OpenCode run's server log is printed, held to the base check`, (t) => {
-    const log = (r, text) => fs.writeFileSync(r.file("opencode-serve.log"), text);
+  test(`${name}: a cancelled OpenCode run's log is printed, held to the base check`, (t) => {
+    const log = (r, text) => fs.writeFileSync(r.file("opencode-stderr"), text);
     const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") + "\n::error::steered";
     // Without a base check: printed here, last 50 lines, commands stopped.
     const none = runner(t);
     log(none, lines);
     const plain = none.run(print, { HELD: none.file("run-log"), RUN_OUTCOME: "cancelled" });
     assert.equal(plain.status, 0, plain.stdout + plain.stderr);
-    assert.match(plain.stdout, /^OpenCode's server log after the run was cancelled, its last 50 lines:$/m);
+    assert.match(plain.stdout, /^OpenCode's log after the run was cancelled, its last 50 lines:$/m);
     assert.match(plain.stdout, /^::stop-commands::[0-9a-f]{32}\n/m);
     assert.doesNotMatch(plain.stdout, /^line 11$/m);
     assert.match(plain.stdout, /^line 12$/m);

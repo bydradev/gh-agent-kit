@@ -27,7 +27,7 @@ If several causes appear, every applicable row must say Yes.
 
 Exclude all other unclassified failures, including a missing key secret,
 a model or effort the pinned CLI cannot use or check, an unreadable model
-list, OpenCode's server failing to start, a size limit, a refusal for lack
+list, OpenCode's model-list server failing to start, a size limit, a refusal for lack
 of write access, a failed settings job or a moved base.
 
 ## Check the provider

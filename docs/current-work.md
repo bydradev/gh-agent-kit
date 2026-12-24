@@ -14,6 +14,20 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### OpenCode v2 upgrade (2026-12-24)
+
+[#197](https://github.com/bydradev/gh-agent-kit/issues/197):
+`pr-review`, `security-scan`, `issue-triage` and the local scan now pin
+OpenCode 2.5.1 and use v2's native configuration (`permissions` rules
+array, `mcp.servers`, `providers.<id>.settings`, `update`, `agents`),
+`GET /api/model` for the model and variant checks, `--standalone` for
+runs, and `run --format json` events for the scan and its verification.
+The scan no longer uses the v1 server flow or session export, and the v1
+plugin-install seed is gone. Real OpenCode Go runs (v2 error events, the
+capacity refusal, `.git` and input permission denials, the MCP server's
+timeouts) still need an `OPENCODE_API_KEY`; the tests cover them with
+stubs.
+
 ### Hosted scan timeouts (2026-12-12)
 
 The [stand-in procedure](../.github/gh-agent-kit/scan-stand-in.md) now

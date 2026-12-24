@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, SEEDED, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -341,28 +341,31 @@ if [ "$1" = +%s ] && [ -f "${clock}" ]; then cat "${clock}"; else exec "${realDa
 test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and an isolated configuration", (t) => {
   const r = run(t);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "Read the skill."]);
+  assert.deepEqual(r.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "Read the skill."]);
   assert.equal(r.config.model, "opencode-go/deepseek-v4.1-flash");
-  assert.equal(r.config.small_model, "opencode-go/deepseek-v4.1-flash");
-  assert.equal(r.config.autoupdate, false);
+  assert.equal(r.config.small_model, undefined);
+  assert.equal(r.config.update, "disable");
   assert.equal(r.config.share, "disabled");
-  assert.deepEqual(r.config.agent, { build: { steps: 120 } });
+  assert.deepEqual(r.config.agents, {
+    build: { steps: 120 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
   // The key reaches OpenCode by its environment, never in the configuration.
   assert.equal(r.env.OPENCODE_API_KEY, "ok");
-  assert.equal(r.config.provider["opencode-go"].options.apiKey, "{env:OPENCODE_API_KEY}");
+  assert.equal(r.config.providers["opencode-go"].settings.apiKey, "{env:OPENCODE_API_KEY}");
   // 10 minutes for the response headers, not 1.19.3's 5 (#198).
-  assert.equal(r.config.provider["opencode-go"].options.headerTimeout, 600000);
+  assert.equal(r.config.providers["opencode-go"].settings.headerTimeout, 600000);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
   for (const name of [
     "OPENCODE_DISABLE_PROJECT_CONFIG",
-    "OPENCODE_PURE",
     "OPENCODE_DISABLE_CLAUDE_CODE",
-    "OPENCODE_DISABLE_EXTERNAL_SKILLS",
     "OPENCODE_DISABLE_AUTOUPDATE",
-    "OPENCODE_DISABLE_LSP_DOWNLOAD",
     "OPENCODE_DISABLE_MODELS_FETCH",
   ]) {
     assert.equal(r.env[name], "1", name);
+  }
+  for (const name of ["OPENCODE_PURE", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_LSP_DOWNLOAD"]) {
+    assert.equal(r.env[name], undefined, name);
   }
   const home = path.join(r.temp, "opencode-home");
   assert.equal(r.env.HOME, home);
@@ -376,30 +379,24 @@ test("pr-review.yml, Run the review on OpenCode: the run gets the Go model and a
   assert.match(r.stdout, /^cost_usd \(Go prices\): 0\.75$/m);
   assert.match(r.stdout, /^tokens: input 11, cache read 12, cache write 2, output 5, reasoning 1$/m);
   assert.match(r.stdout, /^result: Posted the report\.$/m);
-  // The model list comes from the same isolated CLI, given only the
-  // provider: no server, no permissions.
-  assert.deepEqual(r.modelsArgs, ["models", "opencode-go", "--verbose"]);
-  assert.deepEqual(r.modelsConfig, { provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } } });
+  // The model list comes from a short-lived isolated v2 server, given only
+  // the provider.
+  assert.deepEqual(r.modelsArgs, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"]);
+  assert.deepEqual(r.modelsConfig, {
+    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  });
   assert.equal(r.modelsEnv.HOME, home);
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   assert.equal(r.modelsEnv.OPENCODE_DISABLE_MODELS_FETCH, "1");
   assert.equal(r.modelsEnv.GH_TOKEN, "");
-});
-
-// #153: the listing and the run start with the configuration folder
-// seeded, so OpenCode does not install @opencode-ai/plugin and block its
-// server.
-test("pr-review.yml, Run the review on OpenCode: the CLI starts with the plugin install's state seeded", (t) => {
-  const r = run(t);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.seeds.map((s) => s.command), ["models", "run"]);
-  for (const s of r.seeds) assert.deepEqual(s.seed, SEEDED, s.command);
+  // No v1 plugin-install seed is written into the empty home.
+  assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
 });
 
 test("pr-review.yml, Run the review on OpenCode: an effort level is a variant the model offers", (t) => {
   const max = run(t, { effort: "max" });
   assert.equal(max.status, 0, max.stdout + max.stderr);
-  assert.deepEqual(max.args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "max", "Read the skill."]);
+  assert.deepEqual(max.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash#max", "Read the skill."]);
   assert.match(max.stdout, /^variant: max$/m);
 
   // OpenCode would run a variant the model lacks with none, silently, so
@@ -418,7 +415,7 @@ test("pr-review.yml, Run the review on OpenCode: an effort level is a variant th
   // The last model in the list is read whole too.
   const last = run(t, { model: "glm-5.3-flash" });
   assert.equal(last.status, 0, last.stdout + last.stderr);
-  assert.deepEqual(last.args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
+  assert.deepEqual(last.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
 });
 
 test("pr-review.yml, Run the review on OpenCode: a model the pinned CLI does not list fails before the run", (t) => {
@@ -452,23 +449,25 @@ test("pr-review.yml, Run the review on OpenCode: a model the pinned CLI does not
 });
 
 test("pr-review.yml, Run the review on OpenCode: everything is denied but reads and the review's server tools", (t) => {
-  const permission = run(t).config.permission;
-  assert.equal(Object.keys(permission)[0], "*");
-  assert.equal(permission["*"], "deny");
-  assert.equal(permission.external_directory, "deny");
-  assert.deepEqual(permission.read, { "*": "allow", ".git": "deny", ".git/*": "deny" });
-  assert.equal(permission.grep, "allow");
-  assert.equal(permission.glob, "allow");
+  const permission = run(t).config.permissions;
+  assert.deepEqual(permission.slice(0, 7), [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: ".git", effect: "deny" },
+    { action: "read", resource: ".git/*", effect: "deny" },
+    { action: "grep", resource: "*", effect: "allow" },
+    { action: "glob", resource: "*", effect: "allow" },
+  ]);
   const tools = REVIEW_ALLOWED.split(",")
     .filter((n) => n.startsWith("mcp__"))
     .map((n) => n.replace("mcp__agent-kit__", "agent-kit_"));
   assert.deepEqual(
-    Object.keys(permission).filter((k) => k.startsWith("agent-kit_")),
-    tools,
+    permission.slice(7),
+    tools.map((tool) => ({ action: tool, resource: "*", effect: "allow" })),
   );
-  for (const k of tools) assert.equal(permission[k], "allow", k);
   for (const k of ["bash", "edit", "write", "webfetch", "websearch", "task", "skill"]) {
-    assert.equal(permission[k], undefined, k);
+    assert.ok(!permission.some((rule) => rule.action === k), k);
   }
 
   const unknown = run(t, { allowed: "Read,Bash" });
@@ -493,8 +492,13 @@ test("pr-review.yml, Run the review on OpenCode: the MCP server starts with its 
   fs.writeFileSync(dump, "process.stdout.write(JSON.stringify(process.env));\n");
   const r = run(t, { serverArgs: [dump] });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const command = r.config.mcp["agent-kit"].command;
-  assert.equal(r.config.mcp["agent-kit"].type, "local");
+  const command = r.config.mcp.servers["agent-kit"].command;
+  assert.equal(r.config.mcp.servers["agent-kit"].type, "local");
+  assert.deepEqual(r.config.mcp.servers["agent-kit"].timeout, {
+    startup: 120000,
+    catalog: 120000,
+    execution: 120000,
+  });
   assert.deepEqual(command.slice(0, 2), ["/usr/bin/env", "-i"]);
   assert.equal(command.at(-1), dump);
   // Started as OpenCode would start it, with the key in the parent's
@@ -629,10 +633,12 @@ test("pr-review.yml, Run the review on OpenCode: a run Go turns away as at capac
   const r = run(t, { runs: [{ events: first, exit: 1 }, { events: SUCCESS.map((e) => ({ sessionID: "ses_1", ...e })) }], effort: "high" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.calls.length, 2);
-  assert.deepEqual(r.calls[1].args.slice(0, 9), ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "high", "--session"]);
-  assert.equal(r.calls[1].args[9], "ses_1");
-  assert.match(r.calls[1].args[10], /^OpenCode Go turned your last request away because it was at capacity/);
-  assert.deepEqual(r.calls[1].config.agent, { build: { steps: 119 } });
+  assert.deepEqual(r.calls[1].args.slice(0, 9), ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash#high", "--session", "ses_1"]);
+  assert.match(r.calls[1].args[9], /^OpenCode Go turned your last request away because it was at capacity/);
+  assert.deepEqual(r.calls[1].config.agents, {
+    build: { steps: 119 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
   assert.deepEqual(r.slept, ["60"]);
   assert.match(r.stdout, /in 60 s \(refusal 1 in a row\)$/m);
   assert.match(r.stdout, /^errors: $/m);
@@ -709,7 +715,7 @@ test("pr-review.yml, Run the review on OpenCode: the server gets the public-cont
   };
   const r = run(t, { serverArgs: [dump], serverEnv });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const command = r.config.mcp["agent-kit"].command;
+  const command = r.config.mcp.servers["agent-kit"].command;
   const started = spawnSync(command[0], command.slice(1), { encoding: "utf8" });
   assert.equal(started.status, 0, started.stderr);
   const env = JSON.parse(started.stdout);
@@ -895,11 +901,14 @@ test("pr-review.yml, Run the review on OpenCode: a run that ends without its rep
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.calls.length, 2);
   const args = r.calls[1].args;
-  assert.deepEqual(args.slice(0, 10), ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "high", "--session", "ses_1"]);
-  assert.equal(args.length, 11);
+  assert.deepEqual(args.slice(0, 9), ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash#high", "--session", "ses_1"]);
+  assert.equal(args.length, 10);
   // The steps the run has left, and nothing else of the configuration changed.
-  assert.deepEqual(r.calls[1].config.agent, { build: { steps: 118 } });
-  assert.deepEqual({ ...r.calls[1].config, agent: null }, { ...r.calls[0].config, agent: null });
+  assert.deepEqual(r.calls[1].config.agents, {
+    build: { steps: 118 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
+  assert.deepEqual({ ...r.calls[1].config, agents: null }, { ...r.calls[0].config, agents: null });
   const warned = askedAgain(r.stdout);
   assert.equal(warned.length, 1, r.stdout);
   assert.match(warned[0], /^::warning::the reviewer's run ended without posting its report, so it is asked once more in the same session, with 118 steps and 1[45][0-9]{2} s left$/);
@@ -1044,7 +1053,10 @@ test("pr-review.yml, Run the review on OpenCode: a posted report, no state file,
   const three = run(t, { runs: [{ events: DONE }, { events: DONE, state: POSTED }], state: UNREPORTED, maxTurns: "5" });
   assert.equal(three.status, 0, three.stdout + three.stderr);
   assert.equal(three.calls.length, 2);
-  assert.deepEqual(three.calls[1].config.agent, { build: { steps: 3 } });
+  assert.deepEqual(three.calls[1].config.agents, {
+    build: { steps: 3 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
   const check = reportCheck(t, three.temp, [REPORT]);
   assert.equal(check.status, 0, check.stdout + check.stderr);
 });
@@ -1058,7 +1070,10 @@ test("pr-review.yml, Run the review on OpenCode: a run carried on after an error
   assert.deepEqual(r.calls[2].args.slice(-3, -1), ["--session", "ses_1"]);
   assert.match(r.calls[2].args.at(-1), /^Your run ended without posting/);
   // 120 less the failed attempt's step and the carried-on run's two.
-  assert.deepEqual(r.calls[2].config.agent, { build: { steps: 117 } });
+  assert.deepEqual(r.calls[2].config.agents, {
+    build: { steps: 117 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
 });
 
 test("pr-review.yml, Run the review on OpenCode: asked again, a run that fails, is closed or reaches the turn limit fails the step", (t) => {
@@ -1093,7 +1108,10 @@ test("pr-review.yml, Run the review on OpenCode: asked again, a run that fails, 
   const turns = run(t, { runs: [{ events: DONE }, { events: DONE3, state: POSTED }], state: UNREPORTED, maxTurns: "5" });
   assert.equal(turns.status, 1, turns.stdout);
   assert.equal(turns.calls.length, 2);
-  assert.deepEqual(turns.calls[1].config.agent, { build: { steps: 3 } });
+  assert.deepEqual(turns.calls[1].config.agents, {
+    build: { steps: 3 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
   annotated(turns.stdout, "turn limit");
 });
 

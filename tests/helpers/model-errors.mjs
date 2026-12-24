@@ -1,44 +1,51 @@
 // Errors a provider reports, for the run steps' carry-on and their failure
 // annotations (docs/setup.md, "When a model run fails"), in the shape
-// OpenCode 1.19.3 gives them (its APIError, ProviderAuthError and
-// UnknownError: packages/core/src/v1/session.ts and
-// packages/opencode/src/session/message-v2.ts, read 2026-12-07), and the
-// class the workflow's classifier names for each. Each message carries a
-// marker that must never reach an annotation.
+// OpenCode v2 gives them (Session.StructuredError: {type, message, status?,
+// response?: {body}, retryAfterMs?}; packages/schema/src/session-error.ts
+// at v2.5.1), with legacy v1 shapes too, and the class the workflow's
+// classifier names for each. Each message carries a marker that must never
+// reach an annotation.
 import assert from "node:assert/strict";
 
 export const MARK = "provider-said-this";
 
 // Errors a wait can fix: each is carried on.
 export const PASSING = [
-  ["an overload (503)", { name: "APIError", data: { message: `Service Unavailable ${MARK}`, statusCode: 503, isRetryable: true } }, "provider overload or server error"],
-  ["a server error (500)", { name: "APIError", data: { message: `Internal ${MARK}`, statusCode: 500, isRetryable: true } }, "provider overload or server error"],
-  ["a rate limit (429)", { name: "APIError", data: { message: `Slow down ${MARK}`, statusCode: 429, isRetryable: true } }, "rate limit"],
-  [
-    "a dropped connection",
-    { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: true, metadata: { code: "ECONNRESET" } } },
-    "provider overload or server error",
-  ],
+  ["a provider internal error (500)", { type: "provider.internal", message: `Internal ${MARK}`, status: 500 }, "provider overload or server error"],
+  ["a provider error (503)", { type: "provider.internal", message: `Service Unavailable ${MARK}`, status: 503 }, "provider overload or server error"],
+  ["a rate limit (429)", { type: "provider.rate-limit", message: `Slow down ${MARK}`, status: 429 }, "rate limit"],
+  ["a rate limit without a status", { type: "provider.rate-limit", message: `Slow down, rate limit ${MARK}` }, "rate limit"],
+  ["a transport error", { type: "provider.transport", message: `Connection reset by server ${MARK}` }, "provider overload or server error"],
+  ["a provider timeout", { type: "provider.timeout", message: `Timed out ${MARK}` }, "provider overload or server error"],
   // Go's message in the sampled logs, with no status code: its text decides.
-  ["Go's overload text", { name: "UnknownError", data: { message: `The inference service is overloaded. Please try again later. ${MARK}` } }, "provider overload or server error"],
+  ["Go's overload text", { type: "provider.unknown", message: `The inference service is overloaded. Please try again later. ${MARK}` }, "provider overload or server error"],
 ];
 
 // Errors a wait cannot fix: each fails at once.
 export const FATAL = [
-  ["a refused key (401)", { name: "APIError", data: { message: `Invalid API key ${MARK}`, statusCode: 401, isRetryable: false } }, "key or credit"],
-  ["no credit (402)", { name: "APIError", data: { message: `Payment required ${MARK}`, statusCode: 402, isRetryable: false } }, "key or credit"],
-  ["OpenCode's auth error", { name: "ProviderAuthError", data: { providerID: "opencode-go", message: `No key ${MARK}` } }, "key or credit"],
+  ["a refused key (401)", { type: "provider.auth", message: `Invalid API key ${MARK}`, status: 401 }, "key or credit"],
+  ["no credit (402)", { type: "provider.quota", message: `Payment required ${MARK}`, status: 402 }, "key or credit"],
+  ["OpenCode's auth error", { type: "provider.auth", message: `No API key ${MARK}` }, "key or credit"],
   // No wait the job can afford refills a used-up allowance, whatever its
   // status (#158).
-  ["a used-up allowance (429)", { name: "APIError", data: { message: `Usage limit reached ${MARK}`, statusCode: 429, isRetryable: true } }, "key or credit"],
-  // A transport error OpenCode marks not retryable is not a passing one (#158).
-  [
-    "a dropped connection marked not retryable",
-    { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: false, metadata: { code: "ECONNRESET" } } },
-    "other",
-  ],
-  ["an unknown model (404)", { name: "APIError", data: { message: `Model not found ${MARK}`, statusCode: 404, isRetryable: false } }, "other"],
-  ["an error the classifier does not know", { name: "UnknownError", data: { message: `Something odd ${MARK}` } }, "other"],
+  ["a used-up allowance (429)", { type: "provider.go-limit", message: `Usage limit reached ${MARK}`, status: 429 }, "key or credit"],
+  ["an exhausted Go allowance", { type: "provider.go-limit", message: `Go usage limit reached ${MARK}` }, "key or credit"],
+  ["a workspace budget limit", { type: "provider.budget-limit", message: `Workspace usage limit reached ${MARK}` }, "key or credit"],
+  ["a free usage limit", { type: "provider.free-limit", message: `Free usage limit reached ${MARK}`, status: 429 }, "key or credit"],
+  // A status code decides over a transport type too.
+  ["a non-retryable transport error (400)", { type: "provider.transport", message: `Connection reset by server ${MARK}`, status: 400 }, "other"],
+  ["an unknown model (404)", { type: "provider.no-route", message: `Model not found ${MARK}`, status: 404 }, "other"],
+  ["an error the classifier does not know", { type: "unknown", message: `Something odd ${MARK}` }, "other"],
+];
+
+// The v1 error shape, which the classifier still reads for older stored runs
+// and Claude Code's synthetic errors.
+export const LEGACY = [
+  ["an overload (503)", { name: "APIError", data: { message: `Service Unavailable ${MARK}`, statusCode: 503, isRetryable: true } }, "provider overload or server error"],
+  ["a rate limit (429)", { name: "APIError", data: { message: `Slow down ${MARK}`, statusCode: 429, isRetryable: true } }, "rate limit"],
+  ["a dropped connection", { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: true, metadata: { code: "ECONNRESET" } } }, "provider overload or server error"],
+  ["OpenCode's auth error", { name: "ProviderAuthError", data: { providerID: "opencode-go", message: `No key ${MARK}` } }, "key or credit"],
+  ["a dropped connection marked not retryable", { name: "APIError", data: { message: `Connection reset by server ${MARK}`, isRetryable: false, metadata: { code: "ECONNRESET" } } }, "other"],
 ];
 
 // #158: messages, each with the response body it may come with, that say

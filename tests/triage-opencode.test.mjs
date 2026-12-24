@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
-import { LOG_LINE, SEEDED, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, opencodeStub, ownEnvNames, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -229,28 +229,31 @@ function run(
 test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model and an isolated configuration", (t) => {
   const r = run(t);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
+  assert.deepEqual(r.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
   assert.equal(r.config.model, "opencode-go/glm-5.3-flash");
-  assert.equal(r.config.small_model, "opencode-go/glm-5.3-flash");
-  assert.equal(r.config.autoupdate, false);
+  assert.equal(r.config.small_model, undefined);
+  assert.equal(r.config.update, "disable");
   assert.equal(r.config.share, "disabled");
-  assert.deepEqual(r.config.agent, { build: { steps: 40 } });
+  assert.deepEqual(r.config.agents, {
+    build: { steps: 40 },
+    title: { model: "opencode-go/glm-5.3-flash" },
+  });
   // The key reaches OpenCode by its environment, never in the configuration.
   assert.equal(r.env.OPENCODE_API_KEY, "ok");
-  assert.equal(r.config.provider["opencode-go"].options.apiKey, "{env:OPENCODE_API_KEY}");
+  assert.equal(r.config.providers["opencode-go"].settings.apiKey, "{env:OPENCODE_API_KEY}");
   // 10 minutes for the response headers, not 1.19.3's 5 (#198).
-  assert.equal(r.config.provider["opencode-go"].options.headerTimeout, 600000);
+  assert.equal(r.config.providers["opencode-go"].settings.headerTimeout, 600000);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
   for (const name of [
     "OPENCODE_DISABLE_PROJECT_CONFIG",
-    "OPENCODE_PURE",
     "OPENCODE_DISABLE_CLAUDE_CODE",
-    "OPENCODE_DISABLE_EXTERNAL_SKILLS",
     "OPENCODE_DISABLE_AUTOUPDATE",
-    "OPENCODE_DISABLE_LSP_DOWNLOAD",
     "OPENCODE_DISABLE_MODELS_FETCH",
   ]) {
     assert.equal(r.env[name], "1", name);
+  }
+  for (const name of ["OPENCODE_PURE", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_LSP_DOWNLOAD"]) {
+    assert.equal(r.env[name], undefined, name);
   }
   const home = path.join(r.temp, "opencode-home");
   assert.equal(r.env.HOME, home);
@@ -263,18 +266,13 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
   assert.match(r.stdout, /^cost_usd \(Go prices\): 0\.75$/m);
   assert.match(r.stdout, /^tokens: input 11, cache read 12, cache write 2, output 5, reasoning 1$/m);
   assert.match(r.stdout, /^result: Triaged\.$/m);
-  assert.deepEqual(r.modelsArgs, ["models", "opencode-go", "--verbose"]);
+  assert.deepEqual(r.modelsArgs, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"]);
+  assert.deepEqual(r.modelsConfig, {
+    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  });
   assert.equal(r.modelsEnv.HOME, home);
-});
-
-// #153: the listing and the run start with the configuration folder
-// seeded, so OpenCode does not install @opencode-ai/plugin and block its
-// server.
-test("issue-triage.yml, Run the triage on OpenCode: the CLI starts with the plugin install's state seeded", (t) => {
-  const r = run(t);
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.seeds.map((s) => s.command), ["models", "run"]);
-  for (const s of r.seeds) assert.deepEqual(s.seed, SEEDED, s.command);
+  // No v1 plugin-install seed is written into the empty home.
+  assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and an effort level one of its variants", (t) => {
@@ -284,7 +282,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and
   assert.match(r.stdout, /^::error::the setting KIT_TRIAGE_EFFORT is 'high', which OpenCode does not offer for glm-5\.3-flash; it offers none, or leave it unset$/m);
   assert.equal(r.env, null);
   const script = stepScript(FILE, "Run the triage on OpenCode");
-  assert.match(script, /--variant "\$KIT_TRIAGE_EFFORT"/);
+  assert.match(script, /model_arg="\$model_arg#\$KIT_TRIAGE_EFFORT"/);
   const unlisted = run(t, { models: "" });
   assert.equal(unlisted.status, 1, unlisted.stdout + unlisted.stderr);
   assert.match(unlisted.stdout, /^::error::the setting KIT_TRIAGE_MODEL is 'glm-5\.3-flash', which the pinned OpenCode does not list for OpenCode Go$/m);
@@ -298,32 +296,37 @@ test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: everything is denied but reads and the run's server tools", (t) => {
-  const triage = run(t).config.permission;
-  assert.equal(Object.keys(triage)[0], "*");
-  assert.equal(triage["*"], "deny");
-  assert.equal(triage.external_directory, "deny");
-  assert.deepEqual(triage.read, { "*": "allow", ".git": "deny", ".git/*": "deny" });
-  assert.equal(triage.grep, "allow");
-  assert.equal(triage.glob, "allow");
+  const triage = run(t).config.permissions;
+  assert.deepEqual(triage.slice(0, 7), [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: ".git", effect: "deny" },
+    { action: "read", resource: ".git/*", effect: "deny" },
+    { action: "grep", resource: "*", effect: "allow" },
+    { action: "glob", resource: "*", effect: "allow" },
+  ]);
   const tools = TRIAGE_ALLOWED.split(",")
     .filter((n) => n.startsWith("mcp__"))
     .map((n) => n.replace("mcp__agent-kit__", "agent-kit_"));
   assert.deepEqual(
-    Object.keys(triage).filter((k) => k.startsWith("agent-kit_")),
-    tools,
+    triage.slice(7),
+    tools.map((tool) => ({ action: tool, resource: "*", effect: "allow" })),
   );
-  for (const k of tools) assert.equal(triage[k], "allow", k);
   for (const k of ["bash", "edit", "webfetch", "websearch", "task", "skill"]) {
-    assert.equal(triage[k], undefined, k);
+    assert.ok(!triage.some((rule) => rule.action === k), k);
   }
 
   // The sweep's tools only, but still the reads the skill needs.
-  const sweep = run(t, { allowed: SWEEP_ALLOWED }).config.permission;
+  const sweep = run(t, { allowed: SWEEP_ALLOWED }).config.permissions;
   assert.deepEqual(
-    Object.keys(sweep).filter((k) => k.startsWith("agent-kit_")),
-    ["agent-kit_list_eligible", "agent-kit_dispatch"],
+    sweep.filter((rule) => rule.action.startsWith("agent-kit_")),
+    [
+      { action: "agent-kit_list_eligible", resource: "*", effect: "allow" },
+      { action: "agent-kit_dispatch", resource: "*", effect: "allow" },
+    ],
   );
-  assert.equal(sweep.read["*"], "allow");
+  assert.ok(sweep.some((rule) => rule.action === "read" && rule.resource === "*" && rule.effect === "allow"));
 
   const unknown = run(t, { allowed: "Read,Bash" });
   assert.equal(unknown.status, 5, unknown.stdout + unknown.stderr);
@@ -336,8 +339,13 @@ test("issue-triage.yml, Run the triage on OpenCode: the MCP server starts with i
   fs.writeFileSync(dump, "process.stdout.write(JSON.stringify(process.env));\n");
   const r = run(t, { serverArgs: [dump] });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const command = r.config.mcp["agent-kit"].command;
-  assert.equal(r.config.mcp["agent-kit"].type, "local");
+  const command = r.config.mcp.servers["agent-kit"].command;
+  assert.equal(r.config.mcp.servers["agent-kit"].type, "local");
+  assert.deepEqual(r.config.mcp.servers["agent-kit"].timeout, {
+    startup: 120000,
+    catalog: 120000,
+    execution: 120000,
+  });
   assert.deepEqual(command.slice(0, 2), ["/usr/bin/env", "-i"]);
   assert.equal(command.at(-1), dump);
   // Started as OpenCode would start it, with the key in the parent's
@@ -523,7 +531,7 @@ test("issue-triage.yml: before OpenCode runs, .git leaves the checkout", (t) => 
 test("issue-triage.yml, Run the triage on OpenCode: an effort level the model offers becomes its variant, and one it lacks names those it has", (t) => {
   const r = run(t, { model: "deepseek-v4.1-flash", effort: "high" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash", "--variant", "high", "Read the skill."]);
+  assert.deepEqual(r.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash#high", "Read the skill."]);
   const lacking = run(t, { model: "deepseek-v4.1-flash", effort: "medium" });
   assert.equal(lacking.status, 1, lacking.stdout + lacking.stderr);
   assert.match(lacking.stdout, /^::error::the setting KIT_TRIAGE_EFFORT is 'medium', which OpenCode does not offer for deepseek-v4\.1-flash; it offers high, low, max, or leave it unset$/m);
@@ -601,11 +609,14 @@ test("issue-triage.yml, Run the triage on OpenCode: a run Go turns away as at ca
   const r = run(t, { runs: [{ events: REFUSED, exit: 1 }, { events: inSession(SUCCESS) }] });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.calls.length, 2);
-  assert.deepEqual(r.calls[0].args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
+  assert.deepEqual(r.calls[0].args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "Read the skill."]);
   // The second run continues the session with the steps the first left.
-  assert.deepEqual(r.calls[1].args, ["run", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "--session", "ses_1", CARRY_ON]);
-  assert.deepEqual(r.calls[1].config.agent, { build: { steps: 38 } });
-  assert.deepEqual({ ...r.calls[1].config, agent: null }, { ...r.calls[0].config, agent: null });
+  assert.deepEqual(r.calls[1].args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/glm-5.3-flash", "--session", "ses_1", CARRY_ON]);
+  assert.deepEqual(r.calls[1].config.agents, {
+    build: { steps: 38 },
+    title: { model: "opencode-go/glm-5.3-flash" },
+  });
+  assert.deepEqual({ ...r.calls[1].config, agents: null }, { ...r.calls[0].config, agents: null });
   assert.deepEqual(r.slept, ["60"]);
   assert.match(
     r.stdout,
@@ -634,7 +645,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the waits are 60, 120 and 18
   assert.match(r.stdout, /in 180 s \(refusal 4 in a row\)$/m);
   // Each run gets the steps the ones before it left.
   assert.deepEqual(
-    r.calls.map((c) => c.config.agent.build.steps),
+    r.calls.map((c) => c.config.agents.build.steps),
     [40, 39, 38, 37, 36],
   );
   for (const [after, want] of [
@@ -802,7 +813,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the server gets the public-c
   };
   const r = run(t, { serverArgs: [dump], serverEnv });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  const command = r.config.mcp["agent-kit"].command;
+  const command = r.config.mcp.servers["agent-kit"].command;
   const started = spawnSync(command[0], command.slice(1), { encoding: "utf8" });
   assert.equal(started.status, 0, started.stderr);
   const env = JSON.parse(started.stdout);

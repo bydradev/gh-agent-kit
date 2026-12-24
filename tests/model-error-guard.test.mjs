@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ALLOWANCE_TEXTS, FATAL, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, stepScript } from "./helpers/workflow.mjs";
 
@@ -48,19 +48,39 @@ test("the three workflows write the same classifier, where each run step reads i
       const script = stepScript(file, step);
       assert.match(script, /^\s*\. "\$RUNNER_TEMP\/model-error-guard\.sh"$/m, `${file}, ${step}`);
       // Before the model runs: the first CLI run or message.
-      const runs = ["/opt/agent-kit/claude -p", "run --print-logs", 'send_through "'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
-      assert.equal(runs.length, 1, `${file}, ${step}`);
-      assert.ok(script.indexOf('. "$RUNNER_TEMP/model-error-guard.sh"') < runs[0], `${file}, ${step}`);
+      const runs = ["/opt/agent-kit/claude -p", "run --standalone --print-logs", 'send_through "'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
+      assert.ok(runs.length >= 1, `${file}, ${step}`);
+      assert.ok(script.indexOf('. "$RUNNER_TEMP/model-error-guard.sh"') < Math.min(...runs), `${file}, ${step}`);
       assert.ok(text.indexOf(`name: ${STEP}\n`) < text.indexOf(`name: ${step}\n`), `${file}, ${step}`);
     }
   }
 });
 
-test("the classifier names OpenCode's errors by their status code and name, and their text only without one", (t) => {
-  for (const [why, error, cause] of [...PASSING, ...FATAL]) assert.equal(classOf(t, error), cause, why);
-  // Go's capacity refusal, whatever status code it comes with.
+test("the classifier names OpenCode's errors by their status code, type and text", (t) => {
+  for (const [why, error, cause] of [...PASSING, ...FATAL, ...LEGACY])
+    assert.equal(classOf(t, error), cause, why);
+  // Go's capacity refusal, in both shapes, whatever status code it comes with.
+  for (const status of [undefined, 429, 503])
+    assert.equal(
+      classOf(t, {
+        type: "provider.internal",
+        message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity",
+        ...(status === undefined ? {} : { status }),
+      }),
+      "capacity refusal",
+    );
   for (const statusCode of [undefined, 429, 503])
     assert.equal(classOf(t, { name: "APIError", data: { message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity", statusCode } }), "capacity refusal");
+  // v2's type decides when there is no status code, and its response body is text.
+  assert.equal(classOf(t, { type: "provider.internal", message: "?" }), "provider overload or server error");
+  assert.equal(classOf(t, { type: "provider.rate-limit", message: "?" }), "rate limit");
+  assert.equal(classOf(t, { type: "provider.auth", message: "?" }), "key or credit");
+  assert.equal(classOf(t, { type: "provider.go-limit", message: "?" }), "key or credit");
+  assert.equal(classOf(t, { type: "provider.rate-limit", message: "Usage limit reached" }), "key or credit");
+  assert.equal(classOf(t, { type: "provider.unknown", message: "Upstream request failed", response: { body: "Service Unavailable" } }), "provider overload or server error");
+  // Explicit API Error 4xx text still decides before allowance wording.
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 404 usage limit" }), "other");
+  assert.equal(classOf(t, { type: "result", subtype: "success", is_error: true, num_turns: 1, result: "API Error: 408 usage limit" }), "provider overload or server error");
   // A status code decides over the text.
   assert.equal(classOf(t, { name: "APIError", data: { message: "overloaded", statusCode: 401 } }), "key or credit");
   assert.equal(classOf(t, { name: "APIError", data: { message: "Invalid API key", statusCode: 503 } }), "provider overload or server error");

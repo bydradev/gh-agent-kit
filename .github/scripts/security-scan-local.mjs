@@ -1211,13 +1211,12 @@ export function coverage({ run, base, head }) {
 }
 
 // ---------------------------------------------------------------------------
-// The model's environment: a new home and configuration of its own (empty
-// but for OpenCode's seed, which skips its plugin install: see
-// seedOpencodeHome), no GitHub token, nothing else of the user's but PATH,
-// and of PATH only its absolute directories outside the work directory
-// (which holds the checkout) and the user's repository: a relative entry
-// would resolve in the checkout the head wrote, and one in the repository
-// holds files the head may have written.
+// The model's environment: a new empty home and configuration of its own,
+// no GitHub token, nothing else of the user's but PATH, and of PATH only
+// its absolute directories outside the work directory (which holds the
+// checkout) and the user's repository: a relative entry would resolve in
+// the checkout the head wrote, and one in the repository holds files the
+// head may have written.
 
 // Entries are compared as the disk names them (canon), so a link to a
 // directory, or another case of its name on a disk that folds case, is the
@@ -1246,21 +1245,6 @@ export function modelEnv(work, extra = {}) {
     CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
     ...extra,
   };
-}
-
-// The seed the workflow's OpenCode steps write into the home, before the
-// CLI first loads its configuration there (the model listing). It exists
-// only to skip OpenCode's install of @opencode-ai/plugin (unused here),
-// which blocks its server for a minute or more (#153): 1.19.3 skips it
-// when the configuration folder has a node_modules and a lock whose root
-// names the package, by name only, so the version does not matter
-// (packages/core/src/npm.ts, read 2026-12-07).
-export const OPENCODE_LOCK = '{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"*"}}}}\n';
-export function seedOpencodeHome(env) {
-  const dir = path.join(env.XDG_CONFIG_HOME, "opencode");
-  fs.mkdirSync(path.join(dir, "node_modules"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "package-lock.json"), OPENCODE_LOCK);
-  return env;
 }
 
 const prompt = ({ repo, pr, input, verify, candidates, opencode }) =>
@@ -1338,17 +1322,34 @@ const own = (o, k) => (Object.hasOwn(o, k) ? o[k] : null);
 // Claude Code's result (any other value is {}). A data or metadata field
 // that is not an object reads as absent, as the workflows' jq normalizes it,
 // so an APIError with a non-object metadata falls through to the text checks.
+const KEY_ERROR_TYPES = [
+  "provider.auth",
+  "provider.go-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+  "provider.free-limit",
+  "provider.quota",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+  "provider.go-access",
+];
+const OVERLOAD_ERROR_TYPES = ["provider.internal", "provider.transport", "provider.timeout"];
+
 export function modelErrorClass(value) {
   const e = isObject(value) ? value : {};
   const d = isObject(own(e, "data")) ? own(e, "data") : {};
+  const response = isObject(own(e, "response")) ? own(e, "response") : {};
   const meta = own(d, "metadata");
   const metaCode = isObject(meta) ? own(meta, "code") : null;
   const errors = own(e, "errors");
+  const type = typeof own(e, "type") === "string" ? own(e, "type").toLowerCase() : "";
   const text = [
     own(d, "message"),
     own(d, "responseBody"),
     metaCode,
+    own(e, "type"),
     own(e, "message"),
+    own(response, "body"),
     ...(Array.isArray(errors) ? errors : []),
     own(e, "is_error") === true ? own(e, "result") : null,
   ]
@@ -1357,14 +1358,17 @@ export function modelErrorClass(value) {
     .replace(/[A-Z]/g, (c) => c.toLowerCase());
   let status = own(d, "statusCode");
   if (status === null || status === false) status = own(e, "statusCode");
+  if (status === null || status === false) status = own(e, "status");
+  if (status === null || status === false) status = own(d, "status");
   const code = typeof status === "number" ? status : null;
   const name = own(e, "name");
   const retryable = own(d, "isRetryable");
   const allowance = ERROR_RE.allowance.test(text);
+  const keyType = KEY_ERROR_TYPES.includes(type);
   if (own(e, "subtype") === "error_max_turns") return "turn limit";
   if (name === "ProviderAuthError") return "key or credit";
   if (ERROR_RE.capacity.test(text)) return "capacity refusal";
-  if (code === 429 && allowance) return "key or credit";
+  if (code === 429 && (allowance || keyType)) return "key or credit";
   if (code === 429) return "rate limit";
   if (code === 408) return OVERLOAD;
   if (code === 401 || code === 402 || code === 403) return "key or credit";
@@ -1376,6 +1380,10 @@ export function modelErrorClass(value) {
   if (ERROR_RE.apiKey.test(text)) return "key or credit";
   if (ERROR_RE.apiTimeout.test(text)) return OVERLOAD;
   if (ERROR_RE.apiOther.test(text)) return "other";
+  if (allowance) return "key or credit";
+  if (keyType) return "key or credit";
+  if (type === "provider.rate-limit") return "rate limit";
+  if (OVERLOAD_ERROR_TYPES.includes(type)) return OVERLOAD;
   if (retryable !== false && !allowance && ERROR_RE.rate.test(text)) return "rate limit";
   if (allowance || ERROR_RE.key.test(text)) return "key or credit";
   if (retryable !== false && ERROR_RE.overload.test(text)) return OVERLOAD;
@@ -1541,7 +1549,7 @@ export async function runClaude({
 
 // ---------------------------------------------------------------------------
 // "Run the scan on OpenCode" and "Verify the candidate findings on
-// OpenCode": the same session flow through OpenCode's own server.
+// OpenCode": the same `opencode run --standalone --format json` event flow.
 
 const jqType = (v) =>
   v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "object" ? "object" : typeof v;
@@ -1573,12 +1581,15 @@ export function fits(v, s) {
   return true;
 }
 
-// The answer in a reply: its last text when that is one JSON object, alone
-// or as the whole of one code fence, that fits the schema; else null.
+// The answer in a reply or a run's events: the last text when that is one
+// JSON object, alone or as the whole of one code fence, that fits the
+// schema; else null.
 export function readAnswer(reply, schema) {
-  const texts = (Array.isArray(reply?.parts) ? reply.parts : [])
-    .filter((p) => p?.type === "text")
-    .map((p) => p.text);
+  const texts = Array.isArray(reply)
+    ? reply.filter((e) => e?.type === "text").map((e) => e?.part?.text)
+    : (Array.isArray(reply?.parts) ? reply.parts : [])
+        .filter((p) => p?.type === "text")
+        .map((p) => p.text);
   const last = texts.length ? texts.at(-1) : "";
   if (typeof last !== "string") return null;
   const parse = (s) => {
@@ -1599,8 +1610,12 @@ export function readAnswer(reply, schema) {
 // The seconds a capacity refusal names (0 when none, an hour at most), or
 // null for any other reply: the run steps' refusal_pause.
 const REFUSAL_AFTER = onigRegExp("after ([0-9]+) ?s\\b");
-export function refusalPause(reply) {
-  const error = reply?.info?.error;
+export function refusalPause(value) {
+  let error;
+  if (Array.isArray(value)) error = value.filter((e) => e?.type === "error").at(-1)?.error;
+  else if (value && typeof value === "object" && Object.hasOwn(value, "info"))
+    error = value.info?.error;
+  else error = value;
   if (error === undefined || error === null || error === false) return null;
   const text = typeof error === "string" ? error : JSON.stringify(error);
   if (!ERROR_RE.capacity.test(text)) return null;
@@ -1608,59 +1623,53 @@ export function refusalPause(reply) {
   return m ? Math.min(Number(m[1]), 3600) : 0;
 }
 
-// The opencode-go model's entry in `opencode models opencode-go --verbose`.
-export function modelInfo(listing, model) {
-  const want = `opencode-go/${model}`;
-  const out = [];
-  let on = false;
-  for (const line of listing.split("\n")) {
-    if (line === want) {
-      on = true;
-      continue;
-    }
-    if (on && /^[^ {}"]+\/[^ ]+$/.test(line)) break;
-    if (on) out.push(line);
-  }
+// The opencode-go model's entry in `GET /api/model` on v2's server.
+export function modelInfo(response, model) {
+  let doc;
   try {
-    const info = JSON.parse(out.join("\n"));
-    return jqType(info) === "object" ? info : null;
+    doc = typeof response === "string" ? JSON.parse(response) : response;
   } catch {
     return null;
   }
+  if (jqType(doc) !== "object" || !Array.isArray(doc.data)) return null;
+  return doc.data.find((m) => m?.providerID === "opencode-go" && m?.modelID === model) ?? null;
 }
 
 export const opencodeConfig = ({ input, model, maxTurns }) => ({
   $schema: "https://opencode.ai/config.json",
-  autoupdate: false,
+  update: "disable",
   share: "disabled",
   lsp: false,
   formatter: false,
   model: `opencode-go/${model}`,
-  small_model: `opencode-go/${model}`,
   // 10 minutes for the response headers, not 1.19.3's 5, as the workflow's
   // run step sets out (anomalyco/opencode#67243).
-  provider: {
-    "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000 } },
+  providers: {
+    "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000 } },
   },
-  permission: {
-    "*": "deny",
-    external_directory: { "*": "deny", [input]: "allow", [`${input}/*`]: "allow" },
-    read: { "*": "allow", ".git": "deny", ".git/*": "deny" },
-    grep: "allow",
-    glob: "allow",
+  permissions: [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: input, effect: "allow" },
+    { action: "external_directory", resource: `${input}/*`, effect: "allow" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: ".git", effect: "deny" },
+    { action: "read", resource: ".git/*", effect: "deny" },
+    { action: "grep", resource: "*", effect: "allow" },
+    { action: "glob", resource: "*", effect: "allow" },
+  ],
+  agents: {
+    build: { steps: maxTurns },
+    title: { model: `opencode-go/${model}` },
   },
-  agent: { build: { steps: maxTurns } },
 });
 
 const realSleep = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
 
 // One request to OpenCode's server, as the workflow's curl sends it (no
-// --max-time): node:http, with no socket timeout and no wait limit, for the
-// server answers a message only when the model's whole run is over. Node's
-// fetch() would give up after 300 s without response headers (Undici's
-// headersTimeout, default 300e3: undici docs/api/Client.md, read
-// 2026-12-07). { status, text }: status 0, 22 for an HTTP error (curl
-// --fail-with-body) or 7 when the connection fails or drops.
+// --max-time): node:http, with no socket timeout. { status, text }: status
+// 0, 22 for an HTTP error (curl --fail-with-body) or 7 when the connection
+// fails or drops.
 export function serverRequest(url, method, auth, body) {
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -1693,40 +1702,6 @@ export function serverRequest(url, method, auth, body) {
   });
 }
 
-// An OpenCode call whose stdout is a file in the work directory, as the
-// workflow redirects it, read back as its stdout: OpenCode exits before a
-// pipe, or the socket pair Node's spawnSync uses, has taken all of a long
-// output (1.19.3 on macOS, 2026-12-07: an export of 205,008 bytes came
-// through a shell pipe as 131,072), and a file takes all of it. stderr
-// still comes through spawnSync's socket pair, with room for 64 MiB
-// (spawnSync's default, 1 MiB, would have it killed past that).
-function spawnToFile(cli, args, options, file) {
-  const fd = fs.openSync(file, "w");
-  let r;
-  try {
-    r = spawnSync(cli, args, { ...options, stdio: ["pipe", fd, "pipe"], maxBuffer: 1 << 26 });
-  } finally {
-    fs.closeSync(fd);
-  }
-  return { ...r, stdout: fs.readFileSync(file, "utf8") };
-}
-
-// Why a call failed: it could not be started, it was killed by a signal
-// (and why, when the command killed it), or its exit status.
-const ended = (r) =>
-  r.error && !r.pid
-    ? `it could not be started: ${r.error.code ?? r.error.message}`
-    : r.signal
-      ? `killed by signal ${r.signal}${r.error ? ` (${r.error.code ?? r.error.message})` : ""}`
-      : `exit status ${r.status}`;
-// The last 20 lines of a call's stderr.
-const stderrTail = (r) =>
-  String(r.stderr ?? "")
-    .replace(/\n$/, "")
-    .split("\n")
-    .slice(-20)
-    .join("\n");
-
 export async function runOpencode({
   cli,
   checkout,
@@ -1746,41 +1721,100 @@ export async function runOpencode({
   );
   const isolated = modelEnv(work, {
     OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-    OPENCODE_PURE: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1",
-    OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
-    OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_API_KEY: keys.OPENCODE_API_KEY,
   });
-  seedOpencodeHome(isolated);
-  const list = JSON.stringify({
-    provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
-  });
-  const models = spawnToFile(
-    cli,
-    ["models", "opencode-go", "--verbose"],
-    { cwd: checkout, env: { ...isolated, OPENCODE_CONFIG_CONTENT: list }, encoding: "utf8" },
-    path.join(work, "opencode-models"),
-  );
-  if (models.status !== 0) {
-    relay(
-      String(models.stderr ?? "")
-        .split("\n")
-        .slice(-20)
-        .join("\n"),
+
+  const listModels = async () => {
+    const password = randomBytes(32).toString("hex");
+    const log = path.join(work, "opencode-models-serve.log");
+    const logFd = fs.openSync(log, "w");
+    const listConfig = JSON.stringify({
+      providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+    });
+    const server = spawn(cli, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"], {
+      cwd: checkout,
+      env: { ...isolated, OPENCODE_CONFIG_CONTENT: listConfig, OPENCODE_SERVER_PASSWORD: password },
+      stdio: ["ignore", logFd, logFd],
+    });
+    children.add(server);
+    let exited = false;
+    const gone = new Promise((resolve) =>
+      server.on("close", () => {
+        children.delete(server);
+        exited = true;
+        resolve();
+      }),
     );
-    fail(
-      `OpenCode could not list its models (exit status ${models.status}), so KIT_SECURITY_MODEL could not be checked`,
-    );
-  }
-  const info = modelInfo(models.stdout, settings.model);
+    server.on("error", () => {
+      exited = true;
+    });
+    const stop = async () => {
+      if (!exited) server.kill("SIGTERM");
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 10000);
+        timer.unref?.();
+        gone.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      if (!exited) server.kill("SIGKILL");
+      fs.closeSync(logFd);
+    };
+    try {
+      let url = "";
+      for (let i = 0; i < 120; i++) {
+        url = fs.readFileSync(log, "utf8").match(/http:\/\/127\.0\.0\.1:[0-9]*/)?.[0] ?? "";
+        if (url || exited) break;
+        await realSleep(1);
+      }
+      if (!url) {
+        const lines = fs
+          .readFileSync(log, "utf8")
+          .replace(/\n$/, "")
+          .split("\n")
+          .slice(-20)
+          .join("\n");
+        if (lines.trim()) relay(`${lines}\n`);
+        fail(
+          "OpenCode could not list its models (exit status 1), so KIT_SECURITY_MODEL could not be checked",
+        );
+      }
+      const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+      let r = { status: 7, text: "" };
+      for (let i = 0; i < 20; i++) {
+        r = await serverRequest(`${url}/api/model`, "GET", auth);
+        if (r.status !== 0) break;
+        try {
+          const doc = JSON.parse(r.text);
+          if (Array.isArray(doc?.data) && doc.data.length > 0) break;
+        } catch {
+          // A partial body: try again.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (r.status !== 0) {
+        if (r.text.trim()) relay(`${r.text}\n`);
+        fail(
+          `OpenCode could not list its models (exit status ${r.status}), so KIT_SECURITY_MODEL could not be checked`,
+        );
+      }
+      return r.text;
+    } finally {
+      await stop();
+    }
+  };
+
+  const listing = await listModels();
+  const info = modelInfo(listing, settings.model);
   if (!info)
     fail(
       `the setting KIT_SECURITY_MODEL is '${settings.model}', which the pinned OpenCode does not list for OpenCode Go`,
     );
-  const variants = info.variants ?? {};
+  const variants = Object.fromEntries((info.variants ?? []).map((v) => [v.id, v]));
   if (settings.effort && !Object.hasOwn(variants, settings.effort)) {
     const offered = Object.keys(variants).sort();
     fail(
@@ -1788,279 +1822,205 @@ export async function runOpencode({
     );
   }
   say(`variant: ${settings.effort || "none, so the model default applies"}`);
-  const password = randomBytes(32).toString("hex");
-  const log = path.join(work, "opencode-serve.log");
-  const logFd = fs.openSync(log, "w");
-  const server = spawn(cli, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"], {
-    cwd: checkout,
-    env: { ...isolated, OPENCODE_CONFIG_CONTENT: config, OPENCODE_SERVER_PASSWORD: password },
-    stdio: ["ignore", logFd, logFd],
-  });
-  children.add(server);
-  let exited = false;
-  const gone = new Promise((resolve) =>
-    server.on("close", () => {
-      children.delete(server);
-      exited = true;
-      resolve();
-    }),
-  );
-  server.on("error", () => {
-    exited = true;
-  });
-  const stop = async () => {
-    if (!exited) server.kill("SIGTERM");
-    await Promise.race([gone, realSleep(10)]);
-    if (!exited) server.kill("SIGKILL");
+
+  const model = `opencode-go/${settings.model}${settings.effort ? `#${settings.effort}` : ""}`;
+  const attemptFile = path.join(work, "opencode-attempt.jsonl");
+  const stderrFile = path.join(work, "opencode-stderr");
+  const allEvents = [];
+  let lastEvents = [];
+  let session;
+  let status = 0;
+  let structured = null;
+  let runSteps = 0;
+  let refusals = 0;
+  let failures = 0;
+  let carried = 0;
+  let stopped = null;
+
+  const parseEvents = (raw) => {
+    const out = [];
+    for (const line of raw.split("\n")) {
+      if (!line) continue;
+      try {
+        const e = JSON.parse(line);
+        if (isObject(e)) out.push(e);
+      } catch {
+        // Not a JSON event: ignored, as the workflow's jq does.
+      }
+    }
+    return out;
   };
-  const tail = () => fs.readFileSync(log, "utf8").split("\n").slice(-50).join("\n");
-  try {
-    let url = "";
-    for (let i = 0; i < 120; i++) {
-      url = fs.readFileSync(log, "utf8").match(/http:\/\/127\.0\.0\.1:[0-9]*/)?.[0] ?? "";
-      if (url || exited) break;
-      await realSleep(1);
-    }
-    if (!url) {
-      relay(`${tail()}\n`);
-      fail("OpenCode's server did not start");
-    }
-    const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
-    // curl --fail-with-body: the body, and status 22 for an HTTP error.
-    const api = (method, route, body) => serverRequest(`${url}${route}`, method, auth, body);
-    const created = await api("POST", "/session", {});
-    let session;
-    try {
-      session = JSON.parse(created.text).id;
-    } catch {
-      session = undefined;
-    }
-    if (created.status !== 0 || typeof session !== "string")
-      fail("OpenCode's server did not start a session");
-    const ask = (t) => ({
-      model: { providerID: "opencode-go", modelID: settings.model },
-      parts: [{ type: "text", text: t }],
-      ...(settings.effort ? { variant: settings.effort } : {}),
+
+  const attempt = async (prompt, kind) => {
+    const out = fs.openSync(attemptFile, "w");
+    const err = fs.openSync(stderrFile, "w");
+    const args = [
+      "run",
+      "--standalone",
+      "--print-logs",
+      "--format",
+      "json",
+      "-m",
+      model,
+      ...(session ? ["--session", session] : []),
+      prompt,
+    ];
+    status = await new Promise((resolve) => {
+      const child = spawn(cli, args, {
+        cwd: checkout,
+        env: { ...isolated, OPENCODE_CONFIG_CONTENT: config },
+        stdio: ["ignore", out, err],
+      });
+      children.add(child);
+      child.on("error", () => resolve(127));
+      child.on("close", (code, signal) => {
+        children.delete(child);
+        resolve(code ?? (signal ? 128 : 1));
+      });
     });
-    let status = 0;
-    let answerText = "";
-    let answer;
-    let structured = null;
-    const parseAnswer = () => {
-      try {
-        return JSON.parse(answerText);
-      } catch {
-        return undefined;
+    fs.closeSync(out);
+    fs.closeSync(err);
+    const events = parseEvents(fs.readFileSync(attemptFile, "utf8"));
+    for (const e of events) {
+      if (!session && typeof e.sessionID === "string") session = e.sessionID;
+      allEvents.push(e);
+    }
+    if (kind === "run") runSteps += events.filter((e) => e.type === "step_start").length;
+    lastEvents = events;
+    structured = readAnswer(events, schema);
+  };
+
+  const lastError = () => lastEvents.filter((e) => e?.type === "error").at(-1)?.error ?? null;
+
+  const sendThrough = async (said, kind) => {
+    await attempt(said, kind);
+    while (true) {
+      const pause = refusalPause(lastEvents);
+      const cause = modelErrorClass(lastError() ?? {});
+      if (!session) break;
+      if (pause === null && (!modelErrorCarries(cause) || carried >= 3)) break;
+      if (lastEvents.some((e) => e?.type === "step_finish")) {
+        refusals = 0;
+        failures = 0;
       }
-    };
-    const send = async (t) => {
-      const r = await api("POST", `/session/${session}/message`, ask(t));
-      status = r.status;
-      answerText = r.text;
-      answer = parseAnswer();
-      structured = answer === undefined ? null : readAnswer(answer, schema);
-    };
-    const servedSteps = async () => {
-      const r = await api("GET", `/session/${session}/message`);
-      if (r.status !== 0) return null;
-      try {
-        const messages = JSON.parse(r.text);
-        return (Array.isArray(messages) ? messages : [])
-          .flatMap((m) => (Array.isArray(m?.parts) ? m.parts : []))
-          .filter((p) => p?.type === "step-finish").length;
-      } catch {
-        return null;
-      }
-    };
-    const reserve = 300;
-    const kinds = [];
-    let refusals = 0;
-    let failures = 0;
-    let carried = 0;
-    let stopped = null;
-    let served = 0;
-    // The step's reply_class: the class of the error in the reply; other
-    // for none.
-    const replyClass = () => modelErrorClass(isObject(answer) ? (answer.info?.error ?? {}) : {});
-    // After a capacity refusal, or an error a wait can fix (an overload or
-    // server error, a dropped connection, a rate limit: up to three times
-    // in the step), the run carries on in the same session, as the
-    // workflow's send_through does, with its waits; a wait that no longer
-    // fits stops it on the time budget.
-    const sendThrough = async (t, kind) => {
-      await send(t);
-      kinds.push(kind);
-      while (status === 0) {
-        const pause = answer === undefined ? null : refusalPause(answer);
-        const cause = replyClass();
-        if (pause === null && (!modelErrorCarries(cause) || carried >= 3)) break;
-        const now = await servedSteps();
-        if (now !== null && now > served) {
-          served = now;
-          refusals = 0;
-          failures = 0;
-        }
-        if (pause === null) {
-          carried++;
-          failures++;
-          const delay = failures < 3 ? failures * 60 : 180;
-          const remaining =
-            settings.timeoutMinutes * 60 - reserve - (Math.floor(Date.now() / 1000) - started);
-          if (delay > remaining) {
-            warn(
-              `OpenCode Go's request failed (${cause}), and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error`,
-            );
-            stopped = "time budget";
-            break;
-          }
-          warn(
-            `OpenCode Go's request failed (${cause}), so the run carries on in the same session in ${delay} s (carry-on ${carried} of 3)`,
-          );
-          await sleep(delay);
-          await send(
-            "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
-          );
-          kinds.push(kind);
-          continue;
-        }
-        refusals++;
-        let delay = refusals < 3 ? refusals * 60 : 180;
-        if (pause > delay) delay = pause;
+      if (pause === null) {
+        carried++;
+        failures++;
+        const delay = failures < 3 ? failures * 60 : 180;
         const remaining =
           settings.timeoutMinutes * 60 - reserve - (Math.floor(Date.now() / 1000) - started);
         if (delay > remaining) {
           warn(
-            `OpenCode Go turned a request away as at capacity, and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal`,
+            `OpenCode Go's request failed (${cause}), and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error`,
           );
           stopped = "time budget";
           break;
         }
         warn(
-          `OpenCode Go turned a request away as at capacity, so the run carries on in the same session in ${delay} s (refusal ${refusals} in a row)`,
+          `OpenCode Go's request failed (${cause}), so the run carries on in the same session in ${delay} s (carry-on ${carried} of 3)`,
         );
         await sleep(delay);
-        await send(
-          "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
+        await attempt(
+          "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
+          kind,
         );
-        kinds.push(kind);
+        continue;
       }
-    };
+      refusals++;
+      let delay = refusals < 3 ? refusals * 60 : 180;
+      if (pause > delay) delay = pause;
+      const remaining =
+        settings.timeoutMinutes * 60 - reserve - (Math.floor(Date.now() / 1000) - started);
+      if (delay > remaining) {
+        warn(
+          `OpenCode Go turned a request away as at capacity, and a wait of ${delay} s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal`,
+        );
+        stopped = "time budget";
+        break;
+      }
+      warn(
+        `OpenCode Go turned a request away as at capacity, so the run carries on in the same session in ${delay} s (refusal ${refusals} in a row)`,
+      );
+      await sleep(delay);
+      await attempt(
+        "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.",
+        kind,
+      );
+    }
+  };
+
+  const reserve = 300;
+  await sendThrough(
+    `${text} Your answer is your last message: one JSON object that fits this JSON schema, with no other text. ${JSON.stringify(schema)}`,
+    "run",
+  );
+  for (let i = 0; i < 2; i++) {
+    const clean =
+      status === 0 && structured === null && !lastEvents.some((e) => e?.type === "error");
+    if (!clean) break;
+    warn(
+      "OpenCode's last message was not a JSON object that fits the schema, so the answer is asked for again",
+    );
     await sendThrough(
-      `${text} Your answer is your last message: one JSON object that fits this JSON schema, with no other text. ${JSON.stringify(schema)}`,
-      "run",
+      "That last message was not one JSON object that fits the schema, so the workflow has no answer. Reply now with only that JSON object, your answer to the task above. The work you have done is in this session: do not start again.",
+      "ask",
     );
-    for (let i = 0; i < 2; i++) {
-      const settled =
-        answer !== undefined &&
-        jqType(answer) === "object" &&
-        answer.info != null &&
-        (answer.info.error === null || answer.info.error === undefined);
-      if (!(status === 0 && structured === null && settled)) break;
-      warn(
-        "OpenCode's last message was not a JSON object that fits the schema, so the answer is asked for again",
-      );
-      await sendThrough(
-        "That last message was not one JSON object that fits the schema, so the workflow has no answer. Reply now with only that JSON object, your answer to the task above. The work you have done is in this session: do not start again.",
-        "ask",
-      );
-    }
-    await stop();
-    const exported = spawnToFile(
-      cli,
-      ["export", session],
-      { cwd: checkout, env: { ...isolated, OPENCODE_CONFIG_CONTENT: config }, encoding: "utf8" },
-      path.join(work, "opencode-session.json"),
-    );
-    let sessionData;
-    try {
-      sessionData = exported.status === 0 ? JSON.parse(exported.stdout) : null;
-    } catch {
-      sessionData = null;
-    }
-    if (!Array.isArray(sessionData?.messages)) {
-      const why =
-        exported.status === 0
-          ? "exit status 0, and what it wrote is not a session"
-          : ended(exported);
-      warn(
-        `OpenCode did not export the session (${why}), so the turn count, cost and tokens below are missing`,
-      );
-      const err = stderrTail(exported);
-      if (err.trim()) relay(`OpenCode's stderr from the export, its last 20 lines:\n${err}\n`);
-      sessionData = { messages: [] };
-    }
-    const result = opencodeResult({ status, answer, structured, session: sessionData });
-    printSummary(result, "cost_usd (Go prices)", true);
-    if (result.is_error !== false) {
-      relay(`OpenCode's server log, its last 50 lines:\n${tail()}\n`);
-      // The class of the error the run ended on: the reply's, or the
-      // server's own when the reply is not a message.
-      const a = isObject(answer) ? answer : {};
-      const cause = stopped ?? modelErrorClass(a.info == null ? a : (a.info.error ?? {}));
-      fail(
-        `OpenCode's run ended in error or without an answer that fits the schema (curl status ${status}); cause: ${cause}`,
-      );
-    }
-    if (turnsOfRun(sessionData, kinds) >= settings.maxTurns)
-      fail(
-        `OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=${settings.maxTurns}); cause: turn limit`,
-      );
-    return result;
-  } finally {
-    await stop();
-    fs.closeSync(logFd);
   }
+
+  const result = opencodeResult({ status, events: allEvents, lastEvents, structured });
+  printSummary(result, "cost_usd (Go prices)", true);
+  if (result.is_error !== false) {
+    const lines = fs.readFileSync(stderrFile, "utf8").split("\n").slice(-50).join("\n");
+    relay(`OpenCode's log (its stderr), the last 50 lines:\n${lines}\n`);
+    const cause = stopped ?? modelErrorClass(lastError() ?? {});
+    fail(
+      `OpenCode's run ended in error or without an answer that fits the schema (exit status ${status}); cause: ${cause}`,
+    );
+  }
+  if (runSteps >= settings.maxTurns)
+    fail(
+      `OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=${settings.maxTurns}); cause: turn limit`,
+    );
+  return result;
 }
 
 // The answer in the shape of Claude Code's result, as the workflow writes
-// it. answer is the last reply (undefined when it was not JSON).
-export function opencodeResult({ status, answer, structured, session }) {
-  let a = answer === undefined || answer === null || answer === false ? {} : answer;
-  if (jqType(a) !== "object") fail("OpenCode's reply is not a JSON object");
-  const m = (session.messages ?? []).filter((x) => x?.info?.role === "assistant");
+// it. `events` holds every attempt's events; `lastEvents` the last attempt's.
+export function opencodeResult({ status, events = [], lastEvents = events, structured }) {
+  const errorEvent = lastEvents.filter((e) => e?.type === "error").at(-1)?.error ?? null;
+  const lastTexts = lastEvents.filter((e) => e?.type === "text").length;
   let error;
-  if (a.info == null) error = Object.keys(a).length === 0 ? { name: "no answer" } : a;
-  else
+  if (errorEvent != null) error = errorEvent;
+  else if (structured === null)
     error =
-      a.info.error === null || a.info.error === undefined || a.info.error === false
-        ? structured === null
-          ? { name: "no JSON answer that fits the schema" }
-          : null
-        : a.info.error;
-  const sum = (f) => m.reduce((n, x) => n + (f(x) ?? 0), 0);
-  const parts = m.flatMap((x) => (Array.isArray(x.parts) ? x.parts : []));
-  const texts = parts.filter((p) => p?.type === "text").map((p) => p.text);
+      lastTexts === 0 ? { name: "no answer" } : { name: "no JSON answer that fits the schema" };
+  else error = null;
+  const finishes = events.filter((e) => e?.type === "step_finish");
+  const sum = (f) => finishes.reduce((n, e) => n + (f(e?.part) ?? 0), 0);
   const message = (e) =>
     jqType(e) === "object" ? (e.data?.message ?? e.message ?? e.name ?? "error") : String(e);
   return {
     type: "result",
     subtype: status === 0 && error === null ? "success" : "error",
     is_error: status !== 0 || error !== null,
-    num_turns: parts.filter((p) => p?.type === "step-start").length,
-    total_cost_usd: sum((x) => x.info.cost),
+    num_turns: events.filter((e) => e?.type === "step_start").length,
+    total_cost_usd: sum((p) => p?.cost),
     usage: {
-      input_tokens: sum((x) => x.info.tokens?.input),
-      cache_read_input_tokens: sum((x) => x.info.tokens?.cache?.read),
-      cache_creation_input_tokens: sum((x) => x.info.tokens?.cache?.write),
-      output_tokens: sum((x) => x.info.tokens?.output),
-      reasoning_tokens: sum((x) => x.info.tokens?.reasoning),
+      input_tokens: sum((p) => p?.tokens?.input),
+      cache_read_input_tokens: sum((p) => p?.tokens?.cache?.read),
+      cache_creation_input_tokens: sum((p) => p?.tokens?.cache?.write),
+      output_tokens: sum((p) => p?.tokens?.output),
+      reasoning_tokens: sum((p) => p?.tokens?.reasoning),
     },
     errors: error === null ? [] : [message(error)],
-    result: texts.length ? texts.at(-1) : "",
+    result:
+      events
+        .filter((e) => e?.type === "text")
+        .map((e) => e?.part?.text)
+        .filter((x) => x !== undefined)
+        .at(-1) ?? "",
     structured_output: structured,
   };
-}
-
-// The run's steps: those after a prompt that ran or carried the run on.
-export function turnsOfRun(session, kinds) {
-  let at = -1;
-  let turns = 0;
-  for (const msg of session.messages ?? []) {
-    if (msg?.info?.role === "user") at++;
-    else if (msg?.info?.role === "assistant" && at >= 0 && kinds[at] === "run")
-      turns += (msg.parts ?? []).filter((p) => p?.type === "step-start").length;
-  }
-  return turns;
 }
 
 // ---------------------------------------------------------------------------
