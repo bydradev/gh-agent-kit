@@ -1493,7 +1493,14 @@ Where a Mac differs from a runner, the command is stricter, and says so:
   `CLAUDE_CONFIG_DIR` do not move them. When one of them exists, the
   command warns and the result cannot stand in. It does not see managed
   settings delivered by a macOS configuration profile or from the claude.ai
-  console, nor OpenCode's equivalents, if any: that is a gap, not a check.
+  console: that is a gap, not a check. OpenCode v2 reads a system
+  configuration directory (`/Library/Application Support/opencode` on
+  macOS, `/etc/opencode` on Linux, `C:\ProgramData\opencode` on Windows) and,
+  on macOS, `/Library/Managed Preferences/<user>/ai.opencode.managed.plist`
+  and `/Library/Managed Preferences/ai.opencode.managed.plist`
+  (`packages/core/src/config/discovery.ts` at v2.5.1, read 2026-12-24);
+  managed settings load after `OPENCODE_CONFIG_CONTENT`, so when one exists
+  the command warns and the result cannot stand in.
 
 The settings are the workflow's: `.github/gh-agent-kit.yml` from the
 default branch (the one the API names; when `gh` cannot read the

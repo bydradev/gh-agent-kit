@@ -1032,6 +1032,34 @@ export function managedConfig(platform = process.platform, extra = "") {
   return found;
 }
 
+// OpenCode v2's managed configuration, which an empty home and
+// OPENCODE_CONFIG_CONTENT do not move: a system configuration directory
+// (packages/core/src/config/discovery.ts at v2.5.1, read 2026-12-24) and,
+// on macOS, two managed preference plists. Managed settings load after
+// OPENCODE_CONFIG_CONTENT, so they can override the kit's permissions and
+// settings. A runner has none. SECURITY_SCAN_OPENCODE_MANAGED_DIRS adds
+// paths to look for (for tests); it cannot take one away.
+const OPENCODE_MANAGED_DIRS = {
+  darwin: "/Library/Application Support/opencode",
+  linux: "/etc/opencode",
+  win32: path.win32.join("C:\\ProgramData", "opencode"),
+};
+export function opencodePreferencePaths(user = "") {
+  const machine = "/Library/Managed Preferences/ai.opencode.managed.plist";
+  if (!user || user === "." || user === ".." || /[/\0]/.test(user)) return [machine];
+  return [`/Library/Managed Preferences/${user}/ai.opencode.managed.plist`, machine];
+}
+export function managedOpenCodeConfig(platform = process.platform, extra = "", user = "") {
+  const found = [];
+  const add = (p) => {
+    if (p && fs.lstatSync(p, { throwIfNoEntry: false })) found.push(p);
+  };
+  add(OPENCODE_MANAGED_DIRS[platform]);
+  for (const p of extra.split(path.delimiter).filter(Boolean)) add(p);
+  if (platform === "darwin") for (const p of opencodePreferencePaths(user)) add(p);
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // The scan's inputs, schemas and Claude Code settings: "Write the scan's
 // inputs and the model's settings".
@@ -2720,7 +2748,7 @@ export async function scan(
       fail(
         `--${cliName} names a file in this repository or the scan's working directory, which the head may have written; name one outside it`,
       );
-    // Nothing above the checkout that Claude Code would load, and no
+    // Nothing above the checkout that either CLI would load, and no
     // managed configuration it would apply.
     const checkout = path.join(work, "checkout");
     refuseAbove(work, "where the CLI would load", env);
@@ -2732,6 +2760,27 @@ export async function scan(
         );
         ineligible.push(
           `Claude Code's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
+        );
+      }
+    }
+    if (settings.runner === "opencode") {
+      const managed = managedOpenCodeConfig(
+        process.platform,
+        env.SECURITY_SCAN_OPENCODE_MANAGED_DIRS ?? "",
+        (() => {
+          try {
+            return os.userInfo().username;
+          } catch {
+            return "";
+          }
+        })(),
+      );
+      if (managed.length) {
+        warn(
+          `OpenCode's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
+        );
+        ineligible.push(
+          `OpenCode's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
         );
       }
     }

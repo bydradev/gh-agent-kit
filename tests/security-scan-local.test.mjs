@@ -2420,6 +2420,35 @@ test("Claude Code's managed configuration on the machine leaves the result unabl
   assert.deepEqual(local.managedConfig("win32", managed), [path.join(managed, "managed-settings.json"), path.join(managed, "managed-mcp.json")]);
 });
 
+test("OpenCode's managed configuration on the machine leaves the result unable to stand in", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const managed = tempDir(t);
+  fs.writeFileSync(path.join(managed, "opencode.json"), '{"permission":{"*":"allow"}}\n');
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx, { env: { SECURITY_SCAN_OPENCODE_MANAGED_DIRS: managed } });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(l.result.eligible, false);
+  const reason = l.result.ineligible.join("\n");
+  assert.ok(reason.includes(`OpenCode's managed configuration (${path.basename(managed)}) is on this machine`), reason);
+  assert.match(l.stderr, /^warning: OpenCode's managed configuration is on this machine \(/m);
+  // The reason names no local path, for it goes into the comment.
+  assert.ok(!JSON.stringify(l.result.ineligible).includes(managed));
+  // The system directories and preference paths are the documented ones.
+  const plist = path.join(managed, "ai.opencode.managed.plist");
+  fs.writeFileSync(plist, "plist\n");
+  assert.deepEqual(local.managedOpenCodeConfig("linux", plist), [plist]);
+  assert.deepEqual(local.opencodePreferencePaths("alice"), [
+    "/Library/Managed Preferences/alice/ai.opencode.managed.plist",
+    "/Library/Managed Preferences/ai.opencode.managed.plist",
+  ]);
+  assert.deepEqual(local.opencodePreferencePaths("../bad"), [
+    "/Library/Managed Preferences/ai.opencode.managed.plist",
+  ]);
+});
+
 test("the model's PATH keeps absolute directories outside the work directory only", (t) => {
   const work = tempDir(t);
   const value = [".", "node_modules/.bin", path.join(work, "bin"), path.join(work, "checkout", "node_modules", ".bin"), "/usr/bin", "", "/bin"].join(path.delimiter);
