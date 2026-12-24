@@ -1228,6 +1228,22 @@ test("OpenCode's run events are read whole however long they are, so the turns, 
   assert.equal(limited.result.completed, false);
 });
 
+test("OpenCode's model list waits for OpenCode Go's models", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const other = JSON.stringify({
+    location: { directory: "/repo" },
+    data: [{ id: "other", modelID: "other", providerID: "openai", name: "other", variants: [] }],
+  });
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    modelsResponses: [other, MODELS],
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(l.result.completed, true);
+});
+
 test("OpenCode's model listing is read whole however long it is", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_EFFORT: max\n" });
   // Models listed ahead of the scan's, past what a pipe or a socket pair

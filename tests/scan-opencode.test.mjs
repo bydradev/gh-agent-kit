@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, opencodeStub, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -208,6 +208,7 @@ function scanSetup(
     timeout = "30",
     candidates = "",
     models,
+    modelsResponses,
     modelsExit,
     modelsError,
     startedAgo,
@@ -224,7 +225,7 @@ function scanSetup(
   progressReporter(temp);
   const schema = path.join(temp, step.startsWith("Run") ? "scan-schema.json" : "verify-schema.json");
   fs.writeFileSync(schema, JSON.stringify(SCAN_SCHEMA));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsExit, modelsError });
   const sleep = sleepStub(dir);
   const result = path.join(temp, step.startsWith("Run") ? "scan-result.json" : "verify-result.json");
   const githubEnv = path.join(temp, "github-env");
@@ -403,6 +404,21 @@ test("security-scan.yml, Run the scan on OpenCode: the model and effort are chec
     assert.equal(r.calls.length, 0, JSON.stringify(opts));
   }
   assert.match(scan(t, { models: null }).stderr, /Error: no provider/);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the model list waits for OpenCode Go's models", (t) => {
+  const other =
+    JSON.stringify({
+      location: { directory: "/repo" },
+      data: [{ id: "other", modelID: "other", providerID: "openai", name: "other", variants: [] }],
+    }) + "\n";
+  const r = scan(t, { modelsResponses: [other, MODELS] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  // A catalog with no OpenCode Go models after the poll fails as not listed.
+  const missing = scan(t, { modelsResponses: [other] });
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /which the pinned OpenCode does not list for OpenCode Go/);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the answer is taken alone or as the whole of a code fence", (t) => {

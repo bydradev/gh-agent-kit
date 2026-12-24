@@ -57,6 +57,7 @@ export function opencodeStub(
     exit = 0,
     runs,
     models = MODELS,
+    modelsResponses,
     modelsExit = 0,
     modelsError = "Error: no provider\n",
     stateFile,
@@ -95,16 +96,27 @@ export function opencodeStub(
   const count = path.join(dir, "runs");
   fs.writeFileSync(path.join(dir, "models.txt"), models === null ? "" : models);
   fs.writeFileSync(path.join(dir, "models-exit"), String(models === null ? modelsExit || 1 : modelsExit));
-  fs.writeFileSync(path.join(dir, "models-error"), models === null ? modelsError : modelsError);
+  fs.writeFileSync(path.join(dir, "models-error"), modelsError);
+  if (modelsResponses !== undefined)
+    fs.writeFileSync(path.join(dir, "models-responses.json"), JSON.stringify(modelsResponses));
   fs.writeFileSync(
     path.join(dir, "serve.cjs"),
     `const fs = require("node:fs");
 const http = require("node:http");
 const body = fs.readFileSync(${JSON.stringify(path.join(dir, "models.txt"))}, "utf8");
+const responsesPath = ${JSON.stringify(path.join(dir, "models-responses.json"))};
+const responses = fs.existsSync(responsesPath) ? JSON.parse(fs.readFileSync(responsesPath, "utf8")) : null;
+const countPath = ${JSON.stringify(path.join(dir, "models-responses-count"))};
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/api/model") {
+    let reply = body;
+    if (responses) {
+      const n = fs.existsSync(countPath) ? Number(fs.readFileSync(countPath, "utf8")) : 0;
+      fs.writeFileSync(countPath, String(n + 1));
+      reply = responses[Math.min(n, responses.length - 1)];
+    }
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(body);
+    res.end(reply);
     return;
   }
   res.writeHead(404, { "content-type": "application/json" });
@@ -263,6 +275,7 @@ export function opencodeServerStub(
   dir,
   {
     models = MODELS,
+    modelsResponses,
     runs,
     answers = [],
     session,
@@ -276,6 +289,7 @@ export function opencodeServerStub(
     spec,
     JSON.stringify({
       models,
+      modelsResponses,
       runs,
       answers: [answers].flat(),
       session,
@@ -313,10 +327,17 @@ if (command === "--version") {
     process.exit(1);
   }
   if (spec.logLine) console.log(spec.logLine);
+  const modelCount = ${JSON.stringify(path.join(dir, "opencode-models-count"))};
   const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/api/model") {
+      let reply = spec.models;
+      if (spec.modelsResponses && spec.modelsResponses.length) {
+        const n = fs.existsSync(modelCount) ? Number(fs.readFileSync(modelCount, "utf8")) : 0;
+        fs.writeFileSync(modelCount, String(n + 1));
+        reply = spec.modelsResponses[Math.min(n, spec.modelsResponses.length - 1)];
+      }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(spec.models);
+      res.end(reply);
       return;
     }
     res.writeHead(404, { "content-type": "application/json" });
@@ -382,6 +403,7 @@ if (command === "--version") {
   const reset = () => {
     fs.rmSync(log, { force: true });
     fs.rmSync(path.join(dir, "opencode-asked"), { force: true });
+    fs.rmSync(path.join(dir, "opencode-models-count"), { force: true });
   };
   return { stub, calls, reset };
 }

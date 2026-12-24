@@ -1725,7 +1725,7 @@ jobs:
                 "$url/api/model" > "$RUNNER_TEMP/opencode-models" \
                 2> "$RUNNER_TEMP/opencode-models-stderr" || listed=$?
               if [ "$listed" -ne 0 ]; then break; fi
-              if jq -e '(.data | type) == "array" and (.data | length) > 0' "$RUNNER_TEMP/opencode-models" >/dev/null 2>&1; then break; fi
+              if jq -e '(.data | type) == "array" and any(.data[]?; .providerID == "opencode-go")' "$RUNNER_TEMP/opencode-models" >/dev/null 2>&1; then break; fi
               sleep 0.5
             done
           fi

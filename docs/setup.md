@@ -833,8 +833,9 @@ DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/chat/completi
 (the pinned release's requests, recorded on 2026-10-28).
 v2's `opencode models` lists model ids only; the kit checks the model and
 its effort variants through `GET /api/model` on a short-lived
-`opencode serve` in the isolated home. The run does not fetch a newer model
-list (`OPENCODE_DISABLE_MODELS_FETCH=1`), so a model Go added after the
+`opencode serve` in the isolated home, polling until OpenCode Go's models
+appear (at most 10 seconds on a cold server). The run does not fetch a newer
+model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), so a model Go added after the
 pinned release fails the run, naming the setting, until the pin moves. The
 skills, the MCP server, its tools and the checks after the run are the
 same; the workflow holds OpenCode to what the Claude Code run allows (all

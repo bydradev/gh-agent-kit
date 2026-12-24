@@ -1797,7 +1797,8 @@ export async function runOpencode({
         if (r.status !== 0) break;
         try {
           const doc = JSON.parse(r.text);
-          if (Array.isArray(doc?.data) && doc.data.length > 0) break;
+          if (Array.isArray(doc?.data) && doc.data.some((m) => m?.providerID === "opencode-go"))
+            break;
         } catch {
           // A partial body: try again.
         }
