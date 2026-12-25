@@ -986,6 +986,22 @@ test("security-scan.yml, OpenCode runs: with a base check, the model's text and 
   }
 });
 
+test("security-scan.yml, OpenCode runs: without the public-content guard the step fails before printing model text", (t) => {
+  const marker = "MODEL_MARKER_THAT_MUST_NOT_PRINT";
+  for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+    const s = scanSetup(t, {
+      step,
+      candidates: "1",
+      runs: [{ events: answerEvents(marker) }],
+    });
+    fs.rmSync(path.join(s.temp, "public-content-guard.sh"));
+    const r = s.finish(s.run());
+    assert.equal(r.status, 1, `${step}\n${r.stdout}\n${r.stderr}`);
+    assert.doesNotMatch(r.stdout + r.stderr, new RegExp(marker), step);
+    assert.doesNotMatch(r.stdout, /^result:/m, step);
+  }
+});
+
 test("security-scan.yml, OpenCode runs: a cancelled run prints the CLI log in the print step", (t) => {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
