@@ -40,6 +40,49 @@ export const FATAL = [
   ["an unknown provider error", { type: "provider.unknown", message: `Something odd ${MARK}` }, "other"],
 ];
 
+// v2 Session.StructuredError type values, with neutral text and no status or
+// response body so only the type mapping can classify them.
+export const TYPE_ONLY = [
+  ["provider.auth", "key or credit"],
+  ["provider.go-limit", "key or credit"],
+  ["provider.budget-limit", "key or credit"],
+  ["provider.model-budget-limit", "key or credit"],
+  ["provider.free-limit", "key or credit"],
+  ["provider.quota", "key or credit"],
+  ["provider.chatgpt-limit", "key or credit"],
+  ["provider.chatgpt-workspace-limit", "key or credit"],
+  ["provider.go-access", "key or credit"],
+  ["provider.rate-limit", "rate limit"],
+  ["provider.internal", "provider overload or server error"],
+  ["provider.transport", "provider overload or server error"],
+  ["provider.timeout", "provider overload or server error"],
+  ["provider.unknown", "other"],
+].map(([type, cause]) => [type, { type, message: `? ${MARK}` }, cause]);
+
+// The type-only cases that are carried on, for OpenCode carry-on tests.
+export const TYPE_PASSING = TYPE_ONLY.filter(
+  ([, , cause]) => cause === "provider overload or server error" || cause === "rate limit",
+);
+
+// v2 error shapes whose response body and capacity text matter.
+export const V2_SHAPES = [
+  [
+    "an allowance in response.body",
+    { type: "provider.unknown", message: "?", response: { body: "Usage limit reached" } },
+    "key or credit",
+  ],
+  [
+    "a v2 capacity refusal",
+    {
+      type: "provider.internal",
+      message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s)",
+      status: 503,
+      response: { body: "{}" },
+    },
+    "capacity refusal",
+  ],
+];
+
 // The v1 error shape, which the classifier still reads for older stored runs
 // and Claude Code's synthetic errors.
 export const LEGACY = [
@@ -158,11 +201,12 @@ export function cliCarryOnTests(test, { file, step, kind, run, done }) {
   const sess = (events) => events.map((e) => ({ sessionID: "ses_1", ...e }));
   const failing = (error) => sess([{ type: "step_start", part: {} }, { type: "error", error }]);
   const DONE = sess(done);
+  const passing = [...PASSING, ...TYPE_PASSING];
   const CARRY_ON =
     "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again.";
 
   test(`${file}, ${step}: an error a wait can fix carries the run on in the same session`, (t) => {
-    for (const [why, error, cause] of PASSING) {
+    for (const [why, error, cause] of passing) {
       const r = run(t, { runs: [{ events: failing(error), exit: 1 }, { events: DONE }] });
       assert.equal(r.status, 0, why + r.stdout + r.stderr);
       assert.equal(r.calls.length, 2, why);
@@ -174,7 +218,7 @@ export function cliCarryOnTests(test, { file, step, kind, run, done }) {
   });
 
   test(`${file}, ${step}: the carry-on stops after three, and a wait that does not fit stops it on the time budget`, (t) => {
-    for (const [why, error, cause] of PASSING) {
+    for (const [why, error, cause] of passing) {
       const r = run(t, { runs: [{ events: failing(error), exit: 1 }] });
       assert.equal(r.status, 1, why + r.stdout + r.stderr);
       assert.equal(r.calls.length, 4, why);

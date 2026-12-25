@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS, TYPE_ONLY, V2_SHAPES } from "./helpers/model-errors.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, stepScript } from "./helpers/workflow.mjs";
 
@@ -57,7 +57,7 @@ test("the three workflows write the same classifier, where each run step reads i
 });
 
 test("the classifier names OpenCode's errors by their status code, type and text", (t) => {
-  for (const [why, error, cause] of [...PASSING, ...FATAL, ...LEGACY])
+  for (const [why, error, cause] of [...PASSING, ...FATAL, ...LEGACY, ...TYPE_ONLY, ...V2_SHAPES])
     assert.equal(classOf(t, error), cause, why);
   // Go's capacity refusal, in both shapes, whatever status code it comes with.
   for (const status of [undefined, 429, 503])

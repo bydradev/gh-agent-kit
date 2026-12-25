@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
+import { FATAL, MARK, PASSING, TYPE_PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { LOG_LINE, MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
@@ -859,7 +859,7 @@ test("security-scan.yml, Run the scan on OpenCode: the scan stops on a refusal w
 });
 
 test("security-scan.yml, Run the scan on OpenCode: an error a wait can fix carries on, and a wait that does not fit stops it on the time budget", (t) => {
-  for (const [why, error, cause] of PASSING) {
+  for (const [why, error, cause] of [...PASSING, ...TYPE_PASSING]) {
     const r = scan(t, {
       runs: [{ events: [start(), errorEvent(error)], exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
     });

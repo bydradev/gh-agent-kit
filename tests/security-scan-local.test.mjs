@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
+import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS, TYPE_ONLY, TYPE_PASSING, V2_SHAPES } from "./helpers/model-errors.mjs";
 import { MODELS, SNAPSHOT, opencodeServerStub, processGone } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
@@ -1421,15 +1421,16 @@ test("the command's classifier names every error as the workflow's does", (t) =>
   const program = stepScript(FILE, GUARD_STEP);
   const patterns = [...program.matchAll(/test\("((?:[^"\\]|\\.)*)"\)/g)].map((m) => JSON.parse(`"${m[1]}"`));
   assert.deepEqual(Object.values(local.MODEL_ERROR_PATTERNS), patterns);
+  const fixtures = [...PASSING, ...FATAL, ...LEGACY, ...TYPE_ONLY, ...V2_SHAPES];
   const inputs = [
-    ...[...PASSING, ...FATAL, ...LEGACY].map(([, error]) => JSON.stringify(error)),
+    ...fixtures.map(([, error]) => JSON.stringify(error)),
     ...ERROR_TEXTS.flatMap((m) => ERROR_SHAPES.map((shape) => JSON.stringify(shape(m)))),
     ...ERROR_VALUES.map((v) => JSON.stringify(v)),
     "", "not json", "[]", "42", "null", "true", '"str"',
   ];
   const classes = classesAlike(t, inputs);
   // The fixtures' classes, and every class, among the cases.
-  [...PASSING, ...FATAL, ...LEGACY].forEach(([why, , cause], i) => assert.equal(classes[i], cause, why));
+  fixtures.forEach(([why, , cause], i) => assert.equal(classes[i], cause, why));
   for (const cause of ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "other"])
     assert.ok(classes.includes(cause), cause);
   // A wait fixes only these, in both.
@@ -1710,7 +1711,7 @@ const CARRY_ON =
 
 test("on OpenCode an error a wait can fix carries the run on in the same session, in the workflow and the command", (t) => {
   const fx = fixture(t, OC_FIXTURE);
-  for (const [why, error, cause] of PASSING) {
+  for (const [why, error, cause] of [...PASSING, ...TYPE_PASSING]) {
     const failing = ocFailure(error);
     const once = bothOpencode(t, fx, [failing, OC_ANSWER]);
     handledAlike(once.h, once.l, why);
