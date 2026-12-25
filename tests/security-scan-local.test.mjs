@@ -1213,14 +1213,15 @@ test("a model run waits for the answer however late it comes, without fetch's 30
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
 });
 
-// A run of more than 8 MiB, past what a pipe or the socket pair Node's
-// spawnSync uses holds at once (a pipe holds at most 1,048,576 bytes on
-// Linux without privileges, pipe(7), read 2026-12-07): the prompt is long,
-// and the run took `turns` steps which each cost 0.01 and used these tokens.
+// A run whose first text event is more than 8 MiB, past what a pipe or the
+// socket pair Node's spawnSync uses holds at once (a pipe holds at most
+// 1,048,576 bytes on Linux without privileges, pipe(7), read 2026-12-07),
+// and which took `turns` steps that each cost 0.01 and used these tokens.
 const BIG = 8 << 20;
-const bigRun = (turns) => ({
+const bigRun = (turns, { large = false } = {}) => ({
   events: Array.from({ length: turns }, (_, i) => [
     ocStart(),
+    ...(large && i === 0 ? [ocText("x".repeat(BIG + 1024))] : []),
     ...(i === turns - 1 ? [ocText(JSON.stringify({ files_reviewed: 1, findings: [] }))] : []),
     ocFinish(),
   ]).flat(),
@@ -1229,7 +1230,9 @@ const bigRun = (turns) => ({
 
 test("OpenCode's run events are read whole however long they are, so the turns, cost and tokens are reported and the turn limit applies", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
-  opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [bigRun(5)] });
+  const large = bigRun(5, { large: true });
+  assert.ok(JSON.stringify(large).length > BIG);
+  opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [large] });
   fx.opencode.reset();
   const l = localScan(t, fx);
   assert.equal(l.status, 0, l.stdout + l.stderr);
