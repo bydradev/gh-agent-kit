@@ -2900,6 +2900,87 @@ test("an interrupt stops the CLI, removes the working files and says the scan di
   }
 });
 
+test("an interrupt during OpenCode's model list stops the server, removes the working files and says the scan did not complete", async (t) => {
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { modelsDelay: 60 });
+    fx.opencode.reset();
+    const c = localCommand(t, fx, {});
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    let call;
+    for (let i = 0; i < 600 && !call; i++) {
+      call = fx.opencode.calls().find((c) => c.command === "serve");
+      if (!call) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(call, output);
+    assert.equal(processGone(call.pid), false, `the model-list server ended before ${signal}`);
+    child.kill(signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, new RegExp(`^error: interrupted by ${signal}$`, "m"));
+    assert.ok(!fs.existsSync(path.dirname(call.env.HOME)));
+    for (let i = 0; i < 50 && !processGone(call.pid); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(processGone(call.pid), true, `the model-list server is still running after ${signal}`);
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.equal(r.error, `interrupted by ${signal}`);
+  }
+});
+
+test("an interrupt while OpenCode runs stops the run, removes the working files and says the scan did not complete", async (t) => {
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [{ events: [], exit: 0, delay: 60 }] });
+    fx.opencode.reset();
+    const c = localCommand(t, fx, {});
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    let call;
+    for (let i = 0; i < 600 && !call; i++) {
+      call = fx.opencode.calls().find((c) => c.command === "run");
+      if (!call) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(call, output);
+    assert.equal(processGone(call.pid), false, `the OpenCode run ended before ${signal}`);
+    child.kill(signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, new RegExp(`^error: interrupted by ${signal}$`, "m"));
+    assert.ok(!fs.existsSync(path.dirname(call.env.HOME)));
+    for (let i = 0; i < 50 && !processGone(call.pid); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(processGone(call.pid), true, `the OpenCode run is still running after ${signal}`);
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.equal(r.error, `interrupted by ${signal}`);
+  }
+});
+
+test("an OpenCode run stopped by a signal reports 128 plus the signal in its error", (t) => {
+  for (const [signal, code] of [
+    ["SIGKILL", 137],
+    ["SIGTERM", 143],
+  ]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [{ signal }] });
+    fx.opencode.reset();
+    const l = localScan(t, fx);
+    assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+    assert.match(
+      l.stderr,
+      new RegExp(
+        `OpenCode's run ended in error or without an answer that fits the schema \\(exit status ${code}\\); cause: other`,
+      ),
+      l.stderr,
+    );
+    assert.equal(l.result.completed, false);
+  }
+});
+
 for (const how of ["ignores SIGTERM", "answers on SIGTERM"]) {
   test(`an interrupt waits for a CLI that ${how}, then stops it`, async (t) => {
     const fx = fixture(t);

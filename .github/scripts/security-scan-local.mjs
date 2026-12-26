@@ -82,6 +82,8 @@ export class Incomplete extends Error {}
 const fail = (message) => {
   throw new Incomplete(message);
 };
+const exitStatus = (code, signal) =>
+  code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1);
 
 // Text for the terminal and the comment carries no C0 or C1 control
 // character (an escape sequence in a file name or a model's answer could
@@ -1531,7 +1533,7 @@ export async function runClaude({
         children.delete(child);
         const done = () => {
           child.stderr.destroy();
-          resolve(code ?? (signal ? 128 : 1));
+          resolve(exitStatus(code, signal));
         };
         if (child.stderr.readableEnded) return done();
         const timer = setTimeout(done, STDERR_GRACE_MS);
@@ -1911,7 +1913,7 @@ export async function runOpencode({
       child.on("error", () => resolve(127));
       child.on("close", (code, signal) => {
         children.delete(child);
-        resolve(code ?? (signal ? 128 : 1));
+        resolve(exitStatus(code, signal));
       });
     });
     fs.closeSync(out);

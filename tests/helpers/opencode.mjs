@@ -304,6 +304,7 @@ export function opencodeServerStub(
     models = MODELS,
     modelsResponses,
     modelsPassword,
+    modelsDelay = 0,
     runs,
     answers = [],
     session,
@@ -319,6 +320,7 @@ export function opencodeServerStub(
       models,
       modelsResponses,
       modelsPassword,
+      modelsDelay,
       runs,
       answers: [answers].flat(),
       session,
@@ -373,8 +375,12 @@ if (command === "--version") {
         fs.writeFileSync(modelCount, String(n + 1));
         reply = spec.modelsResponses[Math.min(n, spec.modelsResponses.length - 1)];
       }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(reply);
+      const send = () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(reply);
+      };
+      if (spec.modelsDelay > 0) setTimeout(send, spec.modelsDelay * 1000);
+      else send();
       return;
     }
     res.writeHead(404, { "content-type": "application/json" });
@@ -420,6 +426,10 @@ if (command === "--version") {
   setTimeout(() => {
     for (const event of run.events ?? []) {
       process.stdout.write((typeof event === "string" ? event : JSON.stringify(event)) + "\\n");
+    }
+    if (run.signal) {
+      process.kill(process.pid, run.signal);
+      return;
     }
     process.exit(run.exit ?? 0);
   }, (run.delay ?? 0) * 1000);
