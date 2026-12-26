@@ -2076,7 +2076,7 @@ jobs:
           . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=opencode
           progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
-          # The answer: the last text part of the latest attempt's events
+          # The answer: the final step's last text event of the latest attempt
           # when it is one JSON object, alone or as the whole of one code
           # fence, that fits the schema; otherwise nothing. Nothing is taken
           # from among other text, where a quoted object (from the pull
@@ -2621,7 +2621,7 @@ jobs:
           . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=opencode
           progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
-          # The answer: the last text part of the latest attempt's events
+          # The answer: the final step's last text event of the latest attempt
           # when it is one JSON object, alone or as the whole of one code
           # fence, that fits the schema; otherwise nothing. Nothing is taken
           # from among other text, where a quoted object (from the pull
