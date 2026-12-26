@@ -1377,7 +1377,6 @@ export function modelErrorClass(value) {
     own(d, "message"),
     own(d, "responseBody"),
     metaCode,
-    own(e, "type"),
     own(e, "message"),
     own(response, "body"),
     ...(Array.isArray(errors) ? errors : []),
@@ -1611,12 +1610,31 @@ export function fits(v, s) {
   return true;
 }
 
-// The answer in a reply or a run's events: the last text when that is one
-// JSON object, alone or as the whole of one code fence, that fits the
-// schema; else null.
+// The last text of the final step in a run's events, or the last text of
+// an event list with no step markers.
+const finalStepText = (events) => {
+  let started = false;
+  let text = "";
+  let last = "";
+  for (const e of events) {
+    if (e?.type === "step_start") {
+      started = true;
+      text = "";
+    } else if (e?.type === "text") {
+      const value = typeof e?.part?.text === "string" ? e.part.text : "";
+      last = value;
+      if (started) text = value;
+    }
+  }
+  return started ? text : last;
+};
+
+// The answer in a reply or a run's events: the final step's last text when
+// that is one JSON object, alone or as the whole of one code fence, that
+// fits the schema; else null.
 export function readAnswer(reply, schema) {
   const texts = Array.isArray(reply)
-    ? reply.filter((e) => e?.type === "text").map((e) => e?.part?.text)
+    ? [finalStepText(reply)]
     : (Array.isArray(reply?.parts) ? reply.parts : [])
         .filter((p) => p?.type === "text")
         .map((p) => p.text);
@@ -1936,14 +1954,14 @@ export async function runOpencode({
   const sendThrough = async (said, kind) => {
     await attempt(said, kind);
     while (true) {
-      const pause = refusalPause(lastEvents);
-      const cause = modelErrorClass(lastError() ?? {});
-      if (!session) break;
-      if (pause === null && (!modelErrorCarries(cause) || carried >= 3)) break;
       if (lastEvents.some((e) => e?.type === "step_finish")) {
         refusals = 0;
         failures = 0;
       }
+      const pause = refusalPause(lastEvents);
+      const cause = modelErrorClass(lastError() ?? {});
+      if (!session) break;
+      if (pause === null && (!modelErrorCarries(cause) || carried >= 3)) break;
       if (pause === null) {
         carried++;
         failures++;
@@ -2032,12 +2050,14 @@ export async function runOpencode({
 // it. `events` holds every attempt's events; `lastEvents` the last attempt's.
 export function opencodeResult({ status, events = [], lastEvents = events, structured }) {
   const errorEvent = lastEvents.filter((e) => e?.type === "error").at(-1)?.error ?? null;
-  const lastTexts = lastEvents.filter((e) => e?.type === "text").length;
+  const finalText = finalStepText(lastEvents);
   let error;
   if (errorEvent != null) error = errorEvent;
   else if (structured === null)
     error =
-      lastTexts === 0 ? { name: "no answer" } : { name: "no JSON answer that fits the schema" };
+      finalText.length === 0
+        ? { name: "no answer" }
+        : { name: "no JSON answer that fits the schema" };
   else error = null;
   const finishes = events.filter((e) => e?.type === "step_finish");
   const sum = (f) => finishes.reduce((n, e) => n + (f(e?.part) ?? 0), 0);
@@ -2057,12 +2077,7 @@ export function opencodeResult({ status, events = [], lastEvents = events, struc
       reasoning_tokens: sum((p) => p?.tokens?.reasoning),
     },
     errors: error === null ? [] : [message(error)],
-    result:
-      events
-        .filter((e) => e?.type === "text")
-        .map((e) => e?.part?.text)
-        .filter((x) => x !== undefined)
-        .at(-1) ?? "",
+    result: finalText,
     structured_output: structured,
   };
 }

@@ -1086,6 +1086,24 @@ test("an OpenCode answer is read as the workflow reads it", () => {
   assert.equal(local.readAnswer(msg(JSON.stringify({ ...ok, extra: 1 })), schema), null);
   assert.equal(local.readAnswer(msg(JSON.stringify({ files_reviewed: 1.5, findings: [] })), schema), null);
   assert.equal(local.readAnswer({ parts: [] }, schema), null);
+  assert.deepEqual(
+    local.readAnswer([ocStart(), ocText(JSON.stringify(ok)), ocFinish()], schema),
+    ok,
+  );
+  assert.equal(
+    local.readAnswer(
+      [ocStart(), ocText(JSON.stringify(ok)), ocFinish(), ocStart(), ocFinish()],
+      schema,
+    ),
+    null,
+  );
+  assert.equal(
+    local.readAnswer(
+      [ocStart(), ocText(JSON.stringify(ok)), ocFinish(), ocStart(), ocText("done"), ocFinish()],
+      schema,
+    ),
+    null,
+  );
   assert.equal(local.refusalPause({ info: { error: { data: { message: "[ttft_admission_refused] at capacity (after 16 s)" } } } }), 16);
   assert.equal(local.refusalPause({ info: { error: "at capacity after 9999s" } }), 3600);
   assert.equal(local.refusalPause({ info: { error: { name: "APIError" } } }), null);
@@ -1504,6 +1522,7 @@ test("the command reads a capacity refusal's wait as the workflow's refusal_paus
     { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 36000000 },
     { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 0 },
     { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: "16000" },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: -5 },
     { message: "[ttft_admission_refused] the cell is at capacity", retryAfterMs: 450 },
   ];
   const files = {
@@ -1530,7 +1549,7 @@ done`,
   );
   assert.deepEqual(localPauses, hostedPauses);
   assert.deepEqual(hostedPauses.slice(0, 3), ["16", "3600", "0"]);
-  assert.deepEqual(hostedPauses.slice(-6), ["16", "16", "3600", "0", "4", "1"]);
+  assert.deepEqual(hostedPauses.slice(-7), ["16", "16", "3600", "0", "4", "4", "1"]);
 });
 
 // The driver localScanWaits runs: the command's scan() with its waits
@@ -1758,7 +1777,7 @@ test("on OpenCode the carry-on's count, its waits' reset and the time budget hol
   const passing = ocFailure(PASSING[0][1]);
   const servedPassing = ocFailure(PASSING[0][1], [ocFinish()]);
   for (const [why, runs, options, slept, cause] of [
-    ["the count of three across asking again", [passing, PROSE, passing], {}, [60, 120, 180], OVERLOAD],
+    ["the count of three across asking again", [passing, PROSE, passing], {}, [60, 60, 120], OVERLOAD],
     ["a step served between failures", [passing, servedPassing], {}, [60, 60, 60], OVERLOAD],
     ["a wait that does not fit", [passing], { timeout: "5" }, [], "time budget"],
     ["a capacity refusal, then the answer", [ocFailure(CAPACITY), OC_ANSWER], {}, [60], null],

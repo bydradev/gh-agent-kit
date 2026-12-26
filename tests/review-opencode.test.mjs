@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -235,6 +235,7 @@ function run(
     model = "deepseek-v4.1-flash",
     effort = "",
     models,
+    modelsResponses,
     modelsExit,
     modelsError,
     modelsPassword,
@@ -251,7 +252,7 @@ function run(
   modelErrorGuard(temp, FILE);
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, modelsPassword, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsExit, modelsError, modelsPassword, stateFile });
   const sleep = sleepStub(dir);
   const timeoutArgs = path.join(dir, "timeout-args");
   if (timeoutStub) writeTimeoutStub(dir, timeoutStub, timeoutArgs);
@@ -410,6 +411,29 @@ test("pr-review.yml, Run the review on OpenCode: a wrong model-list server passw
   );
   assert.equal(r.calls.length, 0);
   assert.equal(processGone(r.modelsPid), true);
+});
+
+test("pr-review.yml, Run the review on OpenCode: the model list waits for OpenCode Go's models", (t) => {
+  const r = run(t, { modelsResponses: [OTHER_MODELS, MODELS] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.config.model, "opencode-go/deepseek-v4.1-flash");
+});
+
+test("pr-review.yml, Run the review on OpenCode: a capacity refusal's retryAfterMs sets the wait", (t) => {
+  const error = {
+    type: "provider.rate-limit",
+    message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity",
+    retryAfterMs: 90000,
+  };
+  const first = [
+    { type: "step_start", sessionID: "ses_1", part: {} },
+    { type: "error", sessionID: "ses_1", error },
+  ];
+  const r = run(t, {
+    runs: [{ events: first, exit: 1 }, { events: SUCCESS.map((e) => ({ sessionID: "ses_1", ...e })) }],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.slept, ["90"]);
 });
 
 test("pr-review.yml, Run the review on OpenCode: an effort level is a variant the model offers", (t) => {

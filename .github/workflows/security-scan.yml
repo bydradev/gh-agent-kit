@@ -1356,7 +1356,7 @@ jobs:
               | .data.metadata = (.data.metadata | if type == "object" then . else {} end)
               | . as $e
               | ([$e.data.message?, $e.data.responseBody?, $e.data.metadata.code?,
-                  $e.type?, $e.message?, $e.response.body?,
+                  $e.message?, $e.response.body?,
                   ($e.errors? | if type == "array" then .[] else empty end),
                   (if $e.is_error == true then $e.result else empty end)]
                  | map(strings) | join(" ") | ascii_downcase) as $text
@@ -2097,7 +2097,14 @@ jobs:
                       and ($s.additionalProperties != false or ((keys - (($s.properties // {}) | keys)) | length) == 0)
                       and all(to_entries[]; ($s.properties[.key] // null) as $p | $p == null or (.value | fits($p)))))
                   and (type != "array" or $s.items == null or all(.[]; fits($s.items)));
-              [.[] | select(.type == "text") | .part.text // ""] | last // ""
+              def final_text:
+                reduce .[] as $e ({started: false, text: "", last: ""};
+                  if $e.type == "step_start" then {started: true, text: "", last: .last}
+                  elif $e.type == "text" then
+                    {started: .started, text: (if .started then ($e.part.text // "") else .text end), last: ($e.part.text // "")}
+                  else . end)
+                | if .started then .text else .last end;
+              final_text
               | (try fromjson catch null) // (capture("^\\s*```(?:json)?\\s*(?<j>[\\s\\S]*?)\\s*```\\s*$").j | try fromjson catch null)
               | select(. != null and fits($schema[0]))' "$RUNNER_TEMP/opencode-attempt-events.jsonl" 2>/dev/null || true
           }
@@ -2164,15 +2171,15 @@ jobs:
             local pause cause delay remaining
             run_attempt "$1" "$2"
             while true; do
+              if [ "$(jq -s 'map(select(.type == "step_finish")) | length' "$RUNNER_TEMP/opencode-attempt-events.jsonl")" -gt 0 ]; then
+                refusals=0
+                failures=0
+              fi
               pause=$(refusal_pause)
               cause=$(reply_class)
               if [ -z "$session" ]; then break; fi
               if [ -z "$pause" ] && { ! model_error_carries "$cause" || [ "$carried" -ge 3 ]; }; then
                 break
-              fi
-              if [ "$(jq -s 'map(select(.type == "step_finish")) | length' "$RUNNER_TEMP/opencode-attempt-events.jsonl")" -gt 0 ]; then
-                refusals=0
-                failures=0
               fi
               if [ -z "$pause" ]; then
                 carried=$((carried + 1))
@@ -2225,12 +2232,19 @@ jobs:
           cause=$(reply_class)
           jq -n --argjson status "$status" --slurpfile structured "$RUNNER_TEMP/opencode-structured.json" \
             --slurpfile events "$RESULT" --slurpfile last "$RUNNER_TEMP/opencode-attempt-events.jsonl" '
+            def final_text:
+              reduce .[] as $e ({started: false, text: "", last: ""};
+                if $e.type == "step_start" then {started: true, text: "", last: .last}
+                elif $e.type == "text" then
+                  {started: .started, text: (if .started then ($e.part.text // "") else .text end), last: ($e.part.text // "")}
+                else . end)
+              | if .started then .text else .last end;
             ($events) as $ev
+            | ($last | final_text) as $answer
             | ([$last[] | select(.type == "error")] | last | .error // null) as $lastError
-            | ([$last[] | select(.type == "text")] | length) as $lastTexts
             | (if $lastError != null then $lastError
                elif $structured[0] == null then
-                 (if $lastTexts == 0 then {name: "no answer"} else {name: "no JSON answer that fits the schema"} end)
+                 (if ($answer | length) == 0 then {name: "no answer"} else {name: "no JSON answer that fits the schema"} end)
                else null end) as $error
             | {type: "result",
                subtype: (if $status == 0 and $error == null then "success" else "error" end),
@@ -2244,7 +2258,7 @@ jobs:
                  output_tokens: ([$ev[] | select(.type == "step_finish") | .part.tokens.output // 0] | add // 0),
                  reasoning_tokens: ([$ev[] | select(.type == "step_finish") | .part.tokens.reasoning // 0] | add // 0)},
                errors: (if $error == null then [] else [$error.data.message // $error.message // $error.name // "error"] end),
-               result: ([$ev[] | select(.type == "text") | .part.text // ""] | last // ""),
+               result: $answer,
                structured_output: $structured[0]}' > "$RESULT.tmp"
           mv -- "$RESULT.tmp" "$RESULT"
           result=$(cat "$RESULT")
@@ -2628,7 +2642,14 @@ jobs:
                       and ($s.additionalProperties != false or ((keys - (($s.properties // {}) | keys)) | length) == 0)
                       and all(to_entries[]; ($s.properties[.key] // null) as $p | $p == null or (.value | fits($p)))))
                   and (type != "array" or $s.items == null or all(.[]; fits($s.items)));
-              [.[] | select(.type == "text") | .part.text // ""] | last // ""
+              def final_text:
+                reduce .[] as $e ({started: false, text: "", last: ""};
+                  if $e.type == "step_start" then {started: true, text: "", last: .last}
+                  elif $e.type == "text" then
+                    {started: .started, text: (if .started then ($e.part.text // "") else .text end), last: ($e.part.text // "")}
+                  else . end)
+                | if .started then .text else .last end;
+              final_text
               | (try fromjson catch null) // (capture("^\\s*```(?:json)?\\s*(?<j>[\\s\\S]*?)\\s*```\\s*$").j | try fromjson catch null)
               | select(. != null and fits($schema[0]))' "$RUNNER_TEMP/opencode-attempt-events.jsonl" 2>/dev/null || true
           }
@@ -2695,15 +2716,15 @@ jobs:
             local pause cause delay remaining
             run_attempt "$1" "$2"
             while true; do
+              if [ "$(jq -s 'map(select(.type == "step_finish")) | length' "$RUNNER_TEMP/opencode-attempt-events.jsonl")" -gt 0 ]; then
+                refusals=0
+                failures=0
+              fi
               pause=$(refusal_pause)
               cause=$(reply_class)
               if [ -z "$session" ]; then break; fi
               if [ -z "$pause" ] && { ! model_error_carries "$cause" || [ "$carried" -ge 3 ]; }; then
                 break
-              fi
-              if [ "$(jq -s 'map(select(.type == "step_finish")) | length' "$RUNNER_TEMP/opencode-attempt-events.jsonl")" -gt 0 ]; then
-                refusals=0
-                failures=0
               fi
               if [ -z "$pause" ]; then
                 carried=$((carried + 1))
@@ -2756,12 +2777,19 @@ jobs:
           cause=$(reply_class)
           jq -n --argjson status "$status" --slurpfile structured "$RUNNER_TEMP/opencode-structured.json" \
             --slurpfile events "$RESULT" --slurpfile last "$RUNNER_TEMP/opencode-attempt-events.jsonl" '
+            def final_text:
+              reduce .[] as $e ({started: false, text: "", last: ""};
+                if $e.type == "step_start" then {started: true, text: "", last: .last}
+                elif $e.type == "text" then
+                  {started: .started, text: (if .started then ($e.part.text // "") else .text end), last: ($e.part.text // "")}
+                else . end)
+              | if .started then .text else .last end;
             ($events) as $ev
+            | ($last | final_text) as $answer
             | ([$last[] | select(.type == "error")] | last | .error // null) as $lastError
-            | ([$last[] | select(.type == "text")] | length) as $lastTexts
             | (if $lastError != null then $lastError
                elif $structured[0] == null then
-                 (if $lastTexts == 0 then {name: "no answer"} else {name: "no JSON answer that fits the schema"} end)
+                 (if ($answer | length) == 0 then {name: "no answer"} else {name: "no JSON answer that fits the schema"} end)
                else null end) as $error
             | {type: "result",
                subtype: (if $status == 0 and $error == null then "success" else "error" end),
@@ -2775,7 +2803,7 @@ jobs:
                  output_tokens: ([$ev[] | select(.type == "step_finish") | .part.tokens.output // 0] | add // 0),
                  reasoning_tokens: ([$ev[] | select(.type == "step_finish") | .part.tokens.reasoning // 0] | add // 0)},
                errors: (if $error == null then [] else [$error.data.message // $error.message // $error.name // "error"] end),
-               result: ([$ev[] | select(.type == "text") | .part.text // ""] | last // ""),
+               result: $answer,
                structured_output: $structured[0]}' > "$RESULT.tmp"
           mv -- "$RESULT.tmp" "$RESULT"
           result=$(cat "$RESULT")

@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FATAL, MARK, PASSING, TYPE_PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -448,16 +448,16 @@ test("security-scan.yml, Run the scan on OpenCode: a model-list failure log is p
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the model list waits for OpenCode Go's models", (t) => {
-  const other =
-    JSON.stringify({
-      location: { directory: "/repo" },
-      data: [{ id: "other", modelID: "other", providerID: "openai", name: "other", variants: [] }],
-    }) + "\n";
-  const r = scan(t, { modelsResponses: [other, MODELS] });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.result.structured_output, FINDINGS);
+  for (const [step, candidates] of [
+    ["Run the scan on OpenCode", ""],
+    ["Verify the candidate findings on OpenCode", "1"],
+  ]) {
+    const r = scan(t, { step, candidates, modelsResponses: [OTHER_MODELS, MODELS] });
+    assert.equal(r.status, 0, `${step}\n${r.stdout}${r.stderr}`);
+    assert.deepEqual(r.result.structured_output, FINDINGS);
+  }
   // A catalog with no OpenCode Go models after the poll fails as not listed.
-  const missing = scan(t, { modelsResponses: [other] });
+  const missing = scan(t, { modelsResponses: [OTHER_MODELS] });
   assert.equal(missing.status, 1, missing.stdout + missing.stderr);
   assert.match(missing.stdout, /which the pinned OpenCode does not list for OpenCode Go/);
 });
@@ -508,6 +508,37 @@ test("security-scan.yml, Run the scan on OpenCode: no object is taken from among
     assert.equal(r.calls.length, 2, text);
     assert.deepEqual(r.result.structured_output, FINDINGS, text);
   }
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the answer is taken only from the final step", (t) => {
+  const answer = JSON.stringify(FINDINGS);
+  const noFinalText = [
+    start(),
+    textEvent(answer),
+    finish({ reason: "tool-calls" }),
+    start(),
+    finish({ reason: "stop" }),
+  ];
+  const r = scan(t, {
+    runs: [{ events: noFinalText }, { events: answerEvents(answer) }],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.calls.length, 2);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  const proseFinal = [
+    start(),
+    textEvent(answer),
+    finish({ reason: "tool-calls" }),
+    start(),
+    textEvent("Done."),
+    finish({ reason: "stop" }),
+  ];
+  const p = scan(t, {
+    runs: [{ events: proseFinal }, { events: answerEvents(answer) }],
+  });
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.equal(p.calls.length, 2);
+  assert.deepEqual(p.result.structured_output, FINDINGS);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a large answer goes through", (t) => {
@@ -768,23 +799,30 @@ test("security-scan.yml, Run the scan on OpenCode: a run Go turns away as at cap
   });
   assert.equal(asking.status, 0, asking.stdout + asking.stderr);
   assert.equal(asking.calls.length, 5);
-  assert.deepEqual(asking.slept, ["60", "120", "180"]);
+  assert.deepEqual(asking.slept, ["60", "60", "120"]);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a refusal's retryAfterMs sets the wait, over message wording, up to an hour", (t) => {
   const refusal = (error) => [start(), errorEvent(error)];
   const capacity = "[ttft_admission_refused] the cell is at capacity";
-  for (const [error, want, timeout] of [
-    [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 90000 }, "90", "30"],
-    [{ type: "provider.rate-limit", message: `${capacity}; retry shortly (after 4 s)`, retryAfterMs: 90000 }, "90", "30"],
-    [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 999999999 }, "3600", "360"],
+  for (const [step, candidates] of [
+    ["Run the scan on OpenCode", ""],
+    ["Verify the candidate findings on OpenCode", "1"],
   ]) {
-    const r = scan(t, {
-      timeout,
-      runs: [{ events: refusal(error), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
-    });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.slept, [want], JSON.stringify(error));
+    for (const [error, want, timeout] of [
+      [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 90000 }, "90", "30"],
+      [{ type: "provider.rate-limit", message: `${capacity}; retry shortly (after 4 s)`, retryAfterMs: 90000 }, "90", "30"],
+      [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 999999999 }, "3600", "360"],
+    ]) {
+      const r = scan(t, {
+        step,
+        candidates,
+        timeout,
+        runs: [{ events: refusal(error), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+      });
+      assert.equal(r.status, 0, `${step}\n${r.stdout}${r.stderr}`);
+      assert.deepEqual(r.slept, [want], JSON.stringify(error));
+    }
   }
 });
 

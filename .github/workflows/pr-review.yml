@@ -1684,7 +1684,7 @@ jobs:
               | .data.metadata = (.data.metadata | if type == "object" then . else {} end)
               | . as $e
               | ([$e.data.message?, $e.data.responseBody?, $e.data.metadata.code?,
-                  $e.type?, $e.message?, $e.response.body?,
+                  $e.message?, $e.response.body?,
                   ($e.errors? | if type == "array" then .[] else empty end),
                   (if $e.is_error == true then $e.result else empty end)]
                  | map(strings) | join(" ") | ascii_downcase) as $text

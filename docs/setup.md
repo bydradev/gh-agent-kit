@@ -900,7 +900,7 @@ date is given):
   background service). The review and triage read the JSON event stream
   (`step_start`, `step_finish` with its cost and tokens, `text`, `tool_use`,
   `error`). The scan and its verification use the same run events: the
-  prompt carries the schema, and the answer is the model's last text event:
+  prompt carries the schema, and the answer is the final step's last text event:
   one JSON object, alone or as the whole of one code fence, which the
   workflow checks against the schema and then runs through the same checks
   as Claude Code's answer. Nothing is taken from among other text, where an
@@ -1543,9 +1543,10 @@ or one with the same merge base with the head; the base the default
 branch; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
 the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
-and its checksum where one is held; and no Claude Code managed
-configuration on the machine. (A command that is not the default branch's
-copy does not scan at all.) The result lists what made it ineligible.
+and its checksum where one is held; and no managed configuration for the
+runner (Claude Code or OpenCode) on the machine. (A command that is not the
+default branch's copy does not scan at all.) The result lists what made it
+ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the

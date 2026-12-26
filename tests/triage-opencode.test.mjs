@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
-import { LOG_LINE, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -178,6 +178,7 @@ function run(
     serverArgs,
     serverEnv = {},
     models,
+    modelsResponses,
     modelsExit,
     modelsError,
     modelsPassword,
@@ -194,7 +195,7 @@ function run(
   const stateFile = path.join(temp, "agent-kit-state.json");
   if (state) fs.writeFileSync(stateFile, JSON.stringify(state));
   if (result !== undefined) fs.writeFileSync(path.join(temp, "opencode-events.jsonl"), result);
-  const files = opencodeStub(dir, { events, exit, runs, models, modelsExit, modelsError, modelsPassword, stateFile });
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsExit, modelsError, modelsPassword, stateFile });
   const sleep = sleepStub(dir);
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
@@ -569,6 +570,29 @@ test("issue-triage.yml: before OpenCode runs, .git leaves the checkout", (t) => 
   // It comes before OpenCode first runs.
   const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
   assert.ok(text.indexOf(`- name: ${NAME}\n`) < text.indexOf("- name: Run the triage on OpenCode\n"));
+});
+
+test("issue-triage.yml, Run the triage on OpenCode: the model list waits for OpenCode Go's models", (t) => {
+  const r = run(t, { modelsResponses: [OTHER_MODELS, MODELS] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.config.model, "opencode-go/glm-5.3-flash");
+});
+
+test("issue-triage.yml, Run the triage on OpenCode: a capacity refusal's retryAfterMs sets the wait", (t) => {
+  const error = {
+    type: "provider.rate-limit",
+    message: "Upstream request failed: [ttft_admission_refused] the cell is at capacity",
+    retryAfterMs: 90000,
+  };
+  const first = [
+    { type: "step_start", sessionID: "ses_1", part: {} },
+    { type: "error", sessionID: "ses_1", error },
+  ];
+  const r = run(t, {
+    runs: [{ events: first, exit: 1 }, { events: SUCCESS.map((e) => ({ sessionID: "ses_1", ...e })) }],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.slept, ["90"]);
 });
 
 test("issue-triage.yml, Run the triage on OpenCode: an effort level the model offers becomes its variant, and one it lacks names those it has", (t) => {

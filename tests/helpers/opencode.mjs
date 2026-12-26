@@ -24,6 +24,11 @@ export const MODEL_DATA = {
   ],
 };
 export const MODELS = JSON.stringify(MODEL_DATA, null, 2) + "\n";
+export const OTHER_MODELS =
+  JSON.stringify({
+    location: { directory: "/repo" },
+    data: [{ id: "other", modelID: "other", providerID: "openai", name: "other", variants: [] }],
+  }) + "\n";
 
 // The environment a recorded call ran with, or null when there was none.
 export function readEnv(file) {
@@ -294,9 +299,10 @@ function listHome(home) {
 // exits with its status. spec: `models` (null fails the listing), `runs`
 // (a list of {events, exit, delay, stderr}; the last again once they run
 // out), or `answers` (each a reply object {status, body, raw, delay} or an
-// events object, translated to run events), `session` (passed through for
-// `version`, `modelsError`, and `log` (a line the server logs first). Every call is recorded in dir/opencode-calls.jsonl
-// with its arguments, environment, working directory and home.
+// events object, translated to run events), `version`, `modelsError`, and
+// `log` (a line the server logs first). Every call is recorded in
+// dir/opencode-calls.jsonl with its arguments, environment, working
+// directory and home.
 export function opencodeServerStub(
   dir,
   {
