@@ -1712,6 +1712,16 @@ const OC_FIXTURE = { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: 
 const CARRY_ON =
   "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
 
+test("an exit-0 OpenCode run with no events is not asked again, in the workflow and the command", (t) => {
+  const fx = fixture(t, OC_FIXTURE);
+  const r = bothOpencode(t, fx, [{ events: [], exit: 0 }]);
+  handledAlike(r.h, r.l, "no events");
+  assert.equal(r.sent.length, 1);
+  assert.deepEqual(messagesSaid(r.l.stderr, "error"), [
+    "OpenCode's run ended in error or without an answer that fits the schema (exit status 0); cause: other",
+  ]);
+});
+
 test("on OpenCode an error a wait can fix carries the run on in the same session, in the workflow and the command", (t) => {
   const fx = fixture(t, OC_FIXTURE);
   for (const [why, error, cause] of [...PASSING, ...TYPE_PASSING]) {

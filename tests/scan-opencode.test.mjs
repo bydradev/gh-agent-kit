@@ -1167,15 +1167,19 @@ test("security-scan.yml, Run the scan on OpenCode: the progress lines show a liv
     assert.equal(f.phase, "scan");
     assert.equal(f.source, "opencode");
     assert.equal(f.wrapper, "running");
-    assert.equal(f.turns, "1");
+    assert.ok(f.turns === "1" || f.turns === "2", r.stdout);
     assert.equal(f.cli_state, "busy");
     assert.equal(f.cli_attempt, "0");
     assert.equal(f.retries, "0");
   }
-  assert.equal(fields[0].model_progress, "yes");
-  assert.equal(fields[0].since_event, "0s");
-  assert.equal(fields[1].model_progress, "no");
-  assert.ok(seconds(fields.at(-1).since_event) >= 1, r.stdout);
+  // While the run is paused after its first finished step, turns stays at 1
+  // and since_event grows; a final line may already see the completed run.
+  const stalled = fields.filter((f) => f.turns === "1");
+  assert.ok(stalled.length >= 2, r.stdout);
+  assert.equal(stalled[0].model_progress, "yes");
+  assert.equal(stalled[0].since_event, "0s");
+  assert.equal(stalled[1].model_progress, "no");
+  assert.ok(seconds(stalled.at(-1).since_event) >= 1, r.stdout);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a slow pass shows turns rising in the progress lines", (t) => {

@@ -1994,7 +1994,10 @@ export async function runOpencode({
   );
   for (let i = 0; i < 2; i++) {
     const clean =
-      status === 0 && structured === null && !lastEvents.some((e) => e?.type === "error");
+      status === 0 &&
+      lastEvents.length > 0 &&
+      structured === null &&
+      !lastEvents.some((e) => e?.type === "error");
     if (!clean) break;
     warn(
       "OpenCode's last message was not a JSON object that fits the schema, so the answer is asked for again",
