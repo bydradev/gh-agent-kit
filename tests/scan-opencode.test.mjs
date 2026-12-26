@@ -1076,14 +1076,17 @@ test("security-scan.yml: the OpenCode progress reporter reads the attempt's even
   progressReporter(temp);
   const events = path.join(temp, "opencode-attempt.jsonl");
   const write = (list) =>
-    fs.writeFileSync(events, list.map((e) => JSON.stringify(e)).join("\n") + (list.length ? "\n" : ""));
+    fs.writeFileSync(
+      events,
+      list.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + (list.length ? "\n" : ""),
+    );
   const read = () =>
     runStep(
       dir,
       `. "$RUNNER_TEMP/progress-reporter.sh"
 progress_source=opencode
 progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
-progress_messages
+progress_messages || echo unreadable
 progress_cli
 `,
       { RUNNER_TEMP: temp },
@@ -1118,32 +1121,39 @@ progress_cli
   );
   assert.equal(idle.status, 0, idle.stdout + idle.stderr);
   assert.equal(idle.stdout, "idle 0\n");
-  // Malformed or missing events are handled as unknown, never as model text.
+  // Non-JSON stdout lines are skipped, as the run's normalized event file skips them.
+  write([
+    start(),
+    "permission requested: read; auto-rejecting",
+    finish({ reason: "tool-calls" }),
+    "not json",
+    finish({ reason: "stop" }),
+  ]);
+  const mixed = read();
+  assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
+  assert.match(mixed.stdout, /^2 \d+ \d+\nbusy 0$/m);
+  // A file with no valid events yet is empty, and a missing one is unknown.
   fs.writeFileSync(events, "not json\n");
-  const bad = runStep(
-    dir,
-    `. "$RUNNER_TEMP/progress-reporter.sh"
-progress_source=opencode
-progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
-progress_messages || echo unreadable
-progress_cli
-`,
-    { RUNNER_TEMP: temp },
-  );
+  const bad = read();
   assert.equal(bad.status, 0, bad.stdout + bad.stderr);
-  assert.equal(bad.stdout, "unreadable\nunknown unknown\n");
+  assert.match(bad.stdout, /^unreadable\nidle 0$/m);
+  fs.rmSync(events);
+  const missing = read();
+  assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /^unreadable\nunknown unknown$/m);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the progress lines show a live run's steps and a stalled one's growing gap", (t) => {
   const events = [
     start(),
+    "permission requested: read; auto-rejecting",
     finish({ reason: "tool-calls" }),
     start(),
     textEvent(JSON.stringify(FINDINGS)),
     finish({ reason: "stop" }),
   ];
   const r = scan(t, {
-    runs: [{ events, pauseAfter: 2, pauseMs: 3500 }],
+    runs: [{ events, pauseAfter: 3, pauseMs: 3500 }],
     progress: 1,
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);

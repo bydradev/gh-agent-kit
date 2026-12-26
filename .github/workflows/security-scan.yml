@@ -1653,9 +1653,11 @@ jobs:
           # cannot be read. The checksum moves as OpenCode emits step, text,
           # tool and retry events.
           progress_messages() {
-            local events
-            events=$(jq -cs 'map(select(type == "object")) | select(length > 0)' \
-              "${progress_events:-$RUNNER_TEMP/opencode-attempt-events.jsonl}" 2>/dev/null) || return 1
+            local file raw events
+            file="${progress_events:-$RUNNER_TEMP/opencode-attempt-events.jsonl}"
+            raw=$(jq -cR 'fromjson? | objects' "$file" 2>/dev/null) || return 1
+            [ -n "$raw" ] || return 1
+            events=$(jq -cs 'select(length > 0)' <<<"$raw" 2>/dev/null) || return 1
             [ -n "$events" ] || return 1
             printf '%s ' "$(jq '[.[] | select(.type == "step_finish")] | length' <<<"$events")"
             printf '%s' "$events" | cksum
@@ -1664,10 +1666,11 @@ jobs:
           # "busy 0" or "retry <attempt>"; any other state is "unknown".
           # Only the type and the attempt are read, never a retry's message.
           progress_cli() {
-            local events
-            events=$(jq -cs 'map(select(type == "object"))' \
-              "${progress_events:-$RUNNER_TEMP/opencode-attempt-events.jsonl}" 2>/dev/null) || { echo "unknown unknown"; return 0; }
-            [ "$events" != "[]" ] || { echo "idle 0"; return 0; }
+            local file raw events
+            file="${progress_events:-$RUNNER_TEMP/opencode-attempt-events.jsonl}"
+            raw=$(jq -cR 'fromjson? | objects' "$file" 2>/dev/null) || { echo "unknown unknown"; return 0; }
+            [ -n "$raw" ] || { echo "idle 0"; return 0; }
+            events=$(jq -cs '.' <<<"$raw" 2>/dev/null) || { echo "unknown unknown"; return 0; }
             jq -r '
               (last // {}) as $ev
               | if $ev.type == "retry" then
