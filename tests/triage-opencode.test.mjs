@@ -159,7 +159,7 @@ const SUCCESS = [
   },
 ];
 
-// The run step with the CLI replaced by a stub that lists `models`, writes
+// The run step with the CLI replaced by a stub that serves `/api/model`, writes
 // what the run was started with and prints `events` (one JSON object a
 // line) with `exit`, or each of `runs` in turn, and sleep replaced by one
 // that records its waits.
@@ -261,7 +261,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
   }
   const home = path.join(r.temp, "opencode-home");
   assert.equal(r.env.HOME, home);
-  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
+  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"]) {
     assert.ok(r.env[name].startsWith(home + "/"), name);
   }
   assert.equal(r.env.GH_TOKEN, "");

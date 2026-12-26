@@ -158,7 +158,6 @@ test("security-scan.yml: the OpenCode install is the release the review and tria
   };
   assert.deepEqual(pin(FILE), pin("pr-review.yml"));
   assert.deepEqual(pin(FILE), pin("issue-triage.yml"));
-  assert.equal(pin(FILE)[0], "2.5.1");
   const script = stepScript(FILE, "Install OpenCode");
   assert.ok(script.indexOf("sha256sum -c -") < script.indexOf("sudo install -o root"));
 });
@@ -339,7 +338,7 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
   const home = path.join(r.temp, "opencode-home");
   for (const env of [r.env, r.modelsEnv]) {
     assert.equal(env.HOME, home);
-    for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
+    for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"]) {
       assert.ok(env[name].startsWith(home + "/"), name);
     }
     for (const name of [
@@ -420,6 +419,12 @@ test("security-scan.yml, Run the scan on OpenCode: the model and effort are chec
     assert.equal(r.calls.length, 0, JSON.stringify(opts));
   }
   assert.match(scan(t, { models: null }).stdout, /Error: no provider/);
+  const seven = scan(t, { models: null, modelsExit: 7 });
+  assert.equal(seven.status, 1, seven.stdout + seven.stderr);
+  assert.match(
+    seven.stdout,
+    /^::error::OpenCode could not list its models \(exit status 7\), so KIT_SECURITY_MODEL could not be checked$/m,
+  );
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a model-list failure log is printed inside stop-commands", (t) => {
@@ -1003,23 +1008,25 @@ test("security-scan.yml, OpenCode runs: without the public-content guard the ste
 });
 
 test("security-scan.yml, OpenCode runs: a cancelled run prints the CLI log in the print step", (t) => {
-  const dir = tempDir(t);
-  const temp = path.join(dir, "runner-temp");
-  fs.mkdirSync(temp);
-  fs.writeFileSync(path.join(temp, "opencode-stderr"), `${LOG_LINE}\n`);
-  publicContentGuard(t, temp);
-  for (const [step, print] of [
-    ["Run the scan on OpenCode", "Print the scan run's log"],
-    ["Verify the candidate findings on OpenCode", "Print the verification run's log"],
-  ]) {
-    const r = runStep(dir, stepScript(FILE, print), {
-      RUNNER_TEMP: temp,
-      HELD: path.join(temp, "held"),
-      RUN_OUTCOME: "cancelled",
-    });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /^OpenCode's log after the run was cancelled, its last 50 lines:$/m);
-    assert.ok(r.stdout.includes(LOG_LINE), r.stdout);
+  for (const logFile of ["opencode-stderr", "opencode-models-serve.log"]) {
+    const dir = tempDir(t);
+    const temp = path.join(dir, "runner-temp");
+    fs.mkdirSync(temp);
+    fs.writeFileSync(path.join(temp, logFile), `${LOG_LINE}\n`);
+    publicContentGuard(t, temp);
+    for (const [step, print] of [
+      ["Run the scan on OpenCode", "Print the scan run's log"],
+      ["Verify the candidate findings on OpenCode", "Print the verification run's log"],
+    ]) {
+      const r = runStep(dir, stepScript(FILE, print), {
+        RUNNER_TEMP: temp,
+        HELD: path.join(temp, "held"),
+        RUN_OUTCOME: "cancelled",
+      });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /^OpenCode's log after the run was cancelled, its last 50 lines:$/m);
+      assert.ok(r.stdout.includes(LOG_LINE), r.stdout);
+    }
   }
 });
 

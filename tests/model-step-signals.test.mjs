@@ -2,7 +2,7 @@
 // step it cancels, or one whose runner is shutting down, by signalling the
 // step's shell alone: SIGINT, then SIGTERM 7.5 s later, then a kill. Each
 // of the eight model steps, read from its workflow and run with bash
-// against a stub CLI (or, for the scan, a stub server) that runs until it
+// against a stub CLI that runs until it
 // is stopped, is sent one signal to its shell's pid, as the runner sends
 // it: the step stops the CLI and everything it started within the 7.5 s,
 // prints one annotation that names the signal and its class, and exits
@@ -122,7 +122,7 @@ test("model_traps resumes workflow commands before its annotation, and model_sto
   assert.equal(started.stdout, "gone\nalive\n");
 });
 
-// Review R2-01: the CLI and the scan's server share one 3 s deadline, so
+// Review R2-01: the CLI and the model-list server share one 3 s deadline, so
 // two that ignore SIGTERM are both killed inside the runner's 7.5 s.
 // R1-03: a descendant in a group of its own below a child in a group of
 // its own is killed too, once its ancestor is.
@@ -168,7 +168,7 @@ setInterval(() => {}, 1000);
   );
 });
 
-// Review R3-01: a process in the step's own group (the scan's server)
+// Review R3-01: a process in the step's own group (the model-list server)
 // that exits on SIGTERM and leaves its child running: the child, in the
 // step's group too, is killed by its pid.
 test("model_stop kills a child model_also leaves behind in the step's own group", (t) => {
@@ -591,8 +591,7 @@ describe(
           checkStopped(r, signal, step);
         });
 
-    // Review R1-01: before the model's run, while OpenCode lists its
-    // models or the scan's server opens its session.
+    // Review R1-01: before the model's run, while OpenCode lists its models.
     for (const step of OPENCODE_CLI)
       test(`${step[0]}, ${step[1]}: SIGTERM while the models are listed`, async (t) => {
         const s = opencodeStep(t, step, "ignore", { at: "models" });

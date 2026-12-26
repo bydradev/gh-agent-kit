@@ -537,8 +537,9 @@ and `ProviderAuthError`, `packages/core/src/v1/session.ts`,
 `packages/opencode/src/session/message-v2.ts` and
 `packages/opencode/src/provider/error.ts`, read 2026-12-07). v2's
 `provider.auth`, `provider.go-limit`, `provider.budget-limit`,
-`provider.model-budget-limit`, `provider.free-limit` and `provider.quota`
-(and the provider auth/limit types) are *key or credit*;
+`provider.model-budget-limit`, `provider.free-limit`, `provider.quota`,
+`provider.chatgpt-limit`, `provider.chatgpt-workspace-limit` and
+`provider.go-access` are *key or credit*;
 `provider.rate-limit` is *rate limit*; `provider.internal`,
 `provider.transport` and `provider.timeout` are *provider overload or
 server error*. Without a status code, an error whose `metadata.code` names
@@ -838,8 +839,9 @@ appear (at most 10 seconds on a cold server). The run does not fetch a newer
 model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), so a model Go added after the
 pinned release fails the run, naming the setting, until the pin moves. The
 skills, the MCP server, its tools and the checks after the run are the
-same; the workflow holds OpenCode to what the Claude Code run allows (all
-read 2026-10-26 unless a date is given):
+same; the workflow holds OpenCode to what the Claude Code run allows (v2
+details read 2026-12-24; earlier OpenCode details read 2026-10-26 unless a
+date is given):
 
 - Its configuration is given inline in `OPENCODE_CONFIG_CONTENT`, which
   outranks a project's own ([config](https://opencode.ai/docs/config/)), and
@@ -883,11 +885,12 @@ read 2026-10-26 unless a date is given):
 - An effort setting is added to the model id as `provider/model#variant`
   (v2's replacement for `--variant`), once the pinned release's `/api/model`
   shows the model offers it. Variants differ per model: DeepSeek V4.1 Flash
-  offers `low`, `high` and `max`. OpenCode runs a variant the model lacks
-  with none, without a word, so the run checks the setting first and fails,
-  naming the variants there are. Unset, it sends no variant and the model's
-  own default applies (`high` for DeepSeek V4.1 Flash). OpenCode's session
-  title goes to the model in `agents.title.model` (recorded on 2026-10-28).
+  offers `low`, `high` and `max`. OpenCode v2 rejects a variant the model
+  lacks (`VariantUnavailableError`, mapped to `provider.no-route`), so the
+  run checks the model's variants first and fails with a clear message naming
+  the variants there are. Unset, it sends no variant and the model's own
+  default applies (`high` for DeepSeek V4.1 Flash). OpenCode's session title
+  goes to the model in `agents.title.model`.
   An effort setting made for Claude Code on Go can fail once the runner
   follows the provider: DeepSeek V4.1 Flash has no `medium` or `xhigh`.
   Change it to one of the model's variants, unset it, or set the runner to
@@ -910,11 +913,13 @@ read 2026-10-26 unless a date is given):
   run's `step_start` and `step_finish` events.
 - Go turns a request away when the model's servers are full: "Upstream
   request failed: [ttft_admission_refused] the cell is at capacity; retry
-  shortly (after 16 s)". 1.19.3 retries a request whose error it counts as
+  shortly (after 16 s)". v1.19.3 retried a request whose error it counted as
   retryable five times, with about a minute of waiting in all (its session
-  retry policy, read 2026-10-28; replayed against the pinned CLI on
-  2026-10-29, its last retry failed 71 seconds after the first request),
-  but on 2026-10-28, with ten runs started within a minute, four scans and
+  retry policy, read 2026-10-28; replayed against the then-pinned CLI on
+  2026-10-29, its last retry failed 71 seconds after the first request);
+  v2 retries up to 10 times on a 2–10 s jittered schedule, about 84 s
+  (`packages/core/src/model-retry.ts` at v2.5.1, read 2026-12-24). On
+  2026-10-28, with ten runs started within a minute, four scans and
   a triage still ended on that refusal, each about 85 seconds after its
   request. On 2026-10-29 a burst of ten runs, started within a minute in
   five repositories, was refused for about nine minutes, and re-runs with
@@ -943,8 +948,8 @@ read 2026-10-26 unless a date is given):
     so. The sweep's dispatches come from its log, so the run's one report
     or comment, its limits on inline comments and issues, and the sweep's
     one dispatch per issue hold across it.
-  - With OpenCode's own retries, three refusals in a row add about ten
-    minutes to a step when each comes as fast as those did. The time
+  - With v1.19.3's own retries, three refusals in a row added about ten
+    minutes to a step when each came as fast as those did. The time
     limit the carry-on keeps to is the job's (`KIT_REVIEW_TIMEOUT_MINUTES`,
     `KIT_SECURITY_TIMEOUT_MINUTES`, `KIT_TRIAGE_TIMEOUT_MINUTES`); the
     scan's job shares it between the scan and the verification, both
@@ -962,9 +967,10 @@ read 2026-10-26 unless a date is given):
   overload or a server error (5xx, or Go's "The inference service is
   overloaded. Please try again later."), a dropped connection and a rate
   limit (429), as the workflow's classifier names them ([When a model run
-  fails](#when-a-model-run-fails)). 1.19.3 has already retried such a
-  request itself for about a minute, so the run carries on in the same
-  session, told why, after a wait of 60, 120 and then 180 seconds, on a
+  fails](#when-a-model-run-fails)). The CLI has already retried such a
+  request itself (1.19.3 for about a minute; v2 for up to about 84 seconds),
+  so the run carries on in the same session, told why, after a wait of 60,
+  120 and then 180 seconds, on a
   row of its own that a served step starts again (the count does not
   start again): at most three carry-ons after the first attempt in a step,
   each on the row's next wait, and only while the wait fits the same time limit and reserve as the capacity
@@ -2101,6 +2107,7 @@ tar -xzf opencode-linux-x64.tar.gz opencode && sha256sum opencode
 ```
 
 Then change `VERSION` and `SHA256` in the three *Install OpenCode* steps in
-one pull request. The binary's version check, the v2 config keys and the
-`run --standalone` CLI use should be rechecked against the new release
-(above).
+one pull request, and update the version named in `docs/setup.md` and the
+test fixtures (`tests/helpers/opencode.mjs`, `tests/security-scan-local.test.mjs`).
+The binary's version check, the v2 config keys and the `run --standalone`
+CLI use should be rechecked against the new release (above).

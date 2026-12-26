@@ -295,8 +295,7 @@ function listHome(home) {
 // (a list of {events, exit, delay, stderr}; the last again once they run
 // out), or `answers` (each a reply object {status, body, raw, delay} or an
 // events object, translated to run events), `session` (passed through for
-// tests that name it), `version`, `modelsError`, and `log` (a line the
-// server logs first). Every call is recorded in dir/opencode-calls.jsonl
+// `version`, `modelsError`, and `log` (a line the server logs first). Every call is recorded in dir/opencode-calls.jsonl
 // with its arguments, environment, working directory and home.
 export function opencodeServerStub(
   dir,
@@ -305,9 +304,9 @@ export function opencodeServerStub(
     modelsResponses,
     modelsPassword,
     modelsDelay = 0,
+    modelsExit = 1,
     runs,
     answers = [],
-    session,
     version = "2.5.1",
     modelsError = "Error: no provider\n",
     log: logLine = "",
@@ -321,9 +320,9 @@ export function opencodeServerStub(
       modelsResponses,
       modelsPassword,
       modelsDelay,
+      modelsExit,
       runs,
       answers: [answers].flat(),
-      session,
       version,
       modelsError,
       logLine,
@@ -355,7 +354,7 @@ if (command === "--version") {
 } else if (command === "serve") {
   if (spec.models === null) {
     process.stderr.write(spec.modelsError);
-    process.exit(1);
+    process.exit(spec.modelsExit ?? 1);
   }
   if (spec.logLine) console.log(spec.logLine);
   fs.writeFileSync(${JSON.stringify(path.join(dir, "opencode-models-pid"))}, String(process.pid));

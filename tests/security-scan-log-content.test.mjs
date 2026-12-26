@@ -300,7 +300,7 @@ for (const name of ["Run the scan", "Verify the candidate findings"]) {
     assert.equal(withheld.status, 0, withheld.stdout + withheld.stderr);
     assert.doesNotMatch(withheld.stdout, /notes\.txt|skunkworks/);
     assert.match(withheld.stdout, /^the run's log text is withheld: /m);
-    // A run that was not cancelled prints no server log here (an error printed it in the run step).
+    // A run that was not cancelled prints no OpenCode log here (an error printed it in the run step).
     for (const outcome of ["success", "failure", "skipped", ""]) {
       const other = runner(t);
       log(other, lines);
@@ -308,7 +308,7 @@ for (const name of ["Run the scan", "Verify the candidate findings"]) {
       assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
       assert.equal(quiet.stdout, "", outcome);
     }
-    // A cancelled run with no server log (the CLI never started) prints nothing.
+    // A cancelled run with no OpenCode log (the CLI never started) prints nothing.
     const empty = runner(t);
     const nothing = empty.run(print, { HELD: empty.file("run-log"), RUN_OUTCOME: "cancelled" });
     assert.equal(nothing.stdout, "");

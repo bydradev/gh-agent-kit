@@ -591,13 +591,6 @@ test("the base's scan instructions are the model's when the base has them", (t) 
 // Parity with the workflow: OpenCode.
 
 const reply = (text) => ({ status: 200, body: { info: { role: "assistant", finish: "stop" }, parts: [{ type: "text", text }] } });
-const SESSION = {
-  info: { id: "ses_1" },
-  messages: [
-    { info: { role: "user" }, parts: [{ type: "text", text: "Read the skill." }] },
-    { info: { role: "assistant", cost: 0.01, tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } } }, parts: [{ type: "step-start" }, { type: "text", text: "x" }] },
-  ],
-};
 
 const ocStart = () => ({ type: "step_start", sessionID: "ses_1", part: { type: "step-start" } });
 const ocFinish = (
@@ -782,6 +775,18 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   assert.equal(processGone(listing.pid), true);
 });
 
+test("the local scan reports the model-list server's own exit status", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  opencodeServerStub(path.dirname(fx.opencode.stub), { models: null, modelsExit: 7 });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(
+    l.stderr,
+    /OpenCode could not list its models \(exit status 7\), so KIT_SECURITY_MODEL could not be checked/,
+  );
+});
+
 test("OpenCode's model-list server requires the run's password", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
   opencodeServerStub(path.dirname(fx.opencode.stub), {
@@ -902,7 +907,6 @@ test("a variable wins over the file, and variables that cannot be read leave the
   // Without the variables the file's provider applies: OpenCode Go.
   opencodeServerStub(path.dirname(fx.opencode.stub), {
     answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))],
-    session: SESSION,
   });
   fx.opencode.reset();
   const unreadable = localScan(t, fx, { gh: [{ match: "actions/variables", stderr: "HTTP 403", status: 1 }] });
@@ -1112,7 +1116,7 @@ test("a capacity refusal waits as the workflow waits, and stops when the wait wo
   // The refusal flow, through the module, with the waits recorded.
   const dir = tempDir(t);
   const refused = { status: 200, body: { info: { role: "assistant", error: { data: { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)" } } }, parts: [] } };
-  const oc = opencodeServerStub(dir, { answers: [refused, refused, reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [refused, refused, reply(JSON.stringify({ files_reviewed: 1, findings: [] }))] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const slept = [];
@@ -1138,7 +1142,7 @@ test("a passing error's carry-on stops on the time budget once the time gone lea
   // (the workflow's `late` case in tests/helpers/model-errors.mjs).
   const dir = tempDir(t);
   const failing = { status: 200, body: { info: { role: "assistant", error: PASSING[0][1] }, parts: [] } };
-  const oc = opencodeServerStub(dir, { answers: [failing], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [failing] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const slept = [];
@@ -1176,7 +1180,7 @@ test("a model run waits for the answer however late it comes, without fetch's 30
   // fetch made to fail here, a late run answer still arrives, which the old
   // transport could not give without waiting five real minutes to show.
   const dir = tempDir(t);
-  const oc = opencodeServerStub(dir, { answers: [{ ...reply(JSON.stringify({ files_reviewed: 1, findings: [] })), delay: 2 }], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [{ ...reply(JSON.stringify({ files_reviewed: 1, findings: [] })), delay: 2 }] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };

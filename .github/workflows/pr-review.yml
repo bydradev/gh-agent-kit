@@ -364,9 +364,8 @@ jobs:
           # An effort level the CLI takes, or none when unset: the run then
           # passes no --effort (no #variant on OpenCode) and the CLI's
           # default for the model applies. Claude Code ignores an unknown
-          # level with a warning and OpenCode an unknown variant silently,
-          # so it fails here, and on OpenCode a level the model lacks fails
-          # the run step.
+          # level with a warning, so it fails here; on OpenCode the run step
+          # checks the level against the model's variants.
           effort() {
             local name=$1 value=$2
             if [ -n "$value" ] && ! [[ "$value" =~ ^(low|medium|high|xhigh|max)$ ]]; then
@@ -910,9 +909,8 @@ jobs:
           # An effort level the CLI takes, or none when unset: the run then
           # passes no --effort (no #variant on OpenCode) and the CLI's
           # default for the model applies. Claude Code ignores an unknown
-          # level with a warning and OpenCode an unknown variant silently,
-          # so it fails here, and on OpenCode a level the model lacks fails
-          # the run step.
+          # level with a warning, so it fails here; on OpenCode the run step
+          # checks the level against the model's variants.
           effort() {
             local name=$1 value=$2
             if [ -n "$value" ] && ! [[ "$value" =~ ^(low|medium|high|xhigh|max)$ ]]; then
@@ -1772,8 +1770,8 @@ jobs:
           # ended so, on the runner's "received a shutdown signal", at exit
           # status 143 with no annotation of their own (#146). bash runs a
           # trap only once the command in the foreground has ended, so a
-          # model step runs its long commands (the CLI, the scan's message,
-          # a carry-on's wait) through model_wait, which a trapped signal
+          # model step runs its long commands (the CLI and a carry-on's wait)
+          # through model_wait, which a trapped signal
           # ends at once, and sets model_traps once the model is to run.
 
           # model_wait CMD...: CMD in the background, in a process group of
@@ -1819,7 +1817,7 @@ jobs:
           # were before the SIGTERM and before the SIGKILL: OpenCode starts
           # its tools' processes in groups of their own, which it stops
           # itself on SIGTERM but not when it is killed. A descendant in the
-          # step's own group (a child of the scan's server, which the server
+          # step's own group (a child of OpenCode's server, which the server
           # can leave behind) is killed by its pid; any other only through
           # the group it leads, so a descendant that has gone leaves nothing
           # a reused pid could be.
@@ -1858,7 +1856,7 @@ jobs:
 
           # model_stop: model_end on model_wait's group, which holds the CLI
           # and what it started, and on model_also, a step's other model
-          # process (the scan's server), under the one deadline; nothing
+          # process (OpenCode's model-list server), under the one deadline; nothing
           # when none runs.
           model_stop() {
             local pid=${model_pid:-}
@@ -2217,8 +2215,8 @@ jobs:
             }')
           echo "$config" | jq '{model, permissions, agents, mcp_command: .mcp.servers["agent-kit"].command[0:6]}'
           home="$RUNNER_TEMP/opencode-home"
-          mkdir -p "$home"
-          isolated=(HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
+          mkdir -p "$home" "$home/tmp"
+          isolated=(HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1
             OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1
@@ -2236,8 +2234,8 @@ jobs:
           # The model's entry and its variants come from the pinned CLI's own
           # model list on a short-lived server (no newer list is fetched):
           # v2's `models` command lists ids only, and takes no provider or
-          # --verbose. OpenCode runs a variant the model lacks without any,
-          # silently.
+          # --verbose. OpenCode v2 rejects a variant the model lacks, so the
+          # run checks the model's variants first.
           #
           # The workflow's classifier and its signal handling (see "Write
           # the model-error classifier"), before the CLI first runs.
@@ -2247,10 +2245,12 @@ jobs:
           password=$(openssl rand -hex 32)
           : > "$RUNNER_TEMP/opencode-models-serve.log"
           : > "$RUNNER_TEMP/opencode-models-stderr"
+          model_last=${!:-}
           env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 \
             > "$RUNNER_TEMP/opencode-models-serve.log" 2>&1 8>&- &
           model_also=$!
+          unset model_last
           url=""
           for _ in $(seq 1 120); do
             url=$(grep -m1 -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/opencode-models-serve.log" || true)
@@ -2261,11 +2261,16 @@ jobs:
           listed=0
           if [ -z "$url" ]; then
             listed=1
+            if ! kill -0 "$model_also" 2>/dev/null; then
+              listed=0
+              wait "$model_also" 2>/dev/null || listed=$?
+              [ "$listed" -ne 0 ] || listed=1
+            fi
           else
             for _ in $(seq 1 20); do
               listed=0
-              model_wait curl -sS --noproxy '*' --fail-with-body -u "opencode:$password" \
-                "$url/api/model" > "$RUNNER_TEMP/opencode-models" \
+              model_wait curl -sS --noproxy '*' --fail-with-body -K - \
+                "$url/api/model" <<<"user = \"opencode:$password\"" > "$RUNNER_TEMP/opencode-models" \
                 2> "$RUNNER_TEMP/opencode-models-stderr" || listed=$?
               if [ "$listed" -ne 0 ]; then break; fi
               if jq -e '(.data | type) == "array" and any(.data[]?; .providerID == "opencode-go")' "$RUNNER_TEMP/opencode-models" >/dev/null 2>&1; then break; fi

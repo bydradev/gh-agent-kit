@@ -23,8 +23,9 @@ array, `mcp.servers`, `providers.<id>.settings`, `update`, `agents`),
 `GET /api/model` for the model and variant checks, `--standalone` for
 runs, and `run --format json` events for the scan and its verification.
 The scan no longer uses the v1 server flow or session export, and the v1
-plugin-install seed is gone. Verified on 2026-12-24 with the pinned v2.5.1
-binary and a live OpenCode Go key: a normal Go run answered `OK`; a checkout
+plugin-install seed is gone. Verified on 2026-12-24 with the v2.5.1
+darwin-arm64 binary (the workflows pin linux-x64) and a live OpenCode Go
+key: a normal Go run answered `OK`; a checkout
 read worked while `.git/HEAD` and an outside file were refused (`Permission
 denied: read` and `external_directory`); the scan-input directory allowance
 worked; the agent-kit MCP server connected and `agent-kit_log` returned the
@@ -72,19 +73,6 @@ cost stays until `KIT_ISSUE_LINK_CHECK` is set to `off` as a repository
 variable; where the check is on, each run saves one job. Re-measure with
 `scripts/outcomes.mjs`, which now reports the check's jobs a run.
 
-### OpenCode scans that hit the time limit (2026-12-11)
-
-[#198](https://github.com/bydradev/gh-agent-kit/issues/198): on 2026-12-10
-and 2026-12-11 two OpenCode scans ran silently into the 30-minute limit, and
-three more were silent for 15 to 20 minutes before newer pushes replaced
-them, while other repositories' scans finished in minutes. The likely cause
-is 1.19.3 dropping a request queued at DeepSeek after 5 minutes without
-headers and retrying it five times. The runs now wait 10 minutes for
-headers, and a cancelled scan prints OpenCode's server log. Check the next
-cancelled scan's log to confirm. The upgrade to OpenCode v2
-([#197](https://github.com/bydradev/gh-agent-kit/issues/197)) reworks these
-timeouts again.
-
 ### A model step the runner stops (2026-12-09)
 
 [#146](https://github.com/bydradev/gh-agent-kit/issues/146): the two
@@ -96,46 +84,6 @@ signals it, and annotates `cause: runner shutdown or cancel`
 (`docs/setup.md`, *When a model run fails*). That annotation has not yet
 been seen on a real shutdown, so check the next one's log. An automatic
 re-run is [#184](https://github.com/bydradev/gh-agent-kit/issues/184).
-
-### Skipping OpenCode's plugin install (2026-12-07)
-
-[#153](https://github.com/bydradev/gh-agent-kit/issues/153): every
-OpenCode run of the kit (the scan's two steps, the review, triage and the
-local scan command) now seeds its isolated home so that the pinned CLI
-(1.19.3) skips its background install of `@opencode-ai/plugin`, which
-left its server answering nothing at the start of a run for 90 seconds
-to 7 minutes on macOS arm64 and about 70 seconds in a Linux arm64
-container with 2 CPUs (measured on 2026-12-07; `docs/setup.md`,
-*OpenCode CLI*). Not yet measured on a
-GitHub-hosted runner. Whether the install is what held the scans that
-reached the job's time limit
-([#127](https://github.com/bydradev/gh-agent-kit/issues/127),
-[#135](https://github.com/bydradev/gh-agent-kit/issues/135)) is not
-established; compare the OpenCode step times after this change is
-installed with the hosted times the issue records. Check the seed again
-when the OpenCode pin moves.
-
-### Reading a timed-out scan's progress lines (2026-12-07)
-
-[#127](https://github.com/bydradev/gh-agent-kit/issues/127): the security
-scan's model runs print a `progress:` line a minute (`docs/setup.md`, *The
-security scan*). For [#135](https://github.com/bydradev/gh-agent-kit/issues/135)'s
-decision on a no-progress timeout or a retry limit, take each scan that
-reaches its time limit once this is installed, and read the last
-`progress:` line in the cancelled step's log. `model_progress=no` with a
-`since_event` of many minutes and a steady `turns` is a run that stopped
-storing parts; `model_progress=yes` with rising `turns` is a slow run.
-`since_event` moves only when OpenCode stores a part, so a gap shorter than
-one model step is not a stall. On OpenCode, lines that turn `unknown` after
-earlier lines had values mean its server did not answer within the reads'
-time limit, a third case. `cli_state=retry` on line after line points at
-OpenCode's own retries: its attempt never goes above 5 and starts again
-with each request, so a long wait the provider names shows as the same
-attempt repeated, not a large number, and `cli_attempt_max=0` does not
-rule out a retry between two lines. `wrapper=running cli_state=idle` is
-OpenCode with no run for the session while the workflow still waits.
-`retries` and `retry_wait` are the workflow's own retries. Count the runs
-of each kind, with their `total`, before choosing a limit.
 
 ### Asking the reviewer again for its report (2026-12-07)
 

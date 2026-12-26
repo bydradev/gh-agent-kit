@@ -1702,10 +1702,10 @@ export const opencodeConfig = ({ input, model, maxTurns }) => ({
 
 const realSleep = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
 
-// One request to OpenCode's server, as the workflow's curl sends it (no
-// --max-time): node:http, with no socket timeout. { status, text }: status
-// 0, 22 for an HTTP error (curl --fail-with-body) or 7 when the connection
-// fails or drops.
+// One request to OpenCode's model-list server, as the workflow's curl sends
+// it (no --max-time): node:http, with no socket timeout. { status, text }:
+// status 0, 22 for an HTTP error (curl --fail-with-body) or 7 when the
+// connection fails or drops.
 export function serverRequest(url, method, auth, body) {
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -1778,15 +1778,18 @@ export async function runOpencode({
     });
     children.add(server);
     let exited = false;
+    let exitCode = null;
     const gone = new Promise((resolve) =>
-      server.on("close", () => {
+      server.on("close", (code) => {
         children.delete(server);
         exited = true;
+        exitCode = code ?? 1;
         resolve();
       }),
     );
     server.on("error", () => {
       exited = true;
+      exitCode ??= 1;
     });
     const stop = async () => {
       if (!exited) server.kill("SIGTERM");
@@ -1817,7 +1820,7 @@ export async function runOpencode({
           .join("\n");
         if (lines.trim()) relay(`${lines}\n`);
         fail(
-          "OpenCode could not list its models (exit status 1), so KIT_SECURITY_MODEL could not be checked",
+          `OpenCode could not list its models (exit status ${exitCode ?? 1}), so KIT_SECURITY_MODEL could not be checked`,
         );
       }
       const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
