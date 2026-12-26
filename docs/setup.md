@@ -213,7 +213,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic` or `opencode-go` | Where the reviewer's model runs: the Anthropic API on `ANTHROPIC_API_KEY`, or [OpenCode Go](#opencode-go) on `OPENCODE_API_KEY` |
 | `KIT_REVIEW_RUNNER` | `opencode` on `opencode-go`, else `claude-code` | `claude-code`, or `opencode` with `KIT_REVIEW_PROVIDER=opencode-go` | The program that runs the review: [OpenCode's CLI](#opencode-cli) or Claude Code. `claude-code` on `opencode-go` works but is not recommended ([OpenCode Go](#opencode-go)), and the run warns |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The reviewer's model |
-| `KIT_REVIEW_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The reviewer's effort level, passed as `--effort` to Claude Code or `--variant` to OpenCode's CLI; unset passes none, so the CLI's default for the model applies ([OpenCode CLI](#opencode-cli)) |
+| `KIT_REVIEW_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The reviewer's effort level, passed as `--effort` to Claude Code or as the `#variant` of OpenCode's `--model` id; unset passes none, so the CLI's default for the model applies ([OpenCode CLI](#opencode-cli)) |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit; a run that reaches it fails |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
@@ -483,9 +483,8 @@ annotations for a step that stopped before the model ran, or for a run the
 MCP server closed on a private repository name, name no class and say what
 happened instead: a missing key secret, a model or effort setting the
 pinned OpenCode does not list or offer, OpenCode's model list that could
-not be read, OpenCode's server that did not start (the scan and its
-verification), and a run the MCP server closed on a private repository
-name.
+not be read, OpenCode's model-list server that did not start, and a run
+the MCP server closed on a private repository name.
 
 | Class | What it covers |
 | --- | --- |
@@ -498,8 +497,8 @@ name.
 | runner shutdown or cancel | the workflow's own: the runner stopped the step with SIGINT or SIGTERM, as it does when the job is cancelled (its time limit included) or the runner is shutting down. Not carried on, since the runner is going away: on a failed job, the run's failed jobs are re-run once ([A run whose runner shut down](#a-run-whose-runner-shut-down)) |
 | other | anything else, an unknown model included |
 
-From the CLI's first call on, a step the runner stops ends its CLI (on
-the scan and its verification on OpenCode, also OpenCode's server) and
+From the CLI's first call on, a step the runner stops ends its CLI (and,
+while it lists the model, OpenCode's model-list server) and
 what the CLI started. It sends them SIGTERM and then, after 3 s, SIGKILL
 to what is left, including the groups that the processes it started
 directly lead. It then annotates
@@ -524,21 +523,30 @@ class is the classifier's.
 A `data` or `data.metadata` field that is not an object is ignored, as if
 it were absent, so the error's other fields decide its class.
 
-The annotation carries only the class and the exit or curl status, never
+The annotation carries only the class and the exit status, never
 the provider's message, which can carry the model's or the repository's
 text; the message stays in the run's log, which a public repository's
 public-content handling treats as before. The classifier is written into
 the run's temporary directory by the workflow (*Write the model-error
 classifier*), never read from the checkout. It reads the structured fields
-where the CLI gives them: Claude Code's `subtype` and OpenCode's error
-name, `statusCode`, `metadata.code` and `isRetryable` (OpenCode 1.19.3's
-`APIError` and `ProviderAuthError`, `packages/core/src/v1/session.ts`,
+where the CLI gives them: Claude Code's `subtype`, and OpenCode's v2
+`Session.StructuredError` (`type`, `message`, `status`, `response.body`;
+`packages/schema/src/session-error.ts` at v2.5.1), as well as v1's error
+name, `statusCode`, `metadata.code` and `isRetryable` (1.19.3's `APIError`
+and `ProviderAuthError`, `packages/core/src/v1/session.ts`,
 `packages/opencode/src/session/message-v2.ts` and
-`packages/opencode/src/provider/error.ts`, read 2026-12-07). Without a
-status code, an error whose `metadata.code` names one of OpenCode's own
-transport errors (a reset connection, a failed decompression, a header
-time-out, a broken response stream) is a passing error, unless it is
-marked not retryable or its message says an allowance is used up (below).
+`packages/opencode/src/provider/error.ts`, read 2026-12-07). v2's
+`provider.auth`, `provider.go-limit`, `provider.budget-limit`,
+`provider.model-budget-limit`, `provider.free-limit`, `provider.quota`,
+`provider.chatgpt-limit`, `provider.chatgpt-workspace-limit` and
+`provider.go-access` are *key or credit*;
+`provider.rate-limit` is *rate limit*; `provider.internal`,
+`provider.transport` and `provider.timeout` are *provider overload or
+server error*. Without a status code, an error whose `metadata.code` names
+one of OpenCode's own transport errors (a reset connection, a failed
+decompression, a header time-out, a broken response stream) is a passing
+error, unless it is marked not retryable or its message says an allowance
+is used up (below).
 `isRetryable` alone does not make one, since 1.19.3
 sets it for every in-stream error it does not recognise, but without a
 status code an error marked not retryable is never passing, a transport
@@ -817,90 +825,101 @@ What to know first (read 2026-10-23 unless a date is given):
 
 On `opencode-go` the review, the scan and triage run in
 [OpenCode's CLI](https://opencode.ai/docs/cli/) unless their runner setting
-says `claude-code` (see [OpenCode Go](#opencode-go) for why). The CLI takes
-any Go model its pinned release lists, including the ones Go serves only on
-its OpenAI-style endpoints (GLM, Kimi, MiMo, DeepSeek and others in
+says `claude-code` (see [OpenCode Go](#opencode-go) for why). The kit pins
+OpenCode 2.5.1. The CLI takes any Go model that release's model list
+includes, including the ones Go serves only on its OpenAI-style endpoints
+(GLM, Kimi, MiMo, DeepSeek and others in
 [Go's endpoint table](https://opencode.ai/v2/docs/console/go/)); it sends
 DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/chat/completions`
 (the pinned release's requests, recorded on 2026-10-28).
-`opencode models opencode-go` prints that list. The run does not fetch a
-newer list, so a model Go added after the pinned release (1.19.3 lacks
-`minimax-m3.1-flash`, for one) fails the run, naming the setting, until the
-pin moves. The skills, the MCP server, its tools and the checks after the
-run are the same; the workflow holds OpenCode to what the Claude Code run
-allows (all read 2026-10-26 unless a date is given):
+v2's `opencode models` lists model ids only; the kit checks the model and
+its effort variants through `GET /api/model` on a short-lived
+`opencode serve` in the isolated home, polling until OpenCode Go's models
+appear (at most 10 seconds on a cold server). The run does not fetch a newer
+model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), so a model Go added after the
+pinned release fails the run, naming the setting, until the pin moves. The
+skills, the MCP server, its tools and the checks after the run are the
+same; the workflow holds OpenCode to what the Claude Code run allows (v2
+details read 2026-12-24; earlier OpenCode details read 2026-10-26 unless a
+date is given):
 
-- Its configuration is given inline, which outranks a project's own
-  ([config](https://opencode.ai/docs/config/)); the checkout's settings,
-  `.claude` directory and instruction files are not loaded; its home and
-  data directories are a new directory under the runner's temp
-  directory, empty but for the seed that skips the plugin install (below).
-  The checkout's `.opencode` directory, `opencode.json` and
-  `opencode.jsonc` are removed before the CLI runs: 1.19.3 imports the
+- Its configuration is given inline in `OPENCODE_CONFIG_CONTENT`, which
+  outranks a project's own ([config](https://opencode.ai/docs/config/)), and
+  uses v2's native keys: `permissions` is an ordered rules array,
+  `mcp.servers` holds the MCP server and its per-phase timeout,
+  `providers.opencode-go.settings` holds the Go key and the 10-minute
+  `headerTimeout`, `update` is `"disable"`, `plugins` is `[]`, and
+  `agents.build.steps` and `agents.title.model` set the step limit and the
+  title model. The checkout's settings, `.claude` directory and instruction
+  files are not loaded (`OPENCODE_DISABLE_CLAUDE_CODE=1` and
+  `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`); `OPENCODE_DISABLE_PROJECT_CONFIG=1`
+  excludes the checkout's `.agents` and `.opencode` discovery trees, and its
+  home and data directories are a new empty directory under the runner's
+  temp directory, so no global configuration, plugin, skill or saved login
+  is read. The checkout's `.opencode` directory, `opencode.json` and
+  `opencode.jsonc` are removed before the CLI runs: v1 1.19.3 imported the
   plugins they name even when told to ignore the project's configuration,
   which would run the checkout's code beside the Go key (tried on
-  2026-10-28). The diff still shows a change to them. A checkout's `.env`
-  and `bunfig.toml`, which a Bun program can load as it starts, stay:
-  traced in a directory holding both, the pinned OpenCode (`--version`,
-  `models`) on 2026-10-28 and Claude Code 2.1.352 (`--version`) on
-  2026-12-24 never opened them. Trace again when a pin moves.
-- Every [permission](https://opencode.ai/docs/permissions/) is denied but
+  2026-10-28); v2's project config switch skips them too, and the kit keeps
+  the guard. The diff still shows a change to them. A checkout's `.env` and
+  `bunfig.toml`, which a Bun program can load as it starts, stay: traced in
+  a directory holding both, OpenCode 2.5.1 (`--version`, `models --standalone`)
+  and Claude Code 2.1.352 (`--version`) on 2026-12-24 never opened them
+  (1.19.3 was traced on 2026-10-28). Trace again when a pin moves.
+- Every [permission](https://opencode.ai/docs/permissions/) is denied
+  (the first rule is `*` deny, and the last matching rule wins), and only
   reads, searches and file listing inside the checkout (and, for the scan,
-  its input directory) and the run's MCP tools. A denied tool is not
-  offered to the model at all, so it has no shell, no file-writing tool and
-  no network tool. OpenCode's search tools take a path and are checked only
-  against their pattern, so before the run `.git` moves out of the checkout
-  and every symlink in it is removed, as for the security scan. The
-  review's server reads `.git` for its diffs, so it is told where `.git`
-  went, and the review, the scan and triage put `.git` back after the run.
+  its input directory) and the run's MCP tools are allowed again. A denied
+  tool is not offered to the model at all, so it has no shell, no
+  file-writing tool and no network tool. OpenCode's search tools take a
+  path and are checked only against their pattern, so before the run `.git`
+  moves out of the checkout and every symlink in it is removed, as for the
+  security scan. The review's server reads `.git` for its diffs, so it is
+  told where `.git` went, and the review, the scan and triage put `.git`
+  back after the run.
 - The MCP server starts with only its own variables, so it never sees the
   Go key.
 - `KIT_REVIEW_MAX_TURNS`, `KIT_SECURITY_MAX_TURNS` or
   `KIT_TRIAGE_MAX_TURNS` is OpenCode's step limit; a run that uses every
   step fails, as on Claude Code.
-- An effort setting is passed as `--variant`, OpenCode's name for a model's
-  effort levels, which differ per model: DeepSeek V4.1 Flash offers `low`,
-  `high` and `max`. OpenCode runs a variant the model lacks with none,
-  without a word, so the run checks the setting against the pinned
-  release's list first and fails, naming the variants there are. Unset, it
-  sends no effort level and the model's own default applies (`high` for
-  DeepSeek V4.1 Flash). OpenCode's session title, a short extra request,
-  goes to the same model at its lowest variant (recorded on 2026-10-28). An
-  effort setting made for Claude Code on Go can fail once the runner
+- An effort setting is added to the model id as `provider/model#variant`
+  (v2's replacement for `--variant`), once the pinned release's `/api/model`
+  shows the model offers it. Variants differ per model: DeepSeek V4.1 Flash
+  offers `low`, `high` and `max`. OpenCode v2 rejects a variant the model
+  lacks (`VariantUnavailableError`, mapped to `provider.no-route`), so the
+  run checks the model's variants first and fails with a clear message naming
+  the variants there are. Unset, it sends no variant and the model's own
+  default applies (`high` for DeepSeek V4.1 Flash). OpenCode's session title
+  goes to the model in `agents.title.model`.
+  An effort setting made for Claude Code on Go can fail once the runner
   follows the provider: DeepSeek V4.1 Flash has no `medium` or `xhigh`.
   Change it to one of the model's variants, unset it, or set the runner to
   `claude-code` to keep the old run.
-- The scan and its verification answer in a structure the workflow checks.
-  These two runs go through OpenCode's local server rather than
-  `opencode run`, so that each message comes back with its parts and any
-  error and the answer can be asked for again in the same session. The
-  server listens on the runner's loopback address behind a password made
-  for the run; with `--port 0`, 1.19.3 takes port 4096 when it is free and
-  otherwise one the system picks (its server code, read 2026-10-28). The
-  prompt carries the schema, and the answer is the model's last text: one
-  JSON object, alone or as the whole of one code fence, which the workflow
-  checks against the schema and then runs through the same checks as
-  Claude Code's answer. Nothing is taken from among other text, where an
+- Every OpenCode run uses `opencode run --standalone --print-logs --format json`
+  (v2's `--standalone` keeps a run on a private server instead of the shared
+  background service). The review and triage read the JSON event stream
+  (`step_start`, `step_finish` with its cost and tokens, `text`, `tool_use`,
+  `error`). The scan and its verification use the same run events: the
+  prompt carries the schema, and the answer is the final step's last text event:
+  one JSON object, alone or as the whole of one code fence, which the
+  workflow checks against the schema and then runs through the same checks
+  as Claude Code's answer. Nothing is taken from among other text, where an
   object quoted from the pull request could pass for the answer. An answer
-  that does not fit is asked for again in the same session, twice at most.
-  In 1.19.3 each prompt has its own step budget, so asking again can add
-  up to `KIT_SECURITY_MAX_TURNS` steps each time, within the job's time
-  limit; the step limit check counts the run's steps only. OpenCode's own
-  `json_schema` format is not used. It makes 1.19.3 force a tool call on
-  every step, and on 2026-10-28 some of Go's DeepSeek V4.1 Flash servers
-  refused that in thinking mode ("Thinking mode does not support this
-  tool_choice"), at times five test requests in eight: a scan on GitHub's
-  runner failed at its first request, and a local one that asked again
-  after each refusal, with pauses of up to a minute, was refused four
-  times running. The turn count, cost and tokens come from exporting the
-  session once the server has stopped.
+  that does not fit is asked for again in the same session, twice at most;
+  the turn limit counts the run's steps, not those of asking again.
+  OpenCode's own `json_schema` format is not used: in 1.19.3 it forced a
+  tool call on every step, which some of Go's DeepSeek V4.1 Flash servers
+  refused in thinking mode. The turn count, cost and tokens come from the
+  run's `step_start` and `step_finish` events.
 - Go turns a request away when the model's servers are full: "Upstream
   request failed: [ttft_admission_refused] the cell is at capacity; retry
-  shortly (after 16 s)". 1.19.3 retries a request whose error it counts as
+  shortly (after 16 s)". v1.19.3 retried a request whose error it counted as
   retryable five times, with about a minute of waiting in all (its session
-  retry policy, read 2026-10-28; replayed against the pinned CLI on
-  2026-10-29, its last retry failed 71 seconds after the first request),
-  but on 2026-10-28, with ten runs started within a minute, four scans and
+  retry policy, read 2026-10-28; replayed against the then-pinned CLI on
+  2026-10-29, its last retry failed 71 seconds after the first request);
+  v2 retries up to 10 times on a 2–10 s jittered schedule, about 84 s
+  (`packages/core/src/model-retry.ts` at v2.5.1, read 2026-12-24). On
+  2026-10-28, with ten runs started within a minute, four scans and
   a triage still ended on that refusal, each about 85 seconds after its
   request. On 2026-10-29 a burst of ten runs, started within a minute in
   five repositories, was refused for about nine minutes, and re-runs with
@@ -910,7 +929,8 @@ allows (all read 2026-10-26 unless a date is given):
   shared, so pull requests opened one at a time may be refused less, and
   may not. After a refusal the run carries on in the same session, told
   why, after a wait of 60, 120 and then 180 seconds for each refusal in a
-  row (the seconds the refusal names when they are more, an hour at most). A refusal after
+  row (v2's `retryAfterMs`, or the seconds the refusal message names when
+  they are more, an hour at most). A refusal after
   a step was served starts the row again, so a long run that makes
   progress between refusals is not ended by them. The run carries on
   while the wait fits in the job's time limit, counted from the start the
@@ -919,20 +939,17 @@ allows (all read 2026-10-26 unless a date is given):
   step; past that, the refusal fails the step with a warning that says so.
   The refused step is left out of what the model is sent next, and the
   steps before it stay.
-  - The review and triage carry on in a new CLI process, with the steps
-    the run has left. The new process's MCP server reads what the run has
-    posted from a file the first one wrote (`STATE_FILE`, under the
-    runner's temporary directory): it is replaced whole, so a kill cannot
-    leave it cut short, and one that cannot be read is treated as closed
-    (text and log withheld) and says so. The sweep's dispatches come from
-    its log, so the run's one report or comment, its limits on inline
-    comments and issues, and the sweep's one dispatch per issue hold
-    across it.
-  - The scan and its verification carry on through the server, where each
-    prompt has its own step budget, and the step limit check counts the
-    steps after each carry-on as the run's.
-  - With OpenCode's own retries, three refusals in a row add about ten
-    minutes to a step when each comes as fast as those did. The time
+  - All three carry on in a new CLI process with `--session <id>`, with the
+    steps the run has left (for the review and triage). The review's and
+    triage's MCP server reads what the run has posted from a file the first
+    one wrote (`STATE_FILE`, under the runner's temporary directory): it is
+    replaced whole, so a kill cannot leave it cut short, and one that
+    cannot be read is treated as closed (text and log withheld) and says
+    so. The sweep's dispatches come from its log, so the run's one report
+    or comment, its limits on inline comments and issues, and the sweep's
+    one dispatch per issue hold across it.
+  - With v1.19.3's own retries, three refusals in a row added about ten
+    minutes to a step when each came as fast as those did. The time
     limit the carry-on keeps to is the job's (`KIT_REVIEW_TIMEOUT_MINUTES`,
     `KIT_SECURITY_TIMEOUT_MINUTES`, `KIT_TRIAGE_TIMEOUT_MINUTES`); the
     scan's job shares it between the scan and the verification, both
@@ -941,19 +958,19 @@ allows (all read 2026-10-26 unless a date is given):
     outlasted for about seven minutes in a triage (15 minutes) and about
     twenty in a review or a scan (30 minutes). A run's own work can still
     use up the limit, and a job that runs out of time fails on it.
-  - OpenCode prints its log (`--print-logs`) into the server's output (the
-    scan) or the CLI's stderr (the review and triage), where each retry is
-    a `stream error` line. A run that ends in error prints the last 50
-    lines, with workflow commands stopped. 1.19.3 also writes the log to a
-    file, but in the replay the file lacked its last lines when the CLI
-    exited.
+  - OpenCode prints its log (`--print-logs`) on the CLI's stderr, where
+    each retry is a `stream error` line. A run that ends in error prints
+    the last 50 lines, with workflow commands stopped. (In 1.19.3 the log
+    file lacked its last lines when the CLI exited; the stderr is read
+    now.)
 - Other errors that a wait can fix carry the run on the same way: an
   overload or a server error (5xx, or Go's "The inference service is
   overloaded. Please try again later."), a dropped connection and a rate
   limit (429), as the workflow's classifier names them ([When a model run
-  fails](#when-a-model-run-fails)). 1.19.3 has already retried such a
-  request itself for about a minute, so the run carries on in the same
-  session, told why, after a wait of 60, 120 and then 180 seconds, on a
+  fails](#when-a-model-run-fails)). The CLI has already retried such a
+  request itself (1.19.3 for about a minute; v2 for up to about 84 seconds),
+  so the run carries on in the same session, told why, after a wait of 60,
+  120 and then 180 seconds, on a
   row of its own that a served step starts again (the count does not
   start again): at most three carry-ons after the first attempt in a step,
   each on the row's next wait, and only while the wait fits the same time limit and reserve as the capacity
@@ -1001,30 +1018,12 @@ allows (all read 2026-10-26 unless a date is given):
   either runner.
 - The run log's `cost_usd (Go prices)` and `tokens` lines are OpenCode's
   own figures at Go's prices.
-- Left to itself, OpenCode installs its plugin package,
-  `@opencode-ai/plugin`, from npm into its own config directory in the
-  background on each run, inside its server, which answers nothing while
-  the install runs: 90 seconds to
-  7 minutes on macOS (arm64) and about 70 seconds in a Linux (arm64)
-  container with 2 CPUs, measured on 2026-12-07
-  ([#153](https://github.com/bydradev/gh-agent-kit/issues/153)). No
-  setting turns it off (`OPENCODE_PURE` does not). The kit uses none of
-  the package, so each run (the scan's two steps, the review, triage and
-  the local scan command) writes, before the CLI first loads its
-  configuration, an empty `config/opencode/node_modules` and a
-  `config/opencode/package-lock.json` whose root names the package as a
-  dependency. These exist only to skip
-  the install: 1.19.3 installs only when `node_modules` is missing or a
-  dependency it declares is missing from the lock's root, comparing names
-  only, so the version written (`*`) does not matter
-  (`packages/opencode/src/config/config.ts` and `packages/core/src/npm.ts`
-  at OpenCode's tag v1.19.3, read 2026-12-07). The seed as written, with
-  `*`, was run against the real 1.19.3 CLI on 2026-12-07 on macOS (arm64)
-  and in a Linux (arm64) container: the server answered every status
-  request for two minutes, nothing was downloaded or installed, and a
-  real model task completed in 9 seconds.
-  It loads no plugin from there, so nothing runs from the seed. Check the
-  seed again when the pin moves.
+- OpenCode v2 uses its own plugin pipeline and the v1 `@opencode-ai/plugin`
+  background install that [#153](https://github.com/bydradev/gh-agent-kit/issues/153)
+  worked around is not in the v2 binary. The isolated empty home and
+  `OPENCODE_DISABLE_PROJECT_CONFIG` load no external plugin, and the kit no
+  longer writes the v1 lockfile seed. The checkout's OpenCode configuration
+  is still removed before the CLI runs, as above.
 
 Measured on 2026-10-28, in Go's peak hours, on DeepSeek V4.1 Flash with no
 effort setting and the pinned releases, for kit pull request 23 (two
@@ -1209,57 +1208,40 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   total=<n>s|unknown`, or `phase=complete` when there is nothing to verify.
 - `wrapper` is `running` while the model runs and `waiting` while the
   workflow waits to retry; a line at all says the step is still running.
-- `turns` is the steps the model has finished, `since_event` the seconds
-  since the server last stored a part of the model's messages, and
-  `model_progress` whether it stored one since the line before. OpenCode
-  1.19.3 stores a text or reasoning part when it starts and when it ends,
-  and a tool call at each change of its state, but only publishes the text
-  it streams in between (`packages/opencode/src/session/processor.ts` and
-  `session.ts`, whose `updatePartDelta` stores nothing, and
-  `packages/core/src/session/projector.ts`, read 2026-12-07). So one long
-  block of text or reasoning, a trickle of tokens and a stream that hangs
-  all show `model_progress=no` and a growing `since_event`: a gap shorter
-  than one model step is not a stall.
+- `turns` is the steps the model has finished (`step_finish` events),
+  `since_event` the seconds since the run's event file last changed, and
+  `model_progress` whether it changed since the line before. The event
+  stream writes `step_start`, `step_finish`, text, tool and retry events;
+  so one long block of text or reasoning, a trickle of tokens and a
+  stream that hangs all show `model_progress=no` and a growing
+  `since_event`: a gap shorter than one event is not a stall.
 - `retries` and `retry_wait` are the workflow's own retries and their
   waits in all (a carry-on on OpenCode, the rerun on Claude Code).
 - `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
-  retry loop for the session, from its server's `GET /session/status`:
-  `busy` while it works, `retry` while it waits to retry a request, with
-  that retry's attempt, or `idle`, and the highest attempt seen at a line
-  in the step's run. Only the state's type and attempt are read, never
-  the retry's message (`packages/opencode/src/session/status.ts` at
-  1.19.3, and a 1.19.3 server's own answer, 2026-12-07). The state is
-  sampled once a line, so `cli_attempt_max=0` does not mean OpenCode never
-  retried: a retry that came and went between two lines is not seen.
-  OpenCode 1.19.3 retries a model request at most 5 times, waiting about
-  2, 4, 8, 16 and then 30 s unless the provider names a wait, and counts
-  again from the first attempt for each request
-  (`packages/opencode/src/session/retry.ts` and `processor.ts`, read
-  2026-12-07). So the attempt is never above 5, and a long wait the
-  provider names shows as `cli_state=retry` with the same attempt on
-  line after line, not as a large number.
-- `wrapper=running cli_state=idle` means OpenCode has no run for the
-  session (its run ended or stopped) while the workflow still waits for
-  its answer or is between two messages.
+  retry state, read from its run's event stream: `idle` before any event,
+  `retry` with that retry's attempt while the latest state event is a
+  `retry`, and `busy` once a later step, text, tool or error event arrives.
+  Only the attempt number is read, never a retry's message.
+  `cli_attempt_max` is the highest attempt seen at a progress line, so a
+  retry that was followed by another event before the line was sampled is
+  not seen.
 - On Claude Code, which shows nothing until its run is over, `turns`,
   `since_event`, `model_progress` and the three `cli_` fields are
-  `unknown`, as they are on OpenCode when its server cannot be read; a
-  state OpenCode reports that is not one of the three above is `unknown`
-  too.
-- When OpenCode's server stops answering, both of its reads time out, so
-  every OpenCode field on the line (`turns`, `since_event`,
-  `model_progress`, `cli_state`, `cli_attempt`) reads `unknown`, and the
-  lines come further apart: the minute plus up to 20 s for each of the
-  two reads (seen with a 1.19.3 server on macOS, 2026-12-07).
+  `unknown`. On OpenCode before the event file holds an event, `turns`,
+  `since_event` and `model_progress` are `unknown` and `cli_state` is
+  `idle`.
+- When the event file cannot be read, `turns`, `since_event`,
+  `model_progress`, `cli_state` and `cli_attempt` read `unknown`;
+  `cli_attempt_max` keeps the highest attempt seen at an earlier line, or
+  `unknown` if none was seen.
 
 The lines hold only these labels and numbers, never the prompt, the
-model's text, a tool call, the server's address or password, or the
-repository's content. A last line before a time-out with `model_progress=no`
-and a `since_event` of many minutes is a run that stopped storing parts;
-one with `model_progress=yes` and rising `turns` is a slow run still
-working. On OpenCode, lines that turn `unknown` after earlier lines had
-values are a third case: the server did not answer within the reads' time
-limit. The kit sets no limit on any of these: what to do about a run that
+model's text, a tool call, or the repository's content. A last line before a
+time-out with `model_progress=no` and a `since_event` of many minutes is a
+run that stopped writing events; one with `model_progress=yes` and rising
+`turns` is a slow run still working. On OpenCode, lines that turn `unknown`
+after earlier lines had values are a third case: the event file could not be
+read. The kit sets no limit on any of these: what to do about a run that
 stalls, such as a shorter time limit, is the operator's decision.
 
 On OpenCode, the review, triage and scan runs give OpenCode Go 10 minutes
@@ -1269,11 +1251,15 @@ before inference starts; 1.19.3 drops it at 5 minutes and sends it again to
 the back of the queue, and five such retries fill a 30-minute job without a
 line of output. OpenCode made 10 minutes its own default for DeepSeek and
 Gemini models after 1.19.3 (anomalyco/opencode#67243, read 2026-12-11).
-The wait between streamed chunks keeps 1.19.3's 5 minutes. When the scan
-or its verification is cancelled, its time limit included, the step after
-it prints the last 50 lines of OpenCode's server log, held to the base's
-public-content check as on an error, so a cancelled run shows whether the
-request was waiting, retrying or stalled.
+The wait between streamed chunks uses v2's 15-minute default when
+`chunkTimeout` is unset (`DEFAULT_CHUNK_TIMEOUT_MS = 900_000`;
+`packages/core/src/provider.ts` at v2.5.1, read 2026-12-24), which v2's
+source comment says providers such as DeepSeek asked for because a model
+can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
+When the scan or its verification is cancelled, its time limit included,
+the step after it prints the last 50 lines of OpenCode's log (its
+stderr), held to the base's public-content check as on an error, so a
+cancelled run shows whether the request was waiting, retrying or stalled.
 
 ### The local security scan
 
@@ -1384,8 +1370,7 @@ attributes apply as they do on a runner. The user's repository is only
 read as an object store and fetched into; its worktree and index are
 untouched. The model gets the workflow's prompt, schemas, turn limit and
 tools (`Read`, `Grep` and `Glob` only), in an empty home and configuration
-of its own (on OpenCode, empty but for the seed that skips its plugin
-install, as on a runner: see *OpenCode CLI*), with no GitHub token and nothing of the user's environment but
+of its own (as on a runner: see *OpenCode CLI*), with no GitHub token and nothing of the user's environment but
 the absolute `PATH` directories outside the scan's working directory and
 the user's repository. The command finds the CLI, `git`, `gh` and
 `python3` the same way: only in absolute `PATH` directories, by their real
@@ -1428,9 +1413,9 @@ resolved and, on a disk that folds case (macOS), in the case the disk
 keeps, so another spelling of the repository's path is the repository.
 The model's `PATH` is filtered by directory, not by file: a directory
 outside the repository that holds links to programs inside it stays on
-the model's `PATH`. On OpenCode the requests to its local
-server have no time limit, as the workflow's `curl` has none (Node's
-`fetch` would give up after 300 s without an answer); a
+the model's `PATH`. On OpenCode the requests to its
+model-list server have no time limit, as the workflow's `curl` has none
+(Node's `fetch` would give up after 300 s without an answer); a
 verification run follows when the scan has candidates, and the answers
 are checked and applied as the workflow applies them. A model run that
 fails is handled as the workflow handles it ([When a model run
@@ -1514,7 +1499,14 @@ Where a Mac differs from a runner, the command is stricter, and says so:
   `CLAUDE_CONFIG_DIR` do not move them. When one of them exists, the
   command warns and the result cannot stand in. It does not see managed
   settings delivered by a macOS configuration profile or from the claude.ai
-  console, nor OpenCode's equivalents, if any: that is a gap, not a check.
+  console: that is a gap, not a check. OpenCode v2 reads a system
+  configuration directory (`/Library/Application Support/opencode` on
+  macOS, `/etc/opencode` on Linux, `C:\ProgramData\opencode` on Windows) and,
+  on macOS, `/Library/Managed Preferences/<user>/ai.opencode.managed.plist`
+  and `/Library/Managed Preferences/ai.opencode.managed.plist`
+  (`packages/core/src/config/discovery.ts` at v2.5.1, read 2026-12-24);
+  managed settings load after `OPENCODE_CONFIG_CONTENT`, so when one exists
+  the command warns and the result cannot stand in.
 
 The settings are the workflow's: `.github/gh-agent-kit.yml` from the
 default branch (the one the API names; when `gh` cannot read the
@@ -1538,7 +1530,7 @@ the system's temporary directory that it names), readable by the user
 alone, and exits 0 for no findings, 2 for findings and 3 for a scan that
 did not complete (any other status also means it did not complete).
 Nothing it prints or posts carries a control character: what the head, the
-model and the CLIs write (their stderr and OpenCode's server log included)
+model and the CLIs write (their stderr included)
 reaches the terminal with each control character replaced by a space, and
 the comment's JSON escapes them. The result is
 **eligible to stand in** only when nothing set it apart from the hosted
@@ -1551,9 +1543,10 @@ or one with the same merge base with the head; the base the default
 branch; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
 the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
-and its checksum where one is held; and no Claude Code managed
-configuration on the machine. (A command that is not the default branch's
-copy does not scan at all.) The result lists what made it ineligible.
+and its checksum where one is held; and no managed configuration for the
+runner (Claude Code or OpenCode) on the machine. (A command that is not the
+default branch's copy does not scan at all.) The result lists what made it
+ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the
@@ -1771,7 +1764,7 @@ unchecked.
   finding, with a warning in the run's log. The scan's count still
   includes withheld findings. The scan's log is held to the same check.
   In the scan's and the verification's summaries, the model's last
-  message and the run's errors (and on an error OpenCode's server log)
+  message and the run's errors (and on an error OpenCode's log)
   wait in the run steps and are printed by the step after each run once
   the check passes them; the run's outcome, turns, cost and tokens are
   printed at once. The excerpt of an answer that fails the schema and the
@@ -2104,20 +2097,18 @@ The *Install OpenCode* step in the review, scan and triage workflows, used
 only on the `opencode` runner (the default on `opencode-go`), downloads one
 release of OpenCode's `opencode-linux-x64.tar.gz` from
 [its GitHub releases](https://github.com/anomalyco/opencode/releases) and
-checks the binary's SHA-256 against the value in the step. OpenCode
-publishes no signed checksum, so the value was taken from the release
-asset and compared with the binary in npm's `opencode-linux-x64` package
-of the same version. To move it, pick a release at least 7 days old, then:
+checks the extracted binary's SHA-256 against the value in the step.
+OpenCode publishes no signed checksum, so the value is taken from the
+release asset. To move it, pick a release at least 7 days old, then:
 
 ```sh
 v=<new version>
 curl -fsSLO "https://github.com/anomalyco/opencode/releases/download/v$v/opencode-linux-x64.tar.gz"
 tar -xzf opencode-linux-x64.tar.gz opencode && sha256sum opencode
-npm pack "opencode-linux-x64@$v" && tar -xzf "opencode-linux-x64-$v.tgz" package/bin/opencode \
-  && sha256sum package/bin/opencode
-# Stop unless both print the same checksum.
 ```
 
 Then change `VERSION` and `SHA256` in the three *Install OpenCode* steps in
-one pull request, and check the seed that skips the plugin install again
-when this pin moves (above).
+one pull request, and update the version named in `docs/setup.md` and the
+test fixtures (`tests/helpers/opencode.mjs`, `tests/security-scan-local.test.mjs`).
+The binary's version check, the v2 config keys and the `run --standalone`
+CLI use should be rechecked against the new release (above).

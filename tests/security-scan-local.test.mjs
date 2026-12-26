@@ -16,8 +16,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { ALLOWANCE_TEXTS, FATAL, MARK, PASSING, RATE_LIMIT_TEXTS } from "./helpers/model-errors.mjs";
-import { MODELS, SEEDED, SNAPSHOT, opencodeServerStub } from "./helpers/opencode.mjs";
+import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS, TYPE_ONLY, TYPE_PASSING, V2_SHAPES } from "./helpers/model-errors.mjs";
+import { MODELS, SNAPSHOT, opencodeServerStub, processGone } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
 import * as local from "../.github/scripts/security-scan-local.mjs";
@@ -29,7 +29,7 @@ const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).dige
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // A sleep for a step's PATH: it records the seconds asked for in slept,
 // beside its bin directory, and sleeps a twentieth of a second, but for the
-// one-second polls for OpenCode's server, which it sleeps whole. The real
+// one-second polls for OpenCode's model-list server, which it sleeps whole. The real
 // sleep is /bin/sleep, as on macOS and Ubuntu. A constant: no value is
 // written into the script.
 const SLEEP_STUB = `#!/bin/bash
@@ -128,7 +128,7 @@ const pinsWorkflow = (claude, opencode) => `jobs:
           true
       - name: Install OpenCode
         env:
-          VERSION: 1.19.3
+          VERSION: 2.5.1
           SHA256: ${sha256(opencode)}
         run: |
           true
@@ -237,7 +237,7 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
 // on a clone of the fixture at its head, with the stub CLI. Returns the
 // step that failed (or null), each step's output, the waits the steps
 // asked for (sleep, recorded and cut short, but for the one-second polls
-// for OpenCode's server), the results and candidates files, and the
+// for OpenCode's model-list server), the results and candidates files, and the
 // directories.
 function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model = "claude-opus-5-5", effort = "xhigh", maxTurns = "80", timeout = "30" } = {}) {
   const dir = tempDir(t);
@@ -591,23 +591,42 @@ test("the base's scan instructions are the model's when the base has them", (t) 
 // Parity with the workflow: OpenCode.
 
 const reply = (text) => ({ status: 200, body: { info: { role: "assistant", finish: "stop" }, parts: [{ type: "text", text }] } });
-const SESSION = {
-  info: { id: "ses_1" },
-  messages: [
-    { info: { role: "user" }, parts: [{ type: "text", text: "Read the skill." }] },
-    { info: { role: "assistant", cost: 0.01, tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } } }, parts: [{ type: "step-start" }, { type: "text", text: "x" }] },
-  ],
-};
+
+const ocStart = () => ({ type: "step_start", sessionID: "ses_1", part: { type: "step-start" } });
+const ocFinish = (
+  cost = 0.01,
+  tokens = { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } },
+) => ({
+  type: "step_finish",
+  sessionID: "ses_1",
+  part: { reason: "stop", cost, tokens },
+});
+const ocText = (text) => ({ type: "text", sessionID: "ses_1", part: { type: "text", text } });
+const ocAnswer = (text) => ({ events: [ocStart(), ocText(text), ocFinish()], exit: 0 });
+const ocFailure = (error, extra = []) => ({
+  events: [ocStart(), ...extra, { type: "error", sessionID: "ses_1", error }],
+  exit: 1,
+});
+const ocConfig = (call) => JSON.parse(call.env.OPENCODE_CONFIG_CONTENT);
+const ocInput = (call) =>
+  ocConfig(call).permissions.find(
+    (rule) => rule.action === "external_directory" && rule.resource !== "*" && !rule.resource.endsWith("/*"),
+  ).resource;
+const normalConfig = (call) =>
+  JSON.parse(call.env.OPENCODE_CONFIG_CONTENT.replaceAll(ocInput(call), "<input>"));
+const normalRunArgs = (call) => call.args.map((a) => a.replaceAll(ocInput(call), "<input>"));
+const ocRunCalls = (calls) => calls.filter((c) => c.command === "run");
+const ocRunTexts = (calls) => ocRunCalls(calls).map((c) => normalRunArgs(c).at(-1));
 
 test("on OpenCode the command gives the model what the workflow gives it, and treats the answers the same", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
   // Prose first, so both ask again; then a fenced answer, which both take.
-  const answers = [
-    reply("I found things."),
-    reply("```json\n" + JSON.stringify(THREE) + "\n```"),
-    reply(JSON.stringify(VERDICTS)),
+  const runs = [
+    ocAnswer("I found things."),
+    ocAnswer("```json\n" + JSON.stringify(THREE) + "\n```"),
+    ocAnswer(JSON.stringify(VERDICTS)),
   ];
-  opencodeServerStub(path.dirname(fx.opencode.stub), { answers, session: SESSION });
+  opencodeServerStub(path.dirname(fx.opencode.stub), { runs });
   fx.opencode.reset();
   const h = hosted(t, fx, { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "" });
   assert.equal(h.failed, null, JSON.stringify(h.failed));
@@ -616,39 +635,24 @@ test("on OpenCode the command gives the model what the workflow gives it, and tr
   const l = localScan(t, fx);
   assert.equal(l.status, local.EXIT.FINDINGS, l.stdout + l.stderr);
   const localCalls = fx.opencode.calls();
-  const of = (calls, command) => calls.filter((c) => c.command === command);
-  const serves = [of(hostedCalls, "serve"), of(localCalls, "serve")];
-  assert.equal(serves[0].length, 2);
-  assert.equal(serves[1].length, 2);
-  for (let i = 0; i < 2; i++) {
-    const [hs, ls] = [serves[0][i], serves[1][i]];
-    const input = (s) => JSON.parse(s.env.OPENCODE_CONFIG_CONTENT).permission.external_directory;
-    const normal = (s) =>
-      JSON.parse(
-        s.env.OPENCODE_CONFIG_CONTENT.replaceAll(Object.keys(input(s))[1], "<input>"),
-      );
-    assert.deepEqual(normal(ls), normal(hs));
-    assert.deepEqual(ls.args, hs.args);
-    assert.deepEqual(cliVars(ls.env), cliVars(hs.env));
-    assert.deepEqual(withoutTool(ls.tree), withoutTool(hs.tree));
-    // The same seed in the home (#153).
-    assert.deepEqual(ls.seed, hs.seed);
+  assert.equal(ocRunCalls(hostedCalls).length, 3);
+  assert.equal(ocRunCalls(localCalls).length, 3);
+  for (let i = 0; i < 3; i++) {
+    const [hc, lc] = [ocRunCalls(hostedCalls)[i], ocRunCalls(localCalls)[i]];
+    assert.deepEqual(normalRunArgs(lc), normalRunArgs(hc));
+    assert.deepEqual(normalConfig(lc), normalConfig(hc));
+    assert.deepEqual(cliVars(lc.env), cliVars(hc.env));
+    assert.deepEqual(withoutTool(lc.tree), withoutTool(hc.tree));
   }
   // The messages: the same prompts, schema and ask-again, in order.
-  const messages = (calls) => {
-    const serveInputs = calls.filter((c) => c.command === "serve").map((s) => Object.keys(JSON.parse(s.env.OPENCODE_CONFIG_CONTENT).permission.external_directory)[1]);
-    return calls
-      .filter((c) => c.request === "POST /session/ses_1/message")
-      .map((c) => JSON.parse(serveInputs.reduce((s, dir) => s.replaceAll(dir, "<input>"), JSON.stringify(c.body))));
-  };
-  assert.deepEqual(messages(localCalls), messages(hostedCalls));
-  assert.equal(messages(localCalls).length, 3);
-  for (const c of localCalls.filter((c) => c.request)) assert.equal(c.authorised, true);
+  assert.equal(ocRunTexts(localCalls).length, 3);
+  assert.deepEqual(ocRunTexts(localCalls), ocRunTexts(hostedCalls));
+  assert.match(ocRunTexts(localCalls)[1], /^That last message was not one JSON object/);
   assert.deepEqual(l.result.findings, h.results.findings);
   assert.deepEqual(l.result.excluded_findings, h.results.excluded_findings);
   assert.deepEqual(l.result.filtering_summary, h.results.filtering_summary);
-  // The models listing and the version check ran in the isolated home too.
-  for (const c of of(localCalls, "models").concat(of(localCalls, "--version")))
+  // The version check and model list ran in the isolated home too.
+  for (const c of localCalls.filter((c) => c.command === "--version" || c.command === "serve"))
     assert.ok(!c.env.HOME.startsWith(l.home), c.command);
 });
 
@@ -724,38 +728,81 @@ test("the model reads a stripped checkout of the head with the base's rules, and
   assert.equal(fx.git("worktree", "list").split("\n").length, 1);
 });
 
-test("on OpenCode the model gets no token and a home of its own either", (t) => {
+test("on OpenCode the model gets no token and an empty home of its own", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
-  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
   fx.opencode.reset();
   const l = localScan(t, fx);
   assert.equal(l.status, 0, l.stdout + l.stderr);
-  for (const c of fx.opencode.calls().filter((c) => c.command)) {
-    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"]) assert.ok(!(name in c.env), `${c.command} ${name}`);
-    // Empty but for what skips OpenCode's install of @opencode-ai/plugin
-    // (#153), there before the listing and the server: no npm cache, no
-    // installed package. The version check, which loads no configuration
-    // (packages/opencode/src/index.ts at v1.19.3), comes before the seed.
-    if (c.command === "--version") continue;
-    assert.deepEqual(c.home, ["config/opencode/package-lock.json"], c.command);
-    assert.deepEqual(c.seed, SEEDED, c.command);
+  for (const c of fx.opencode.calls()) {
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY"])
+      assert.ok(!(name in c.env), `${c.command} ${name}`);
+    assert.deepEqual(c.home, [], c.command);
   }
   assert.deepEqual(
-    fx.opencode.calls().filter((c) => c.command).map((c) => c.command).slice(0, 3),
-    ["--version", "models", "serve"],
+    fx.opencode.calls().map((c) => c.command),
+    ["--version", "serve", "run"],
   );
-  const serve = fx.opencode.calls().find((c) => c.command === "serve");
-  const config = JSON.parse(serve.env.OPENCODE_CONFIG_CONTENT);
-  assert.equal(config.permission["*"], "deny");
-  assert.deepEqual(Object.keys(config.permission).sort(), ["*", "external_directory", "glob", "grep", "read"]);
-  assert.equal(serve.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
-  // 10 minutes for the model's response headers (#198); the models listing,
-  // which calls no model, keeps the plain provider entry.
-  assert.equal(config.provider["opencode-go"].options.headerTimeout, 600000);
-  const listing = fx.opencode.calls().find((c) => c.command === "models");
-  assert.deepEqual(JSON.parse(listing.env.OPENCODE_CONFIG_CONTENT), {
-    provider: { "opencode-go": { options: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  const run = fx.opencode.calls().find((c) => c.command === "run");
+  assert.equal(run.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+  const config = ocConfig(run);
+  assert.equal(config.update, "disable");
+  assert.deepEqual(config.plugins, []);
+  assert.equal(run.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, "1");
+  assert.equal(config.model, "opencode-go/deepseek-v4.1-flash");
+  assert.equal(config.small_model, undefined);
+  assert.equal(config.providers["opencode-go"].settings.headerTimeout, 600000);
+  assert.deepEqual(config.permissions.map((rule) => [rule.action, rule.resource, rule.effect]), [
+    ["*", "*", "deny"],
+    ["external_directory", "*", "deny"],
+    ["external_directory", run ? ocInput(run) : "", "allow"],
+    ["external_directory", `${ocInput(run)}/*`, "allow"],
+    ["read", "*", "allow"],
+    ["read", ".git", "deny"],
+    ["read", ".git/*", "deny"],
+    ["grep", "*", "allow"],
+    ["glob", "*", "allow"],
+  ]);
+  const listing = fx.opencode.calls().find((c) => c.command === "serve");
+  assert.deepEqual(ocConfig(listing), {
+    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
   });
+  assert.match(listing.env.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!l.stdout.includes(listing.env.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!l.stderr.includes(listing.env.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(listing.pid), true);
+});
+
+test("the local scan reports the model-list server's own exit status", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  opencodeServerStub(path.dirname(fx.opencode.stub), { models: null, modelsExit: 7 });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(
+    l.stderr,
+    /OpenCode could not list its models \(exit status 7\), so KIT_SECURITY_MODEL could not be checked/,
+  );
+});
+
+test("OpenCode's model-list server requires the run's password", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    modelsPassword: "0".repeat(64),
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+  assert.match(l.stderr, /OpenCode could not list its models \(exit status 22\), so KIT_SECURITY_MODEL could not be checked/);
+  const calls = fx.opencode.calls();
+  assert.deepEqual(calls.map((c) => c.command), ["--version", "serve"]);
+  const password = calls.find((c) => c.command === "serve").env.OPENCODE_SERVER_PASSWORD;
+  assert.ok(!l.stdout.includes(password));
+  assert.ok(!l.stderr.includes(password));
+  assert.equal(processGone(calls.find((c) => c.command === "serve").pid), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -860,7 +907,6 @@ test("a variable wins over the file, and variables that cannot be read leave the
   // Without the variables the file's provider applies: OpenCode Go.
   opencodeServerStub(path.dirname(fx.opencode.stub), {
     answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))],
-    session: SESSION,
   });
   fx.opencode.reset();
   const unreadable = localScan(t, fx, { gh: [{ match: "actions/variables", stderr: "HTTP 403", status: 1 }] });
@@ -1040,36 +1086,55 @@ test("an OpenCode answer is read as the workflow reads it", () => {
   assert.equal(local.readAnswer(msg(JSON.stringify({ ...ok, extra: 1 })), schema), null);
   assert.equal(local.readAnswer(msg(JSON.stringify({ files_reviewed: 1.5, findings: [] })), schema), null);
   assert.equal(local.readAnswer({ parts: [] }, schema), null);
+  assert.deepEqual(
+    local.readAnswer([ocStart(), ocText(JSON.stringify(ok)), ocFinish()], schema),
+    ok,
+  );
+  assert.equal(
+    local.readAnswer(
+      [ocStart(), ocText(JSON.stringify(ok)), ocFinish(), ocStart(), ocFinish()],
+      schema,
+    ),
+    null,
+  );
+  assert.equal(
+    local.readAnswer(
+      [ocStart(), ocText(JSON.stringify(ok)), ocFinish(), ocStart(), ocText("done"), ocFinish()],
+      schema,
+    ),
+    null,
+  );
   assert.equal(local.refusalPause({ info: { error: { data: { message: "[ttft_admission_refused] at capacity (after 16 s)" } } } }), 16);
   assert.equal(local.refusalPause({ info: { error: "at capacity after 9999s" } }), 3600);
   assert.equal(local.refusalPause({ info: { error: { name: "APIError" } } }), null);
   assert.equal(local.refusalPause({ info: {} }), null);
-  assert.deepEqual(local.modelInfo(MODELS, "deepseek-v4.1-flash").variants, {
-    low: { reasoningEffort: "low" },
-    high: { reasoningEffort: "high" },
-    max: { reasoningEffort: "max" },
-  });
+  const info = local.modelInfo(MODELS, "deepseek-v4.1-flash");
+  assert.equal(info.providerID, "opencode-go");
+  assert.equal(info.modelID, "deepseek-v4.1-flash");
+  assert.deepEqual(info.variants.map((v) => v.id), ["low", "high", "max"]);
   assert.equal(local.modelInfo(MODELS, "deepseek-v4"), null);
 });
 
-test("an OpenCode run through the module seeds its own home before the listing (#153)", async (t) => {
+test("an OpenCode run through the module uses an empty home and v2's model list", async (t) => {
   const dir = tempDir(t);
-  const oc = opencodeServerStub(dir, { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
+  const oc = opencodeServerStub(dir, {
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };
   const r = await local.runOpencode({ cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA, started: Math.floor(Date.now() / 1000), sleep: async () => {} });
   assert.equal(r.subtype, "success");
-  const started = oc.calls().filter((c) => c.command);
-  assert.deepEqual(started.map((c) => c.command).slice(0, 2), ["models", "serve"]);
-  for (const c of started) assert.deepEqual(c.seed, SEEDED, c.command);
+  assert.deepEqual(oc.calls().map((c) => c.command), ["serve", "run"]);
+  assert.deepEqual(fs.readdirSync(path.join(work, "home", "config")), []);
+  for (const c of oc.calls()) assert.deepEqual(c.home, [], c.command);
 });
 
 test("a capacity refusal waits as the workflow waits, and stops when the wait would not fit", async (t) => {
   // The refusal flow, through the module, with the waits recorded.
   const dir = tempDir(t);
   const refused = { status: 200, body: { info: { role: "assistant", error: { data: { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)" } } }, parts: [] } };
-  const oc = opencodeServerStub(dir, { answers: [refused, refused, reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [refused, refused, reply(JSON.stringify({ files_reviewed: 1, findings: [] }))] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const slept = [];
@@ -1095,7 +1160,7 @@ test("a passing error's carry-on stops on the time budget once the time gone lea
   // (the workflow's `late` case in tests/helpers/model-errors.mjs).
   const dir = tempDir(t);
   const failing = { status: 200, body: { info: { role: "assistant", error: PASSING[0][1] }, parts: [] } };
-  const oc = opencodeServerStub(dir, { answers: [failing], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [failing] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const slept = [];
@@ -1127,14 +1192,13 @@ test("a passing error's carry-on stops on the time budget once the time gone lea
   assert.ok(!stderr.split("\n").some((l) => l.startsWith("warning:") && l.includes(MARK)), stderr);
 });
 
-test("a message request waits for the answer however late it comes, without fetch's 300 s limit", async (t) => {
+test("a model run waits for the answer however late it comes, without fetch's 300 s limit", async (t) => {
   // Node's fetch() gives up when response headers take over 300 s (Undici's
-  // headersTimeout), and OpenCode answers a message only when the model's
-  // run is over. The requests go through node:http with no timeout: with
-  // fetch made to fail here, a late answer still arrives, which the old
+  // headersTimeout). The requests go through node:http with no timeout: with
+  // fetch made to fail here, a late run answer still arrives, which the old
   // transport could not give without waiting five real minutes to show.
   const dir = tempDir(t);
-  const oc = opencodeServerStub(dir, { answers: [{ ...reply(JSON.stringify({ files_reviewed: 1, findings: [] })), delay: 2 }], session: SESSION });
+  const oc = opencodeServerStub(dir, { answers: [{ ...reply(JSON.stringify({ files_reviewed: 1, findings: [] })), delay: 2 }] });
   const work = path.join(dir, "work");
   fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
   const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };
@@ -1149,85 +1213,58 @@ test("a message request waits for the answer however late it comes, without fetc
   const r = await local.runOpencode({ cli: oc.stub, checkout: path.join(work, "checkout"), input: path.join(work, "in"), work, settings, keys: { OPENCODE_API_KEY: "ok" }, text: "Scan.", schema: local.SCAN_SCHEMA, started: Math.floor(started / 1000), sleep: async () => {} });
   assert.equal(r.subtype, "success");
   assert.ok(Date.now() - started >= 2000);
-  // The transport alone: an HTTP error is 22 with the body, a dropped
-  // connection 7.
+  // The transport alone: a delayed answer is still delivered, an HTTP error
+  // is 22 with the body, and a dropped connection is 7.
   const server = http.createServer((req, res) => {
     if (req.url === "/drop") return req.socket.destroy();
+    if (req.url === "/slow")
+      return setTimeout(() => {
+        res.writeHead(200);
+        res.end("late");
+      }, 1200);
     res.writeHead(500);
     res.end("no");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
+  const slowStarted = Date.now();
+  assert.deepEqual(await local.serverRequest(`${base}/slow`, "GET", "Basic x"), { status: 0, text: "late" });
+  assert.ok(Date.now() - slowStarted >= 1200);
   assert.deepEqual(await local.serverRequest(`${base}/x`, "POST", "Basic x", {}), { status: 22, text: "no" });
   assert.deepEqual(await local.serverRequest(`${base}/drop`, "GET", "Basic x"), { status: 7, text: "" });
 });
 
-// An OpenCode session export of more than 8 MiB, past what a pipe or the
+// A run whose first text event is more than 8 MiB, past what a pipe or the
 // socket pair Node's spawnSync uses holds at once (a pipe holds at most
-// 1,048,576 bytes on Linux without privileges, pipe(7), read 2026-12-07;
-// the stand-in got 65,536 bytes through spawnSync's socket pair on macOS
-// and 146,176 on Linux, measured 2026-12-07): the prompt is long, and the run took `turns` steps over three replies, which cost 0.01
-// each and used these tokens.
+// 1,048,576 bytes on Linux without privileges, pipe(7), read 2026-12-07),
+// and which took `turns` steps that each cost 0.01 and used these tokens.
 const BIG = 8 << 20;
-const bigSession = (turns) => ({
-  info: { id: "ses_1" },
-  messages: [
-    { info: { role: "user" }, parts: [{ type: "text", text: "Read the skill. " + "x".repeat(BIG) }] },
-    ...[0, 1, 2].map((i) => ({
-      info: { role: "assistant", cost: 0.01, tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } } },
-      parts: [
-        ...Array.from({ length: Math.floor(turns / 3) + (i < turns % 3 ? 1 : 0) }, () => ({ type: "step-start" })),
-        { type: "text", text: i === 2 ? JSON.stringify({ files_reviewed: 1, findings: [] }) : "x" },
-      ],
-    })),
-  ],
+const bigRun = (turns, { large = false } = {}) => ({
+  events: Array.from({ length: turns }, (_, i) => [
+    ocStart(),
+    ...(large && i === 0 ? [ocText("x".repeat(BIG + 1024))] : []),
+    ...(i === turns - 1 ? [ocText(JSON.stringify({ files_reviewed: 1, findings: [] }))] : []),
+    ocFinish(),
+  ]).flat(),
+  exit: 0,
 });
 
-test("OpenCode's stand-in cuts a long output short through spawnSync's socket pair, as 1.19.3 does, and writes it whole to a file", (t) => {
-  // The stand-in the next tests rely on: run here, on this system, it
-  // loses the output's end through the socket pair spawnSync gives it and
-  // keeps all of it in a file.
-  const dir = tempDir(t);
-  fs.mkdirSync(path.join(dir, "home"));
-  const session = bigSession(3);
-  const whole = JSON.stringify(session, null, 2);
-  const oc = opencodeServerStub(dir, { answers: [], session, early: true });
-  const env = { PATH: process.env.PATH, HOME: path.join(dir, "home") };
-  const piped = spawnSync(oc.stub, ["export", "ses_1"], { env, encoding: "utf8", maxBuffer: 1 << 28 });
-  assert.equal(piped.status, 0, piped.stderr);
-  assert.ok(piped.stdout.length > 0 && piped.stdout.length < whole.length - (1 << 20), `${piped.stdout.length} of ${whole.length} bytes`);
-  assert.ok(whole.startsWith(piped.stdout));
-  const file = path.join(dir, "export.json");
-  const fd = fs.openSync(file, "w");
-  const filed = spawnSync(oc.stub, ["export", "ses_1"], { env, stdio: ["pipe", fd, "pipe"] });
-  fs.closeSync(fd);
-  assert.equal(filed.status, 0, String(filed.stderr));
-  assert.equal(fs.readFileSync(file, "utf8"), whole);
-  // Without perl it says what it needs, rather than failing silently.
-  const bin = path.join(dir, "bin");
-  fs.mkdirSync(bin);
-  fs.symlinkSync(process.execPath, path.join(bin, "node"));
-  const noPerl = spawnSync(oc.stub, ["export", "ses_1"], { env: { ...env, PATH: bin }, encoding: "utf8" });
-  assert.equal(noPerl.status, 1);
-  assert.match(noPerl.stderr, /^the OpenCode stand-in could not start perl \(ENOENT\), which it needs to write its output as 1\.19\.3 does \(early: true\)$/m);
-});
-
-test("OpenCode's session export is read whole however long it is, so the turns, cost and tokens are reported and the turn limit applies", (t) => {
+test("OpenCode's run events are read whole however long they are, so the turns, cost and tokens are reported and the turn limit applies", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
-  const clean = reply(JSON.stringify({ files_reviewed: 1, findings: [] }));
-  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [clean], session: bigSession(5), early: true });
+  const large = bigRun(5, { large: true });
+  assert.ok(JSON.stringify(large).length > BIG);
+  opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [large] });
   fx.opencode.reset();
   const l = localScan(t, fx);
   assert.equal(l.status, 0, l.stdout + l.stderr);
-  assert.doesNotMatch(l.stderr, /did not export the session/);
   assert.match(l.stdout, /^turns: 5$/m);
-  assert.match(l.stdout, /^cost_usd \(Go prices\): 0\.03$/m);
-  assert.match(l.stdout, /^tokens: input 30, cache read 300, cache write 3, output 6, reasoning 9$/m);
+  assert.match(l.stdout, /^cost_usd \(Go prices\): 0\.05$/m);
+  assert.match(l.stdout, /^tokens: input 50, cache read 500, cache write 5, output 10, reasoning 15$/m);
   assert.equal(l.result.completed, true);
   // At the turn limit (80, the default) the scan has not completed, with
   // the workflow's reason.
-  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [clean], session: bigSession(80), early: true });
+  opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [bigRun(80)] });
   fx.opencode.reset();
   const limited = localScan(t, fx);
   assert.equal(limited.status, local.EXIT.INCOMPLETE, limited.stdout + limited.stderr);
@@ -1238,67 +1275,44 @@ test("OpenCode's session export is read whole however long it is, so the turns, 
   assert.equal(limited.result.completed, false);
 });
 
+test("OpenCode's model list waits for OpenCode Go's models", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const other = JSON.stringify({
+    location: { directory: "/repo" },
+    data: [{ id: "other", modelID: "other", providerID: "openai", name: "other", variants: [] }],
+  });
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    modelsResponses: [other, MODELS],
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx);
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(l.result.completed, true);
+});
+
 test("OpenCode's model listing is read whole however long it is", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_EFFORT: max\n" });
   // Models listed ahead of the scan's, past what a pipe or a socket pair
   // holds at once.
-  const others = Array.from({ length: 4500 }, (_, i) => [`opencode-go/other-${i}`, JSON.stringify({ id: `other-${i}`, providerID: "opencode-go", notes: "y".repeat(2000) }, null, 2)].join("\n")).join("\n");
-  assert.ok(others.length > BIG);
+  const base = JSON.parse(MODELS);
+  const others = Array.from({ length: 4500 }, (_, i) => ({
+    ...base.data[0],
+    id: `other-${i}`,
+    modelID: `other-${i}`,
+    name: `other-${i}`,
+    notes: "y".repeat(2000),
+  }));
+  const models = JSON.stringify({ ...base, data: [...others, ...base.data] });
+  assert.ok(models.length > BIG);
   opencodeServerStub(path.dirname(fx.opencode.stub), {
-    models: `${others}\n${MODELS}`,
-    answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))],
-    session: SESSION,
-    early: true,
+    models,
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
   });
   fx.opencode.reset();
   const l = localScan(t, fx);
   assert.equal(l.status, 0, l.stdout + l.stderr);
   assert.match(l.stdout, /^variant: max$/m);
-});
-
-test("when OpenCode cannot export the session the warning says why, and its stderr is shown clean", (t) => {
-  const ESC = "\u001b";
-  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
-  const dir = path.dirname(fx.opencode.stub);
-  const clean = reply(JSON.stringify({ files_reviewed: 1, findings: [] }));
-  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
-  opencodeServerStub(dir, { answers: [clean], session: null, exportError: `${lines}\nError: Session not found${ESC}[2J\u009b ses_1\n` });
-  fx.opencode.reset();
-  const failed = localScan(t, fx);
-  assert.equal(failed.status, 0, failed.stdout + failed.stderr);
-  assert.match(failed.stderr, /^warning: OpenCode did not export the session \(exit status 1\), so the turn count, cost and tokens below are missing$/m);
-  // Its stderr's last 20 lines, without a control character.
-  assert.match(failed.stderr, /^Error: Session not found \[2J  ses_1$/m);
-  assert.match(failed.stderr, /^line 11$/m);
-  assert.doesNotMatch(failed.stderr, /^line 10$/m);
-  assert.doesNotMatch(failed.stdout + failed.stderr, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
-  assert.match(failed.stdout, /^turns: 0$/m);
-  // An export that exits 0 with something other than a session.
-  opencodeServerStub(dir, { answers: [clean], session: "not a session" });
-  fx.opencode.reset();
-  const other = localScan(t, fx);
-  assert.equal(other.status, 0, other.stdout + other.stderr);
-  assert.match(other.stderr, /^warning: OpenCode did not export the session \(exit status 0, and what it wrote is not a session\), so the turn count, cost and tokens below are missing$/m);
-  // An export killed by a signal says so.
-  opencodeServerStub(dir, { answers: [clean], session: null, exportSignal: "SIGKILL" });
-  fx.opencode.reset();
-  const killed = localScan(t, fx);
-  assert.equal(killed.status, 0, killed.stdout + killed.stderr);
-  assert.match(killed.stderr, /^warning: OpenCode did not export the session \(killed by signal SIGKILL\), so the turn count, cost and tokens below are missing$/m);
-});
-
-test("an export that writes more than a mebibyte to stderr is still read", (t) => {
-  // spawnSync kills a child whose captured stderr passes its maxBuffer,
-  // 1 MiB by default; the command leaves room for 64 MiB.
-  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
-  const logs = Array.from({ length: 40000 }, (_, i) => `log line ${i} ${"z".repeat(40)}`).join("\n") + "\n";
-  assert.ok(logs.length > 2 << 20);
-  opencodeServerStub(path.dirname(fx.opencode.stub), { answers: [reply(JSON.stringify({ files_reviewed: 1, findings: [] }))], session: bigSession(5), exportError: logs, early: true });
-  fx.opencode.reset();
-  const l = localScan(t, fx);
-  assert.equal(l.status, 0, l.stdout + l.stderr.slice(-2000));
-  assert.doesNotMatch(l.stderr, /did not export the session/);
-  assert.match(l.stdout, /^turns: 5$/m);
 });
 
 // ---------------------------------------------------------------------------
@@ -1432,15 +1446,16 @@ test("the command's classifier names every error as the workflow's does", (t) =>
   const program = stepScript(FILE, GUARD_STEP);
   const patterns = [...program.matchAll(/test\("((?:[^"\\]|\\.)*)"\)/g)].map((m) => JSON.parse(`"${m[1]}"`));
   assert.deepEqual(Object.values(local.MODEL_ERROR_PATTERNS), patterns);
+  const fixtures = [...PASSING, ...FATAL, ...LEGACY, ...TYPE_ONLY, ...V2_SHAPES];
   const inputs = [
-    ...[...PASSING, ...FATAL].map(([, error]) => JSON.stringify(error)),
+    ...fixtures.map(([, error]) => JSON.stringify(error)),
     ...ERROR_TEXTS.flatMap((m) => ERROR_SHAPES.map((shape) => JSON.stringify(shape(m)))),
     ...ERROR_VALUES.map((v) => JSON.stringify(v)),
     "", "not json", "[]", "42", "null", "true", '"str"',
   ];
   const classes = classesAlike(t, inputs);
   // The fixtures' classes, and every class, among the cases.
-  [...PASSING, ...FATAL].forEach(([why, , cause], i) => assert.equal(classes[i], cause, why));
+  fixtures.forEach(([why, , cause], i) => assert.equal(classes[i], cause, why));
   for (const cause of ["capacity refusal", "provider overload or server error", "rate limit", "key or credit", "turn limit", "other"])
     assert.ok(classes.includes(cause), cause);
   // A wait fixes only these, in both.
@@ -1457,7 +1472,8 @@ test("the command reruns a Claude Code run where the workflow's claude_retry_cla
   for (const text of ["API Error: 529 Overloaded", "API Error: Request rejected (429)", "[ttft_admission_refused] at capacity", "Invalid API key", "Something odd", "max turns"])
     for (const over of [{}, { num_turns: 0 }, { num_turns: 2 }, { num_turns: null }, { num_turns: "1" }, { num_turns: 0.5 }, { num_turns: -3 }, { is_error: false, subtype: "success" }, { is_error: false }, { subtype: "success" }, { subtype: "error_max_turns" }])
       answers.push(JSON.stringify(r({ result: text, ...over })));
-  for (const [, error] of [...PASSING, ...FATAL]) answers.push(JSON.stringify(r({ result: error.data.message, ...error })));
+  for (const [, error] of [...PASSING, ...FATAL, ...LEGACY])
+    answers.push(JSON.stringify(r({ result: error.data?.message ?? error.message, ...error })));
   answers.push(
     "", "<html>", "  \n", "null", "false", '"s"', "42", "[1]", "{}", "[]",
     JSON.stringify([{ type: "system" }, r({})]),
@@ -1483,33 +1499,57 @@ test("the command reruns a Claude Code run where the workflow's claude_retry_cla
 });
 
 test("the command reads a capacity refusal's wait as the workflow's refusal_pause does", (t) => {
-  // The function as the run step defines it, called on each reply.
+  // The function as the run step defines it, called on each attempt's events.
   const script = stepScript(FILE, "Run the scan on OpenCode");
   const fn = script.match(/^refusal_pause\(\) \{\n[\s\S]*?\n\}$/m)[0];
-  const replies = [
-    { info: { error: { data: { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)" } } } },
-    { info: { error: "at capacity after 9999s" } },
-    { info: { error: "at capacity (after 16 sé)" } },
-    { info: { error: "at capacity (after 16 s_)" } },
-    { info: { error: "at capacity (after 16 s·)" } },
-    { info: { error: "at capacity (after 16 s\u2460)" } },
-    { info: { error: "at capacity (after 16 s\u24b6)" } },
-    { info: { error: "at capacity (after 16 s\u00b2)" } },
-    { info: { error: "AT CAPACITY (after 16 s)" } },
-    { info: { error: { name: "APIError" } } },
-    { info: { error: false } },
-    { info: {} },
-    { info: "x" },
-    [],
+  const errors = [
+    { data: { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 16 s)" } },
+    "at capacity after 9999s",
+    "at capacity (after 16 sé)",
+    "at capacity (after 16 s_)",
+    "at capacity (after 16 s·)",
+    "at capacity (after 16 s\u2460)",
+    "at capacity (after 16 s\u24b6)",
+    "at capacity (after 16 s\u00b2)",
+    "AT CAPACITY (after 16 s)",
+    { name: "APIError" },
+    false,
+    {},
+    "x",
+    null,
+    { message: "[ttft_admission_refused] the cell is at capacity", retryAfterMs: 16000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 16000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 36000000 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: 0 },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: "16000" },
+    { message: "[ttft_admission_refused] the cell is at capacity; retry shortly (after 4 s)", retryAfterMs: -5 },
+    { message: "[ttft_admission_refused] the cell is at capacity", retryAfterMs: 450 },
   ];
-  // The function in a file of its own, sourced; the replies one a line.
+  const files = {
+    "refusal-pause.sh": `${fn}\n`,
+    "events-answers.json": JSON.stringify(errors),
+  };
+  for (let i = 0; i < errors.length; i++) {
+    files[`events-${i}.jsonl`] =
+      JSON.stringify({ type: "step_start" }) +
+      "\n" +
+      (errors[i] === null ? "" : JSON.stringify({ type: "error", error: errors[i] }) + "\n");
+  }
   const hostedPauses = guardBash(
     t,
-    '. "$RUNNER_TEMP/refusal-pause.sh"\nwhile IFS= read -r reply; do printf \'%s\\n\' "$reply" > "$RUNNER_TEMP/opencode-answer.json"; printf \'%s\\n\' "$(refusal_pause)"; done < "$RUNNER_TEMP/replies"',
-    { "refusal-pause.sh": `${fn}\n`, replies: replies.map((reply) => `${JSON.stringify(reply)}\n`).join("") },
+    `. "$RUNNER_TEMP/refusal-pause.sh"
+for i in $(seq 0 ${errors.length - 1}); do
+  cp "$RUNNER_TEMP/events-$i.jsonl" "$RUNNER_TEMP/opencode-attempt-events.jsonl"
+  printf '%s\\n' "$(refusal_pause)"
+done`,
+    files,
   );
-  assert.deepEqual(replies.map((reply) => String(local.refusalPause(reply) ?? "")), hostedPauses);
+  const localPauses = errors.map((error) =>
+    String(local.refusalPause(error === null ? [{ type: "step_start" }] : [{ type: "error", error }]) ?? ""),
+  );
+  assert.deepEqual(localPauses, hostedPauses);
   assert.deepEqual(hostedPauses.slice(0, 3), ["16", "3600", "0"]);
+  assert.deepEqual(hostedPauses.slice(-7), ["16", "16", "3600", "0", "4", "4", "1"]);
 });
 
 // The driver localScanWaits runs: the command's scan() with its waits
@@ -1584,18 +1624,21 @@ const EMPTY = { files_reviewed: 1, findings: [] };
 // Claude Code's result for a run that ended in error in its first turn on
 // this error: the error's fields, which the classifier reads as it reads
 // OpenCode's, and its message as the result's text; the CLI exits 1.
-const ended = (error, over = {}) => ({
-  ...result(undefined),
-  subtype: "error_during_execution",
-  is_error: true,
-  num_turns: 1,
-  result: error.data?.message ?? "",
-  ...error,
-  ...over,
-  exit: 1,
-});
+const ended = (error, over = {}) => {
+  const { type: _type, ...fields } = error;
+  return {
+    ...result(undefined),
+    subtype: "error_during_execution",
+    is_error: true,
+    num_turns: 1,
+    result: error.data?.message ?? error.message ?? "",
+    ...fields,
+    ...over,
+    exit: 1,
+  };
+};
 const CLAUDE_ERRORS = [
-  ...[...PASSING, ...FATAL].map(([why, error, cause]) => [why, ended(error), cause]),
+  ...[...PASSING, ...FATAL, ...LEGACY].map(([why, error, cause]) => [why, ended(error), cause]),
   ["Claude Code's overload", ended({}, { result: `API Error: 529 Overloaded ${MARK}` }), OVERLOAD],
   ["Claude Code's rate limit", ended({}, { result: `API Error: Request rejected (429) ${MARK}` }), "rate limit"],
   ["Go's capacity refusal through Claude Code", ended({}, { result: `[ttft_admission_refused] the cell is at capacity ${MARK}` }), "capacity refusal"],
@@ -1667,33 +1710,22 @@ test("on Claude Code a second failure is final, and a later turn, the turn limit
   assert.deepEqual(verifyFails.calls, [3, 3]);
 });
 
-// OpenCode: the server stub's replies, a reply that is the given error,
-// and the settings the scan runs with.
+// OpenCode: the run stub's event streams, an error a wait can fix, and the
+// settings the scan runs with.
 const OC = { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "" };
-const failedReply = (error) => ({ status: 200, body: { info: { role: "assistant", error }, parts: [] } });
-const OC_ANSWER = reply(JSON.stringify(EMPTY));
+const OC_ANSWER = ocAnswer(JSON.stringify(EMPTY));
+const PROSE = ocAnswer("No findings.");
 const CAPACITY = { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s) ${MARK}` } };
-// The stub's replies in turn, with as many served steps as `served` gives
-// for each listing of the session's messages (none: that route fails).
-function ocReplies(fx, answers, served) {
-  const dir = path.dirname(fx.opencode.stub);
-  opencodeServerStub(dir, { answers, session: SESSION });
+function ocRuns(fx, runs) {
+  opencodeServerStub(path.dirname(fx.opencode.stub), { runs });
   fx.opencode.reset();
-  for (const f of ["opencode-served.json", "opencode-served.json.listed"]) fs.rmSync(path.join(dir, f), { force: true });
-  if (served) fs.writeFileSync(path.join(dir, "opencode-served.json"), JSON.stringify(served));
 }
-// The texts sent to the session, with the input directory named.
-const sentTexts = (calls) => {
-  const inputs = calls.filter((c) => c.command === "serve").map((s) => Object.keys(JSON.parse(s.env.OPENCODE_CONFIG_CONTENT).permission.external_directory)[1]);
-  return calls
-    .filter((c) => c.request === "POST /session/ses_1/message")
-    .map((c) => inputs.reduce((s, dir) => s.replaceAll(dir, "<input>"), c.body.parts[0].text));
-};
-function bothOpencode(t, fx, answers, { served, timeout = "30", maxTurns = "80" } = {}) {
-  ocReplies(fx, answers, served);
+const sentTexts = (calls) => ocRunTexts(calls);
+function bothOpencode(t, fx, runs, { timeout = "30", maxTurns = "80" } = {}) {
+  ocRuns(fx, runs);
   const h = hosted(t, fx, { ...OC, timeout, maxTurns });
   const hostedSent = sentTexts(fx.opencode.calls());
-  ocReplies(fx, answers, served);
+  ocRuns(fx, runs);
   const l = localScanWaits(t, fx, { vars: [["KIT_SECURITY_TIMEOUT_MINUTES", timeout], ["KIT_SECURITY_MAX_TURNS", maxTurns]] });
   const localSent = sentTexts(fx.opencode.calls());
   assert.deepEqual(localSent, hostedSent);
@@ -1703,21 +1735,32 @@ const OC_FIXTURE = { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: 
 const CARRY_ON =
   "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
 
+test("an exit-0 OpenCode run with no events is not asked again, in the workflow and the command", (t) => {
+  const fx = fixture(t, OC_FIXTURE);
+  const r = bothOpencode(t, fx, [{ events: [], exit: 0 }]);
+  handledAlike(r.h, r.l, "no events");
+  assert.equal(r.sent.length, 1);
+  assert.deepEqual(messagesSaid(r.l.stderr, "error"), [
+    "OpenCode's run ended in error or without an answer that fits the schema (exit status 0); cause: other",
+  ]);
+});
+
 test("on OpenCode an error a wait can fix carries the run on in the same session, in the workflow and the command", (t) => {
   const fx = fixture(t, OC_FIXTURE);
-  for (const [why, error, cause] of PASSING) {
-    const once = bothOpencode(t, fx, [failedReply(error), OC_ANSWER]);
+  for (const [why, error, cause] of [...PASSING, ...TYPE_PASSING]) {
+    const failing = ocFailure(error);
+    const once = bothOpencode(t, fx, [failing, OC_ANSWER]);
     handledAlike(once.h, once.l, why);
     assert.equal(once.h.failed, null, why);
     assert.deepEqual(once.l.slept, [60], why);
     assert.deepEqual(once.sent.slice(1), [CARRY_ON], why);
     assert.ok(aboutTheRun(messagesSaid(once.l.stderr, "warning")).includes(`OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`), why);
-    const always = bothOpencode(t, fx, [failedReply(error)]);
+    const always = bothOpencode(t, fx, [failing]);
     handledAlike(always.h, always.l, `${why}, every time`);
     assert.deepEqual(always.l.slept, [60, 120, 180], why);
     assert.equal(always.sent.length, 4, why);
     assert.deepEqual(messagesSaid(always.l.stderr, "error"), [
-      `OpenCode's run ended in error or without an answer that fits the schema (curl status 0); cause: ${cause}`,
+      `OpenCode's run ended in error or without an answer that fits the schema (exit status 1); cause: ${cause}`,
     ]);
   }
 });
@@ -1725,33 +1768,32 @@ test("on OpenCode an error a wait can fix carries the run on in the same session
 test("on OpenCode the carry-on's count, its waits' reset and the time budget hold, and other errors fail at once, in the workflow and the command", (t) => {
   const fx = fixture(t, OC_FIXTURE);
   for (const [why, error, cause] of FATAL) {
-    const r = bothOpencode(t, fx, [failedReply(error), OC_ANSWER]);
+    const r = bothOpencode(t, fx, [ocFailure(error), OC_ANSWER]);
     handledAlike(r.h, r.l, why);
     assert.deepEqual(r.l.slept, [], why);
     assert.equal(r.sent.length, 1, why);
-    assert.deepEqual(messagesSaid(r.l.stderr, "error"), [`OpenCode's run ended in error or without an answer that fits the schema (curl status 0); cause: ${cause}`]);
+    assert.deepEqual(messagesSaid(r.l.stderr, "error"), [`OpenCode's run ended in error or without an answer that fits the schema (exit status 1); cause: ${cause}`]);
   }
-  const passing = failedReply(PASSING[0][1]);
-  const PROSE = reply("No findings.");
-  for (const [why, answers, options, slept, cause] of [
-    ["the count of three across asking again", [passing, PROSE, passing], {}, [60, 120, 180], OVERLOAD],
-    ["a step served between failures", [passing], { served: [1, 2, 3] }, [60, 60, 60], OVERLOAD],
+  const passing = ocFailure(PASSING[0][1]);
+  const servedPassing = ocFailure(PASSING[0][1], [ocFinish()]);
+  for (const [why, runs, options, slept, cause] of [
+    ["the count of three across asking again", [passing, PROSE, passing], {}, [60, 60, 120], OVERLOAD],
+    ["a step served between failures", [passing, servedPassing], {}, [60, 60, 60], OVERLOAD],
     ["a wait that does not fit", [passing], { timeout: "5" }, [], "time budget"],
-    ["a capacity refusal, then the answer", [failedReply(CAPACITY), OC_ANSWER], {}, [60], null],
-    ["a capacity refusal whose wait does not fit", [failedReply(CAPACITY)], { timeout: "5" }, [], "time budget"],
-    ["the server's own error", [{ status: 500, body: { name: "UnknownError", data: { message: `boom ${MARK}` } } }], {}, [], "other"],
-    ["the server's own overload", [{ status: 503, body: { name: "APIError", data: { statusCode: 503, message: `busy ${MARK}` } } }], {}, [], OVERLOAD],
+    ["a capacity refusal, then the answer", [ocFailure(CAPACITY), OC_ANSWER], {}, [60], null],
+    ["a capacity refusal whose wait does not fit", [ocFailure(CAPACITY)], { timeout: "5" }, [], "time budget"],
+    ["the CLI's own error", [ocFailure({ name: "UnknownError", data: { message: `boom ${MARK}` } })], {}, [], "other"],
     ["no answer that fits", [PROSE], {}, [], "other"],
     ["the turn limit", [OC_ANSWER], { maxTurns: "1" }, [], "turn limit"],
   ]) {
-    const r = bothOpencode(t, fx, answers, options);
+    const r = bothOpencode(t, fx, runs, options);
     handledAlike(r.h, r.l, why);
     assert.deepEqual(r.l.slept, slept, why);
     if (cause === null) assert.equal(r.h.failed, null, why);
     else assert.ok(messagesSaid(r.l.stderr, "error")[0].endsWith(`; cause: ${cause}`), why);
   }
   // The verification carries on the same way, with a count of its own.
-  const verify = bothOpencode(t, fx, [reply(JSON.stringify(THREE)), passing, reply(JSON.stringify(VERDICTS))]);
+  const verify = bothOpencode(t, fx, [ocAnswer(JSON.stringify(THREE)), passing, ocAnswer(JSON.stringify(VERDICTS))]);
   handledAlike(verify.h, verify.l, "the verification");
   assert.deepEqual(verify.l.slept, [60]);
   assert.equal(verify.l.status, local.EXIT.FINDINGS);
@@ -1954,7 +1996,7 @@ test("the stand-in requires two qualifying failures, a supplied key, a trusted l
   ]) assert.match(attempts, part);
   for (const part of [
     /a missing key secret/, /a model or effort the pinned CLI cannot use or check/,
-    /unreadable model list/, /OpenCode's server failing to start/, /size limit, a refusal for lack of write access, a failed settings job or a moved base/,
+    /unreadable model list/, /OpenCode's model-list server failing to start/, /size limit, a refusal for lack of write access, a failed settings job or a moved base/,
     /operator must name the variable or file for this repository's scans/,
     /key merely present in the environment does not count/, /use that key for the configured provider/,
     /If no matching key was supplied, say the stand-in is unavailable and stop/,
@@ -2437,6 +2479,35 @@ test("Claude Code's managed configuration on the machine leaves the result unabl
   assert.deepEqual(local.managedConfig("win32", managed), [path.join(managed, "managed-settings.json"), path.join(managed, "managed-mcp.json")]);
 });
 
+test("OpenCode's managed configuration on the machine leaves the result unable to stand in", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+  const managed = tempDir(t);
+  fs.writeFileSync(path.join(managed, "opencode.json"), '{"permission":{"*":"allow"}}\n');
+  opencodeServerStub(path.dirname(fx.opencode.stub), {
+    runs: [ocAnswer(JSON.stringify({ files_reviewed: 1, findings: [] }))],
+  });
+  fx.opencode.reset();
+  const l = localScan(t, fx, { env: { SECURITY_SCAN_OPENCODE_MANAGED_DIRS: managed } });
+  assert.equal(l.status, 0, l.stdout + l.stderr);
+  assert.equal(l.result.eligible, false);
+  const reason = l.result.ineligible.join("\n");
+  assert.ok(reason.includes(`OpenCode's managed configuration (${path.basename(managed)}) is on this machine`), reason);
+  assert.match(l.stderr, /^warning: OpenCode's managed configuration is on this machine \(/m);
+  // The reason names no local path, for it goes into the comment.
+  assert.ok(!JSON.stringify(l.result.ineligible).includes(managed));
+  // The system directories and preference paths are the documented ones.
+  const plist = path.join(managed, "ai.opencode.managed.plist");
+  fs.writeFileSync(plist, "plist\n");
+  assert.deepEqual(local.managedOpenCodeConfig("linux", plist), [plist]);
+  assert.deepEqual(local.opencodePreferencePaths("alice"), [
+    "/Library/Managed Preferences/alice/ai.opencode.managed.plist",
+    "/Library/Managed Preferences/ai.opencode.managed.plist",
+  ]);
+  assert.deepEqual(local.opencodePreferencePaths("../bad"), [
+    "/Library/Managed Preferences/ai.opencode.managed.plist",
+  ]);
+});
+
 test("the model's PATH keeps absolute directories outside the work directory only", (t) => {
   const work = tempDir(t);
   const value = [".", "node_modules/.bin", path.join(work, "bin"), path.join(work, "checkout", "node_modules", ".bin"), "/usr/bin", "", "/bin"].join(path.delimiter);
@@ -2862,6 +2933,87 @@ test("an interrupt stops the CLI, removes the working files and says the scan di
   }
 });
 
+test("an interrupt during OpenCode's model list stops the server, removes the working files and says the scan did not complete", async (t) => {
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { modelsDelay: 60 });
+    fx.opencode.reset();
+    const c = localCommand(t, fx, {});
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    let call;
+    for (let i = 0; i < 600 && !call; i++) {
+      call = fx.opencode.calls().find((c) => c.command === "serve");
+      if (!call) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(call, output);
+    assert.equal(processGone(call.pid), false, `the model-list server ended before ${signal}`);
+    child.kill(signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, new RegExp(`^error: interrupted by ${signal}$`, "m"));
+    assert.ok(!fs.existsSync(path.dirname(call.env.HOME)));
+    for (let i = 0; i < 50 && !processGone(call.pid); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(processGone(call.pid), true, `the model-list server is still running after ${signal}`);
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.equal(r.error, `interrupted by ${signal}`);
+  }
+});
+
+test("an interrupt while OpenCode runs stops the run, removes the working files and says the scan did not complete", async (t) => {
+  for (const signal of ["SIGTERM", "SIGINT"]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [{ events: [], exit: 0, delay: 60 }] });
+    fx.opencode.reset();
+    const c = localCommand(t, fx, {});
+    const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => (output += d));
+    child.stderr.on("data", (d) => (output += d));
+    const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
+    let call;
+    for (let i = 0; i < 600 && !call; i++) {
+      call = fx.opencode.calls().find((c) => c.command === "run");
+      if (!call) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(call, output);
+    assert.equal(processGone(call.pid), false, `the OpenCode run ended before ${signal}`);
+    child.kill(signal);
+    assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+    assert.match(output, new RegExp(`^error: interrupted by ${signal}$`, "m"));
+    assert.ok(!fs.existsSync(path.dirname(call.env.HOME)));
+    for (let i = 0; i < 50 && !processGone(call.pid); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(processGone(call.pid), true, `the OpenCode run is still running after ${signal}`);
+    const r = readJson(c.out);
+    assert.equal(r.completed, false);
+    assert.equal(r.error, `interrupted by ${signal}`);
+  }
+});
+
+test("an OpenCode run stopped by a signal reports 128 plus the signal in its error", (t) => {
+  for (const [signal, code] of [
+    ["SIGKILL", 137],
+    ["SIGTERM", 143],
+  ]) {
+    const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
+    opencodeServerStub(path.dirname(fx.opencode.stub), { runs: [{ signal }] });
+    fx.opencode.reset();
+    const l = localScan(t, fx);
+    assert.equal(l.status, local.EXIT.INCOMPLETE, l.stdout + l.stderr);
+    assert.match(
+      l.stderr,
+      new RegExp(
+        `OpenCode's run ended in error or without an answer that fits the schema \\(exit status ${code}\\); cause: other`,
+      ),
+      l.stderr,
+    );
+    assert.equal(l.result.completed, false);
+  }
+});
+
 for (const how of ["ignores SIGTERM", "answers on SIGTERM"]) {
   test(`an interrupt waits for a CLI that ${how}, then stops it`, async (t) => {
     const fx = fixture(t);
@@ -3087,15 +3239,17 @@ test("what OpenCode writes to stderr or its log reaches the terminal without a c
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\n" });
   const dir = path.dirname(fx.opencode.stub);
   // The model listing fails, printing its error.
-  opencodeServerStub(dir, { models: null, modelsError: `Error:${ESC}]0;owned\u0007 no provider\n`, answers: [], session: SESSION });
+  opencodeServerStub(dir, { models: null, modelsError: `Error:${ESC}]0;owned\u0007 no provider\n`, answers: [] });
   fx.opencode.reset();
   const listing = localScan(t, fx);
   assert.equal(listing.status, local.EXIT.INCOMPLETE, listing.stdout + listing.stderr);
   assert.match(listing.stderr, /Error: \]0;owned  no provider/);
   assert.doesNotMatch(listing.stdout + listing.stderr, controls);
-  // The run ends in error, and the server's log is shown.
-  const failed = { status: 200, body: { info: { role: "assistant", error: { data: { message: "boom" } } }, parts: [] } };
-  opencodeServerStub(dir, { answers: [failed], session: SESSION, log: `log line${ESC}[2J\u009b end` });
+  // The run ends in error, and the CLI's log is shown.
+  opencodeServerStub(dir, {
+    runs: [ocFailure({ data: { message: "boom" } })],
+    log: `log line${ESC}[2J\u009b end`,
+  });
   fx.opencode.reset();
   const run = localScan(t, fx);
   assert.equal(run.status, local.EXIT.INCOMPLETE, run.stdout + run.stderr);

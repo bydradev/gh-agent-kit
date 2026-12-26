@@ -2,16 +2,15 @@
 // on OpenCode Go): the settings step's runner checks, which steps run on
 // each runner, and "Run the scan on OpenCode" and "Verify the candidate
 // findings on OpenCode" read from the workflow and run with bash against a
-// stub OpenCode CLI. The stub lists its models, serves the two routes the
-// steps call on a loopback port behind the password it is given, recording
-// each request, and exports the session it was told to.
+// stub OpenCode CLI. The stub serves the v2 model list at /api/model and
+// prints each run's JSON event stream.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { FATAL, MARK, PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, SEEDED, SEED_STATE, readEnv, sleepStub } from "./helpers/opencode.mjs";
+import { FATAL, MARK, PASSING, TYPE_PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -82,6 +81,15 @@ test("security-scan.yml: the settings job passes the runner to the scan job", ()
   );
   assert.match(text, /^ {10}RUNNER: \$\{\{ env\.KIT_SECURITY_RUNNER \}\}$/m);
 });
+
+// The step's PROGRESS_PHASE, as its env: block in the workflow sets it.
+function stepPhase(name) {
+  const text = workflow();
+  const at = text.search(new RegExp(`\\n {8}name: ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
+  assert.notEqual(at, -1, name);
+  const block = text.slice(at, text.indexOf("\n        run: |", at));
+  return block.match(/^ {10}PROGRESS_PHASE: (\S+)$/m)?.[1];
+}
 
 // Each step's if: as written in the workflow, by name or by id.
 function stepIf(name) {
@@ -156,128 +164,56 @@ test("security-scan.yml: the OpenCode install is the release the review and tria
 
 const SCAN_SCHEMA = { type: "object", required: ["files_reviewed", "findings"] };
 const FINDINGS = { files_reviewed: 2, findings: [] };
-// What the prompt adds, for an answer the workflow can check.
 const FINISH = ` Your answer is your last message: one JSON object that fits this JSON schema, with no other text. ${JSON.stringify(SCAN_SCHEMA)}`;
-
-// An assistant message as OpenCode stores it: one step, its cost and
-// tokens, and the parts given.
-const message = (parts, { cost = 0.01, tokens = {} } = {}) => ({
-  info: {
-    role: "assistant",
-    cost,
-    tokens: { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 }, ...tokens },
-  },
-  parts: [{ type: "step-start" }, ...parts],
+const TOKENS = { input: 10, output: 2, reasoning: 3, cache: { read: 100, write: 1 } };
+const start = () => ({ type: "step_start", sessionID: "ses_1", part: { type: "step-start" } });
+const finish = ({ reason = "stop", cost = 0.02, tokens = TOKENS } = {}) => ({
+  type: "step_finish",
+  sessionID: "ses_1",
+  part: { reason, cost, tokens },
 });
-// The run's two steps, the last one the answer.
-const SESSION = {
-  info: { id: "ses_1" },
-  messages: [
-    { info: { role: "user" }, parts: [{ type: "text", text: "Read the skill." }] },
-    message([{ type: "tool", tool: "read" }]),
-    message([{ type: "text", text: JSON.stringify(FINDINGS) }], { cost: 0.02 }),
-  ],
-};
-// What the message route returns: the run's last message, with the given
-// text.
-const reply = (text) => ({ status: 200, body: { info: { role: "assistant", finish: "stop" }, parts: [{ type: "text", text }] } });
-const ANSWER = reply(JSON.stringify(FINDINGS));
-const PROSE = reply("No findings.");
+const textEvent = (text) => ({ type: "text", sessionID: "ses_1", part: { type: "text", text } });
+const errorEvent = (error) => ({ type: "error", sessionID: "ses_1", error });
+const answerEvents = (text) => [start(), textEvent(text), finish()];
+const twoStepAnswer = (text) => [
+  start(),
+  { type: "tool_use", sessionID: "ses_1", part: { type: "tool", tool: "read", state: { status: "completed" } } },
+  finish({ reason: "tool-calls", cost: 0.01 }),
+  start(),
+  textEvent(text),
+  finish({ reason: "stop", cost: 0.02 }),
+];
+const capacity = (after = "after 7 s") => ({
+  name: "APIError",
+  data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (${after})` },
+});
+const refused = (after) => [start(), errorEvent(capacity(after))];
 
-// The step with the CLI replaced by a stub server. `answer` is what the
-// message route returns (`status`, JSON `body`), or a list of them served
-// in turn (the last one again once they run out); `session` is what export
-// prints (null fails the export); `models` is the model list (null fails
-// the listing); `serveFails` has the server log a line and exit unstarted.
-// An answer's `delay` holds its reply back that many seconds, as the real
-// server answers only when the model's run is over. `progress` is the
-// seconds between the step's progress lines (unset: the step's own
-// minute, which no test here lasts). The step runs with its own
-// PROGRESS_PHASE from the workflow.
-function scan(t, options = {}) {
-  const s = scanSetup(t, options);
-  return s.finish(runStep(s.dir, s.script, s.env));
-}
-
-// The step's PROGRESS_PHASE, as its env: block in the workflow sets it.
-function stepPhase(name) {
-  const text = workflow();
-  const at = text.search(new RegExp(`\\n {8}name: ${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
-  assert.notEqual(at, -1, name);
-  const block = text.slice(at, text.indexOf("\n        run: |", at));
-  return block.match(/^ {10}PROGRESS_PHASE: (\S+)$/m)?.[1];
-}
-
-// scan()'s step, run in the background, killed with all it started (as
-// a job's time limit ends it) once it has printed `lines` progress lines:
-// its output up to then.
-function scanKilled(t, options, lines) {
-  return scanKilledWith(scanSetup(t, options), lines);
-}
-// With `shell`, only the step's shell is killed, not what it started,
-// and the result also gives `held`, the milliseconds stdout stayed open
-// after the kill. A step that ends first ends on its own; `times` are the
-// moments (Date.now()) each progress line arrived.
-async function scanKilledWith(s, lines, { shell = false } = {}) {
-  const child = spawnStep(s.dir, s.script, s.env);
-  let stdout = "";
-  let stderr = "";
-  let killedAt = null;
-  const times = [];
-  const kill = (target = shell ? child.pid : -child.pid) => {
-    if (killedAt !== null && target !== -child.pid) return;
-    killedAt ??= Date.now();
-    try {
-      process.kill(target, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  };
-  const closed = new Promise((resolve) => child.on("close", (code, sig) => resolve([code, sig])));
-  const ended = new Promise((resolve) => child.stdout.on("end", () => resolve(Date.now())));
-  child.stdout.on("data", (d) => {
-    stdout += d;
-    const count = (stdout.match(/^progress: .*\n/gm) ?? []).length;
-    while (times.length < count) times.push(Date.now());
-    if (count >= lines) kill();
-  });
-  child.stderr.on("data", (d) => (stderr += d));
-  // A step that prints too few progress lines, or a reporter that outlives
-  // its shell, fails its test instead of holding the run.
-  const guard = setTimeout(() => kill(-child.pid), 30000);
-  const stdoutEnd = await ended;
-  // What the shell started is ended once its output is closed.
-  if (shell) kill(-child.pid);
-  const [status, signal] = await closed;
-  clearTimeout(guard);
-  return {
-    ...s.finish({ status, signal, stdout, stderr }),
-    progress: stdout.match(/^progress: .*$/gm) ?? [],
-    times,
-    held: killedAt === null ? null : stdoutEnd - killedAt,
-  };
-}
-
+// The step with the CLI replaced by the opencodeStub helper. `runs` are the
+// runs in turn (`{events, exit}`); `models` is what `/api/model` answers
+// (null fails the model listing); `progress` is the seconds between the
+// step's progress lines.
 function scanSetup(
   t,
   {
     step = "Run the scan on OpenCode",
-    answer = ANSWER,
-    session = SESSION,
+    runs = [{ events: answerEvents(JSON.stringify(FINDINGS)) }],
+    events,
+    exit = 0,
     key = "ok",
     model = "deepseek-v4.1-flash",
     effort = "",
     maxTurns = "80",
-    candidates = "",
-    models = MODELS,
-    serveFails = false,
-    served,
     timeout = "30",
+    candidates = "",
+    models,
+    modelsResponses,
+    modelsPassword,
+    modelsExit,
+    modelsError,
     startedAgo,
     baseFiles = {},
     progress,
-    status,
-    exportDelay,
   } = {},
 ) {
   const dir = tempDir(t);
@@ -287,100 +223,11 @@ function scanSetup(
   publicContentGuard(t, temp, baseFiles);
   modelErrorGuard(temp, FILE);
   progressReporter(temp);
-  const schema = path.join(temp, "scan-schema.json");
+  const schema = path.join(temp, step.startsWith("Run") ? "scan-schema.json" : "verify-schema.json");
   fs.writeFileSync(schema, JSON.stringify(SCAN_SCHEMA));
-  const spec = path.join(dir, "spec.json");
-  fs.writeFileSync(spec, JSON.stringify({ models, answer, session, serveFails, served, status, exportDelay }));
-  const log = path.join(dir, "calls.jsonl");
-  const stub = path.join(dir, "opencode");
-  fs.writeFileSync(
-    stub,
-    `#!/usr/bin/env node
-const fs = require("node:fs");
-const http = require("node:http");
-const path = require("node:path");
-const spec = JSON.parse(fs.readFileSync(${JSON.stringify(spec)}, "utf8"));
-const record = (entry) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
-${SEED_STATE}
-const answers = [spec.answer].flat();
-let asked = 0;
-let listed = 0;
-let statused = 0;
-const [command, ...rest] = process.argv.slice(2);
-record({ command, args: rest, env: process.env, pid: process.pid, at: Date.now(), seed: seedState(process.env) });
-if (command === "models") {
-  if (spec.models === null) {
-    process.stderr.write("Error: no provider\\n");
-    process.exit(1);
-  }
-  process.stdout.write(spec.models);
-} else if (command === "export") {
-  if (spec.session === null) process.exit(1);
-  // exportDelay: an export that takes that many seconds.
-  setTimeout(() => process.stdout.write(JSON.stringify(spec.session, null, 2)), (spec.exportDelay ?? 0) * 1000);
-} else if (command === "serve" && spec.serveFails) {
-  process.stderr.write(${JSON.stringify(LOG_LINE)});
-  process.exit(1);
-} else if (command === "serve") {
-  const auth = "Basic " + Buffer.from("opencode:" + process.env.OPENCODE_SERVER_PASSWORD).toString("base64");
-  const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      record({ request: req.method + " " + req.url, authorised: req.headers.authorization === auth, body: body ? JSON.parse(body) : null, at: Date.now() });
-      const send = (status, value) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(value));
-      };
-      if (req.headers.authorization !== auth) return send(401, { name: "Unauthorized" });
-      if (req.method === "POST" && req.url === "/session") return send(200, { id: "ses_1" });
-      if (req.method === "POST" && req.url === "/session/ses_1/message") {
-        // With --print-logs, a log line on stderr, unended.
-        if (asked === 0 && rest.includes("--print-logs")) process.stderr.write(${JSON.stringify(LOG_LINE)});
-        const answer = answers[Math.min(asked++, answers.length - 1)];
-        return setTimeout(() => {
-          // raw: a body that is not JSON.
-          if (answer.raw !== undefined) {
-            res.writeHead(answer.status, { "content-type": "application/json" });
-            return res.end(answer.raw);
-          }
-          send(answer.status, answer.body);
-        }, (answer.delay ?? 0) * 1000);
-      }
-      // The sessions' states, spec.status in turn (the last again once
-      // they run out): an object answered as it is, or null for a 404;
-      // none listed answers 404.
-      if (req.method === "GET" && req.url === "/session/status" && spec.status) {
-        const at = spec.status[Math.min(statused++, spec.status.length - 1)];
-        return at === null ? send(404, { name: "NotFound" }) : send(200, at);
-      }
-      // The session's messages, with as many served steps as spec.served
-      // gives for this listing; none listed answers 404.
-      if (req.method === "GET" && req.url === "/session/ses_1/message" && spec.served) {
-        // A number of served steps, or { steps, other } with other parts too.
-        const at = spec.served[Math.min(listed++, spec.served.length - 1)];
-        const { steps, other = 0 } = typeof at === "number" ? { steps: at } : at;
-        const parts = [
-          ...Array.from({ length: steps }, () => ({ type: "step-finish" })),
-          ...Array.from({ length: other }, () => ({ type: "text", text: "x" })),
-        ];
-        return send(200, [{ info: { role: "assistant" }, parts }]);
-      }
-      send(404, { name: "NotFound" });
-    });
-  });
-  server.listen(0, rest[rest.indexOf("--hostname") + 1], () => {
-    console.log("opencode server listening on http://127.0.0.1:" + server.address().port);
-  });
-} else {
-  process.exit(2);
-}
-`,
-    { mode: 0o755 },
-  );
-  const script = stepScript(FILE, step).replaceAll("/opt/agent-kit/opencode", stub);
+  const files = opencodeStub(dir, { events, exit, runs, models, modelsResponses, modelsPassword, modelsExit, modelsError });
   const sleep = sleepStub(dir);
-  const result = path.join(temp, "result.json");
+  const result = path.join(temp, step.startsWith("Run") ? "scan-result.json" : "verify-result.json");
   const githubEnv = path.join(temp, "github-env");
   fs.writeFileSync(githubEnv, "");
   const env = {
@@ -401,100 +248,42 @@ if (command === "models") {
     CANDIDATES: candidates,
     GH_TOKEN: "job-token",
     PATH: sleep.path,
-    ...(stepPhase(step) === undefined ? {} : { PROGRESS_PHASE: stepPhase(step) }),
+    PROGRESS_PHASE: step.startsWith("Run") ? "scan" : "verification",
     ...(progress === undefined ? {} : { AGENT_KIT_PROGRESS_INTERVAL: String(progress) }),
   };
-  const finish = (r) => {
-    const calls = fs.existsSync(log)
-      ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-      : [];
-    const serve = calls.find((c) => c.command === "serve");
-    // The server must be gone once the step has ended.
-    const alive = serve ? spawnSync("kill", ["-0", String(serve.pid)]).status === 0 : false;
-    // One already dying from a kill of the step's group may be gone by now.
-    if (alive)
-      try {
-        process.kill(serve.pid);
-      } catch (e) {
-        if (e.code !== "ESRCH") throw e;
+  const script = stepScript(FILE, step).replaceAll("/opt/agent-kit/opencode", files.stub);
+  const run = () => runStep(dir, script, env);
+  const finishStep = (r) => {
+    let resultJson = null;
+    if (fs.existsSync(result)) {
+      const text = fs.readFileSync(result, "utf8").trim();
+      if (text) {
+        try {
+          resultJson = JSON.parse(text);
+        } catch {
+          resultJson = null;
+        }
       }
+    }
     return {
       ...r,
+      ...recorded(files),
+      slept: sleep.slept(),
       temp,
-      calls,
-      serve,
-      alive,
-      requests: calls.filter((c) => c.request),
-      messages: calls.filter((c) => c.request === "POST /session/ses_1/message").map((c) => c.body),
-      result: fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, "utf8")) : null,
-      // The waits asked for, but the server's start-up polls, and those.
-      slept: sleep.slept().filter((s) => s !== "1"),
-      polls: sleep.slept().filter((s) => s === "1").length,
-      githubEnv: fs.readFileSync(githubEnv, "utf8"),
       input,
-      temp,
+      result: resultJson,
+      githubEnv: fs.readFileSync(githubEnv, "utf8"),
     };
   };
-  return { dir, script, env, finish };
+  return { dir, temp, input, script, env, files, run, finish: finishStep };
+}
+function scan(t, opts = {}) {
+  const s = scanSetup(t, opts);
+  return s.finish(s.run());
 }
 
-// #153: the listing and the server start with the configuration folder
-// seeded, so OpenCode does not install @opencode-ai/plugin and block its
-// server. Each step seeds a new home of its own here.
-for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
-  test(`security-scan.yml, ${step}: the CLI starts with the plugin install's state seeded`, (t) => {
-    const r = scan(t, { step, candidates: "1" });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    const started = r.calls.filter((c) => c.command);
-    assert.deepEqual(started.map((c) => c.command).slice(0, 2), ["models", "serve"]);
-    for (const c of started) assert.deepEqual(c.seed, SEEDED, c.command);
-  });
-}
-
-// The guard is sourced after the model run, so a missing one fails the step
-// before it prints the model's summary (bash 4 in tests fails on the source;
-// the ordering test below holds bash 3.2.57 to the same order).
-for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
-  test(`security-scan.yml, ${step}: without the public-content guard the step fails and prints no model text`, (t) => {
-    const s = scanSetup(t, {
-      step,
-      candidates: "1",
-      baseFiles: {
-        ".github/scripts/public-content.mjs": fs.readFileSync(path.join(root, ".github/scripts/public-content.mjs"), "utf8"),
-      },
-    });
-    assert.ok(fs.existsSync(path.join(s.env.RUNNER_TEMP, "public-content-guard.sh")));
-    fs.rmSync(path.join(s.env.RUNNER_TEMP, "public-content-guard.sh"));
-    const r = s.finish(runStep(s.dir, s.script, s.env));
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.doesNotMatch(r.stdout, /^result: /m);
-  });
-}
-
-// As in a job: the scan, then the verification in the same runner temp
-// folder and so the same home. The seed is as written once the scan has
-// ended, and the verification, seeding over it, starts with it unchanged.
-test("security-scan.yml: the verification after the scan, in the same home, starts with the seed as written", (t) => {
-  const verifyStep = "Verify the candidate findings on OpenCode";
-  const s = scanSetup(t, { candidates: "1" });
-  const first = s.finish(runStep(s.dir, s.script, s.env));
-  assert.equal(first.status, 0, first.stdout + first.stderr);
-  const folder = path.join(first.temp, "opencode-home", "config", "opencode");
-  assert.deepEqual(fs.readdirSync(path.join(folder, "node_modules")), []);
-  assert.equal(fs.readFileSync(path.join(folder, "package-lock.json"), "utf8"), SEEDED.lock);
-  const ran = first.calls.length;
-  const script = stepScript(FILE, verifyStep).replaceAll("/opt/agent-kit/opencode", path.join(s.dir, "opencode"));
-  const second = s.finish(runStep(s.dir, script, { ...s.env, PROGRESS_PHASE: stepPhase(verifyStep) }));
-  assert.equal(second.status, 0, second.stdout + second.stderr);
-  const both = second.calls.filter((c) => c.command);
-  const verification = second.calls.slice(ran).filter((c) => c.command);
-  assert.deepEqual(verification.map((c) => c.command).slice(0, 2), ["models", "serve"]);
-  assert.deepEqual(first.calls.filter((c) => c.command).map((c) => c.command).slice(0, 2), ["models", "serve"]);
-  for (const c of both) assert.deepEqual(c.seed, SEEDED, c.command);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: the answer comes back in Claude Code's result shape", (t) => {
-  const r = scan(t);
+test("security-scan.yml, Run the scan on OpenCode: the run is standalone, the prompt carries the schema, and the answer comes back in Claude Code's result shape", (t) => {
+  const r = scan(t, { runs: [{ events: twoStepAnswer(JSON.stringify(FINDINGS)) }] });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.result, {
     type: "result",
@@ -513,90 +302,164 @@ test("security-scan.yml, Run the scan on OpenCode: the answer comes back in Clau
     result: JSON.stringify(FINDINGS),
     structured_output: FINDINGS,
   });
+  assert.equal(r.calls.length, 1);
+  assert.deepEqual(r.calls[0].args.slice(0, 7), [
+    "run",
+    "--standalone",
+    "--print-logs",
+    "--format",
+    "json",
+    "-m",
+    "opencode-go/deepseek-v4.1-flash",
+  ]);
+  assert.equal(r.calls[0].args.length, 8);
+  assert.equal(
+    r.calls[0].args[7],
+    `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of acme/widgets pull request 7. The input directory is ${r.input}: files.txt lists the changed files and diff.patch is the diff. The scan runs in OpenCode's CLI.` +
+      FINISH,
+  );
   assert.match(r.stdout, /^turns: 2$/m);
   assert.match(r.stdout, /^cost_usd \(Go prices\): 0\.03$/m);
   assert.match(r.stdout, /^tokens: input 20, cache read 200, cache write 2, output 4, reasoning 6$/m);
   assert.match(r.stdout, /^variant: none, so the model default applies$/m);
-  // The model's text is printed with workflow commands stopped.
-  assert.match(r.stdout, /^::stop-commands::[0-9a-f]{32}\n[\s\S]*^result: \{"files_reviewed":2,"findings":\[\]\}\n::[0-9a-f]{32}::$/m);
-  // The server is stopped before the export, and gone afterwards.
-  assert.equal(r.alive, false);
-  const commands = r.calls.filter((c) => c.command).map((c) => c.command);
-  assert.deepEqual(commands, ["models", "serve", "export"]);
-  assert.deepEqual(r.calls.find((c) => c.command === "export").args, ["ses_1"]);
+  assert.deepEqual(r.modelsArgs, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"]);
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the server is local, behind a password, and the prompt carries the schema", (t) => {
+test("security-scan.yml, Run the scan on OpenCode: an effort level goes in the model id as provider/model#variant", (t) => {
   const r = scan(t, { effort: "high" });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.serve.args, ["--print-logs", "--hostname", "127.0.0.1", "--port", "0"]);
-  assert.match(r.serve.env.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
-  assert.doesNotMatch(r.stdout + r.stderr, new RegExp(r.serve.env.OPENCODE_SERVER_PASSWORD));
-  assert.deepEqual(
-    r.requests.map((q) => [q.request, q.authorised]),
-    [
-      ["POST /session", true],
-      ["POST /session/ses_1/message", true],
-    ],
-  );
-  // No json_schema format, so OpenCode forces no tool call; the schema is
-  // in the prompt instead.
-  const [run] = r.messages;
-  assert.deepEqual(Object.keys(run).sort(), ["model", "parts", "variant"]);
-  assert.deepEqual(run.model, { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" });
-  assert.equal(run.variant, "high");
-  assert.equal(run.parts.length, 1);
-  assert.equal(
-    run.parts[0].text,
-    `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of acme/widgets pull request 7. The input directory is ${r.input}: files.txt lists the changed files and diff.patch is the diff. The scan runs in OpenCode's CLI.` +
-      FINISH,
-  );
-  // Unset, no variant is sent at all.
-  assert.equal(scan(t).messages[0].variant, undefined);
+  assert.equal(r.calls[0].args[6], "opencode-go/deepseek-v4.1-flash#high");
+  assert.deepEqual(r.result.structured_output, FINDINGS);
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated and may only read", (t) => {
+test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2's config keys and may only read the checkout and input", (t) => {
   const r = scan(t);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const home = path.join(r.temp, "opencode-home");
-  for (const call of r.calls.filter((c) => c.command)) {
-    const env = call.env;
-    assert.equal(env.HOME, home, call.command);
-    for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
-      assert.ok(env[name].startsWith(home + "/"), `${call.command} ${name}`);
+  for (const env of [r.env, r.modelsEnv]) {
+    assert.equal(env.HOME, home);
+    for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"]) {
+      assert.ok(env[name].startsWith(home + "/"), name);
     }
     for (const name of [
       "OPENCODE_DISABLE_PROJECT_CONFIG",
-      "OPENCODE_PURE",
       "OPENCODE_DISABLE_CLAUDE_CODE",
-      "OPENCODE_DISABLE_EXTERNAL_SKILLS",
+      "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
       "OPENCODE_DISABLE_AUTOUPDATE",
-      "OPENCODE_DISABLE_LSP_DOWNLOAD",
       "OPENCODE_DISABLE_MODELS_FETCH",
     ]) {
-      assert.equal(env[name], "1", `${call.command} ${name}`);
+      assert.equal(env[name], "1", name);
     }
-    assert.equal(env.GH_TOKEN, "", call.command);
-    assert.equal(env.GITHUB_TOKEN, "", call.command);
+    for (const name of ["OPENCODE_PURE", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_LSP_DOWNLOAD"]) {
+      assert.equal(env[name], undefined, name);
+    }
+    assert.equal(env.GH_TOKEN, "");
+    assert.equal(env.GITHUB_TOKEN, "");
   }
-  const config = JSON.parse(r.serve.env.OPENCODE_CONFIG_CONTENT);
+  const config = r.config;
   assert.equal(config.model, "opencode-go/deepseek-v4.1-flash");
-  assert.equal(config.small_model, "opencode-go/deepseek-v4.1-flash");
-  assert.deepEqual(config.agent, { build: { steps: 80 } });
+  assert.equal(config.small_model, undefined);
+  assert.equal(config.update, "disable");
+  assert.equal(config.share, "disabled");
+  assert.deepEqual(config.plugins, []);
+  assert.deepEqual(config.agents, {
+    build: { steps: 80 },
+    title: { model: "opencode-go/deepseek-v4.1-flash" },
+  });
   assert.equal(config.mcp, undefined);
-  assert.equal(config.provider["opencode-go"].options.apiKey, "{env:OPENCODE_API_KEY}");
-  // 10 minutes for the response headers, not 1.19.3's 5 (#198).
-  assert.equal(config.provider["opencode-go"].options.headerTimeout, 600000);
-  assert.equal(r.serve.env.OPENCODE_API_KEY, "ok");
-  assert.doesNotMatch(r.serve.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
-  const permission = config.permission;
-  assert.equal(Object.keys(permission)[0], "*");
-  assert.equal(permission["*"], "deny");
-  assert.deepEqual(permission.external_directory, { "*": "deny", [r.input]: "allow", [`${r.input}/*`]: "allow" });
-  assert.deepEqual(permission.read, { "*": "allow", ".git": "deny", ".git/*": "deny" });
-  assert.equal(permission.grep, "allow");
-  assert.equal(permission.glob, "allow");
-  assert.deepEqual(Object.keys(permission).sort(), ["*", "external_directory", "glob", "grep", "read"]);
+  assert.equal(config.providers["opencode-go"].settings.apiKey, "{env:OPENCODE_API_KEY}");
+  assert.equal(config.providers["opencode-go"].settings.headerTimeout, 600000);
+  assert.equal(r.env.OPENCODE_API_KEY, "ok");
+  assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
+  assert.deepEqual(config.permissions, [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: r.input, effect: "allow" },
+    { action: "external_directory", resource: `${r.input}/*`, effect: "allow" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: ".git", effect: "deny" },
+    { action: "read", resource: ".git/*", effect: "deny" },
+    { action: "grep", resource: "*", effect: "allow" },
+    { action: "glob", resource: "*", effect: "allow" },
+  ]);
+  assert.deepEqual(r.modelsConfig, {
+    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+  });
+  assert.equal(r.modelsEnv.HOME, home);
+  assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
+  assert.ok(!r.stdout.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.ok(!r.stderr.includes(r.modelsEnv.OPENCODE_SERVER_PASSWORD));
+  assert.equal(processGone(r.modelsPid), true);
+  assert.ok(!fs.existsSync(path.join(home, "config", "opencode", "package-lock.json")));
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a wrong model-list server password fails before the run", (t) => {
+  const r = scan(t, { modelsPassword: "0".repeat(64) });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(
+    r.stdout,
+    /^::error::OpenCode could not list its models \(exit status 22\), so KIT_SECURITY_MODEL could not be checked$/m,
+  );
+  assert.equal(r.calls.length, 0);
+  assert.equal(processGone(r.modelsPid), true);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the model and effort are checked before the run starts", (t) => {
+  for (const [opts, message] of [
+    [{ key: "" }, /KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set/],
+    [{ model: "minimax-m3.1-flash" }, /KIT_SECURITY_MODEL is 'minimax-m3\.1-flash', which the pinned OpenCode does not list/],
+    [{ effort: "xhigh" }, /KIT_SECURITY_EFFORT is 'xhigh', which OpenCode does not offer for deepseek-v4\.1-flash; it offers high, low, max/],
+    [{ model: "glm-5.3-flash", effort: "high" }, /KIT_SECURITY_EFFORT is 'high', which OpenCode does not offer for glm-5\.3-flash; it offers none, or leave it unset/],
+    [{ models: null }, /^::error::OpenCode could not list its models \(exit status 1\), so KIT_SECURITY_MODEL could not be checked$/m],
+  ]) {
+    const r = scan(t, opts);
+    assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout + r.stderr);
+    assert.match(r.stdout, message, JSON.stringify(opts));
+    oneError(r.stdout);
+    assert.equal(r.calls.length, 0, JSON.stringify(opts));
+  }
+  assert.match(scan(t, { models: null }).stdout, /Error: no provider/);
+  const seven = scan(t, { models: null, modelsExit: 7 });
+  assert.equal(seven.status, 1, seven.stdout + seven.stderr);
+  assert.match(
+    seven.stdout,
+    /^::error::OpenCode could not list its models \(exit status 7\), so KIT_SECURITY_MODEL could not be checked$/m,
+  );
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a model-list failure log is printed inside stop-commands", (t) => {
+  const r = scan(t, { models: null, modelsError: `${LOG_LINE}\n::error::steered\n` });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const begin = lines.findIndex((l) => /^::stop-commands::[0-9a-f]{32}$/.test(l));
+  assert.notEqual(begin, -1, r.stdout);
+  const token = lines[begin].slice("::stop-commands::".length);
+  const end = lines.indexOf(`::${token}::`);
+  assert.ok(end > begin, r.stdout);
+  for (const line of [LOG_LINE, "::error::steered"]) {
+    const at = lines.indexOf(line);
+    assert.ok(at > begin && at < end, `${line}\n${r.stdout}`);
+  }
+  assert.deepEqual(
+    lines.slice(end + 1).filter((l) => l.startsWith("::error::")),
+    ["::error::OpenCode could not list its models (exit status 1), so KIT_SECURITY_MODEL could not be checked"],
+    r.stdout,
+  );
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the model list waits for OpenCode Go's models", (t) => {
+  for (const [step, candidates] of [
+    ["Run the scan on OpenCode", ""],
+    ["Verify the candidate findings on OpenCode", "1"],
+  ]) {
+    const r = scan(t, { step, candidates, modelsResponses: [OTHER_MODELS, MODELS] });
+    assert.equal(r.status, 0, `${step}\n${r.stdout}${r.stderr}`);
+    assert.deepEqual(r.result.structured_output, FINDINGS);
+  }
+  // A catalog with no OpenCode Go models after the poll fails as not listed.
+  const missing = scan(t, { modelsResponses: [OTHER_MODELS] });
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /which the pinned OpenCode does not list for OpenCode Go/);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the answer is taken alone or as the whole of a code fence", (t) => {
@@ -608,25 +471,29 @@ test("security-scan.yml, Run the scan on OpenCode: the answer is taken alone or 
     // A fence inside a field does not hide the answer.
     [JSON.stringify(fenced), fenced],
   ]) {
-    const r = scan(t, { answer: reply(text) });
+    const r = scan(t, { runs: [{ events: answerEvents(text) }] });
     assert.equal(r.status, 0, text + r.stdout + r.stderr);
     assert.deepEqual(r.result.structured_output, want, text);
-    assert.equal(r.messages.length, 1, text);
+    assert.equal(r.calls.length, 1, text);
   }
-  // Text in an earlier part of the message does not hide it.
+  // Text in an earlier part of the same run does not hide the last text.
   const parts = scan(t, {
-    answer: {
-      status: 200,
-      body: { info: { role: "assistant" }, parts: [{ type: "text", text: "Fields such as {file} are listed." }, { type: "text", text: JSON.stringify(FINDINGS) }] },
-    },
+    runs: [
+      {
+        events: [
+          start(),
+          textEvent("Fields such as {file} are listed."),
+          textEvent(JSON.stringify(FINDINGS)),
+          finish(),
+        ],
+      },
+    ],
   });
   assert.equal(parts.status, 0, parts.stdout + parts.stderr);
   assert.deepEqual(parts.result.structured_output, FINDINGS);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: no object is taken from among other text", (t) => {
-  // An object quoted from the pull request, before the answer, would pass
-  // for it.
   const decoy = { files_reviewed: 0, findings: [] };
   for (const text of [
     `My answer: ${JSON.stringify(FINDINGS)}`,
@@ -634,24 +501,49 @@ test("security-scan.yml, Run the scan on OpenCode: no object is taken from among
     "```json\n" + JSON.stringify(FINDINGS) + "\n```\nDone.",
     "The README quotes this block:\n```json\n" + JSON.stringify(decoy) + "\n```",
   ]) {
-    const r = scan(t, { answer: [reply(text), ANSWER] });
+    const r = scan(t, {
+      runs: [{ events: answerEvents(text) }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
     assert.equal(r.status, 0, text + r.stdout + r.stderr);
-    assert.equal(r.messages.length, 2, text);
+    assert.equal(r.calls.length, 2, text);
     assert.deepEqual(r.result.structured_output, FINDINGS, text);
   }
-  // The answer in an earlier part than the last is not taken either.
-  const earlier = scan(t, {
-    answer: [{ status: 200, body: { info: { role: "assistant" }, parts: [{ type: "text", text: JSON.stringify(decoy) }, { type: "text", text: "Done." }] } }, ANSWER],
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the answer is taken only from the final step", (t) => {
+  const answer = JSON.stringify(FINDINGS);
+  const noFinalText = [
+    start(),
+    textEvent(answer),
+    finish({ reason: "tool-calls" }),
+    start(),
+    finish({ reason: "stop" }),
+  ];
+  const r = scan(t, {
+    runs: [{ events: noFinalText }, { events: answerEvents(answer) }],
   });
-  assert.equal(earlier.status, 0, earlier.stdout + earlier.stderr);
-  assert.equal(earlier.messages.length, 2);
-  assert.deepEqual(earlier.result.structured_output, FINDINGS);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.calls.length, 2);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  const proseFinal = [
+    start(),
+    textEvent(answer),
+    finish({ reason: "tool-calls" }),
+    start(),
+    textEvent("Done."),
+    finish({ reason: "stop" }),
+  ];
+  const p = scan(t, {
+    runs: [{ events: proseFinal }, { events: answerEvents(answer) }],
+  });
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  assert.equal(p.calls.length, 2);
+  assert.deepEqual(p.result.structured_output, FINDINGS);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a large answer goes through", (t) => {
-  // Over the 128 KiB a single command-line argument may hold on Linux.
   const large = { ...FINDINGS, note: "x".repeat(200000) };
-  const r = scan(t, { answer: reply(JSON.stringify(large)) });
+  const r = scan(t, { runs: [{ events: answerEvents(JSON.stringify(large)) }] });
   assert.equal(r.status, 0, r.stdout.slice(-2000) + r.stderr.slice(-2000));
   assert.deepEqual(r.result.structured_output, large);
 });
@@ -675,8 +567,12 @@ test("security-scan.yml, Run the scan on OpenCode: the answer is checked against
   // The function's output for an answer whose text is each of texts.
   const read = (schema, texts) => {
     fs.writeFileSync(path.join(dir, "schema.json"), JSON.stringify(schema));
+    const events = path.join(dir, "opencode-attempt-events.jsonl");
     return texts.map((text) => {
-      fs.writeFileSync(path.join(dir, "opencode-answer.json"), JSON.stringify({ parts: [{ type: "text", text: JSON.stringify(text) }] }));
+      fs.writeFileSync(
+        events,
+        [start(), textEvent(JSON.stringify(text)), finish()].map((e) => JSON.stringify(e)).join("\n") + "\n",
+      );
       const r = spawnSync("bash", ["-c", `${fn}\nread_answer`], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, SCHEMA: path.join(dir, "schema.json"), RUNNER_TEMP: dir },
@@ -731,123 +627,117 @@ test("security-scan.yml, Run the scan on OpenCode: the answer is checked against
 });
 
 test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON or does not fit the schema is asked for again", (t) => {
-  for (const miss of [PROSE, reply(JSON.stringify({ files_reviewed: 2 })), reply("[]")]) {
-    const r = scan(t, { answer: [miss, ANSWER], effort: "high" });
+  for (const miss of ["I found things.", JSON.stringify({ files_reviewed: 2 }), "[]"]) {
+    const r = scan(t, {
+      effort: "high",
+      runs: [{ events: answerEvents(miss) }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.deepEqual(r.result.structured_output, FINDINGS);
     assert.equal(r.result.subtype, "success");
     assert.match(r.stdout, /^::warning::OpenCode's last message was not a JSON object that fits the schema, so the answer is asked for again$/m);
-    assert.equal(r.messages.length, 2);
-    // The same session, model and variant; only the text differs.
-    const [first, second] = r.messages;
-    assert.deepEqual({ ...second, parts: null }, { ...first, parts: null });
-    assert.match(second.parts[0].text, /^That last message was not one JSON object that fits the schema, so the workflow has no answer\. Reply now with only that JSON object/);
-    assert.equal(r.requests.filter((q) => q.request === "POST /session").length, 1);
-    assert.equal(r.alive, false);
+    assert.equal(r.calls.length, 2);
+    assert.deepEqual(r.calls[1].args.slice(0, 9), [
+      "run",
+      "--standalone",
+      "--print-logs",
+      "--format",
+      "json",
+      "-m",
+      "opencode-go/deepseek-v4.1-flash#high",
+      "--session",
+      "ses_1",
+    ]);
+    assert.match(r.calls[1].args[9], /^That last message was not one JSON object that fits the schema, so the workflow has no answer\. Reply now with only that JSON object/);
   }
 
   // Twice at most.
-  const misses = scan(t, { answer: [PROSE, PROSE, PROSE, ANSWER] });
+  const misses = scan(t, {
+    runs: [
+      { events: answerEvents("No findings.") },
+      { events: answerEvents("No findings.") },
+      { events: answerEvents("No findings.") },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
   assert.equal(misses.status, 1, misses.stdout + misses.stderr);
   assert.match(misses.stdout, /^errors: no JSON answer that fits the schema$/m);
-  assert.match(misses.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: other$/m);
+  assert.match(misses.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(exit status 0\); cause: other$/m);
   assert.equal(misses.result.structured_output, null);
-  assert.equal(misses.messages.length, 3);
-  assert.equal(misses.alive, false);
+  assert.equal(misses.calls.length, 3);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: errors are not asked again", (t) => {
-  for (const answer of [
-    { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } }, parts: [] } },
-    { status: 500, body: { name: "UnknownError" } },
-    { status: 200, body: {} },
+  for (const error of [
+    { name: "APIError", data: { message: "Upstream request failed" } },
+    { name: "ProviderModelNotFoundError" },
   ]) {
-    const r = scan(t, { answer: [answer, ANSWER] });
-    assert.equal(r.status, 1, JSON.stringify(answer) + r.stdout);
-    assert.equal(r.messages.length, 1, JSON.stringify(answer));
-    assert.equal(r.result.structured_output, null, JSON.stringify(answer));
-    assert.equal(r.alive, false, JSON.stringify(answer));
+    const r = scan(t, {
+      runs: [{ events: [start(), errorEvent(error)], exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
+    assert.equal(r.status, 1, JSON.stringify(error) + r.stdout);
+    assert.equal(r.calls.length, 1, JSON.stringify(error));
+    assert.equal(r.result.structured_output, null, JSON.stringify(error));
   }
   // An error after a miss ends the asking too.
-  const after = scan(t, { answer: [PROSE, { status: 500, body: { name: "UnknownError" } }, ANSWER] });
+  const after = scan(t, {
+    runs: [
+      { events: answerEvents("No findings.") },
+      { events: [start(), errorEvent({ name: "APIError", data: { message: "Upstream request failed" } })], exit: 1 },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
   assert.equal(after.status, 1, after.stdout);
-  assert.equal(after.messages.length, 2);
+  assert.equal(after.calls.length, 2);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the step limit counts the run's steps, not the asking again", (t) => {
-  const session = {
-    ...SESSION,
-    messages: [
-      ...SESSION.messages.slice(0, 2),
-      message([{ type: "text", text: "No findings." }]),
-      { info: { role: "user" }, parts: [{ type: "text", text: "That last message was not one JSON object." }] },
-      message([{ type: "text", text: JSON.stringify(FINDINGS) }]),
-    ],
-  };
-  const r = scan(t, { answer: [PROSE, ANSWER], session, maxTurns: "3" });
+  const first = [start(), finish({ reason: "tool-calls" }), start(), textEvent("No findings."), finish({ reason: "stop" })];
+  const answer = [start(), textEvent(JSON.stringify(FINDINGS)), finish()];
+  const r = scan(t, {
+    runs: [{ events: first }, { events: answer }],
+    maxTurns: "3",
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.result.num_turns, 3);
-  const limit = scan(t, { answer: [PROSE, ANSWER], session, maxTurns: "2" });
+  const limit = scan(t, {
+    runs: [{ events: first }, { events: answer }],
+    maxTurns: "2",
+  });
   assert.equal(limit.status, 1, limit.stdout + limit.stderr);
   assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=2\); cause: turn limit$/m);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: no answer, an error or the turn limit fails the step", (t) => {
   for (const [opts, message] of [
-    [{ answer: { status: 200, body: { info: { role: "assistant", finish: "stop" } } } }, /^errors: no JSON answer that fits the schema$/m],
+    [{ runs: [{ events: [start(), finish({ reason: "stop" })] }] }, /^errors: no answer$/m],
     [
-      { answer: { status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed" } } } } } },
+      { runs: [{ events: [start(), errorEvent({ name: "APIError", data: { message: "Upstream request failed" } })], exit: 1 }] },
       /^errors: Upstream request failed$/m,
     ],
-    // The server's own error, with curl's status.
-    [{ answer: { status: 400, body: { name: "BadRequest", data: { message: "Expected model" } } } }, /^errors: Expected model$/m],
-    [{ answer: { status: 500, body: { name: "UnknownError" } } }, /without an answer that fits the schema \(curl status 22\)/],
-    [{ maxTurns: "2" }, /reached the turn limit \(KIT_SECURITY_MAX_TURNS=2\)/],
+    [{ runs: [{ events: [], exit: 22 }] }, /without an answer that fits the schema \(exit status 22\)/],
+    [{ maxTurns: "2", runs: [{ events: [start(), finish({ reason: "tool-calls" }), start(), textEvent(JSON.stringify(FINDINGS)), finish()] }] }, /reached the turn limit \(KIT_SECURITY_MAX_TURNS=2\)/],
   ]) {
     const r = scan(t, opts);
     assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout + r.stderr);
     assert.match(r.stdout, message, JSON.stringify(opts));
     oneError(r.stdout);
-    assert.equal(r.alive, false, JSON.stringify(opts));
   }
-  // A session that cannot be exported leaves the counts out, with a
-  // warning, but not the answer.
-  const unexported = scan(t, { session: null });
-  assert.equal(unexported.status, 0, unexported.stdout + unexported.stderr);
-  assert.match(unexported.stdout, /^::warning::OpenCode did not export the session/m);
-  assert.equal(unexported.result.num_turns, 0);
-  assert.deepEqual(unexported.result.structured_output, FINDINGS);
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the model and effort are checked before the server starts", (t) => {
-  for (const [opts, message] of [
-    [{ key: "" }, /KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set/],
-    [{ model: "minimax-m3.1-flash" }, /KIT_SECURITY_MODEL is 'minimax-m3\.1-flash', which the pinned OpenCode does not list/],
-    [{ effort: "xhigh" }, /KIT_SECURITY_EFFORT is 'xhigh', which OpenCode does not offer for deepseek-v4\.1-flash; it offers high, low, max/],
-    [{ model: "glm-5.3-flash", effort: "high" }, /KIT_SECURITY_EFFORT is 'high', which OpenCode does not offer for glm-5\.3-flash; it offers none, or leave it unset/],
-    [{ models: null }, /^::error::OpenCode could not list its models \(exit status 1\), so KIT_SECURITY_MODEL could not be checked$/m],
-  ]) {
-    const r = scan(t, opts);
-    assert.equal(r.status, 1, JSON.stringify(opts) + r.stdout + r.stderr);
-    assert.match(r.stdout, message, JSON.stringify(opts));
-    oneError(r.stdout);
-    assert.equal(r.serve, undefined, JSON.stringify(opts));
-  }
-  // A failed listing shows what the CLI printed.
-  assert.match(scan(t, { models: null }).stderr, /Error: no provider/);
-});
-
-test("security-scan.yml, Verify the candidate findings on OpenCode: the same run with the verification's prompt", (t) => {
-  const r = scan(t, { step: "Verify the candidate findings on OpenCode", candidates: "3" });
+test("security-scan.yml, Verify the candidate findings on OpenCode: the same script with the verification's prompt", (t) => {
+  const r = scan(t, {
+    step: "Verify the candidate findings on OpenCode",
+    candidates: "3",
+    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)) }],
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(
-    r.messages[0].parts[0].text,
+    r.calls[0].args[7],
     `Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of acme/widgets pull request 7. The input directory is ${r.input}: candidates.json holds the 3 candidate findings, files.txt lists the changed files and diff.patch is the diff. The verification runs in OpenCode's CLI.` +
       FINISH,
   );
   assert.equal(r.result.subtype, "success");
-  assert.equal(r.alive, false);
-  // Both steps run the same script after their prompt.
   const body = (name) => stepScript(FILE, name).split("\n").slice(1).join("\n");
   assert.equal(body("Run the scan on OpenCode"), body("Verify the candidate findings on OpenCode"));
 });
@@ -861,53 +751,91 @@ test("security-scan.yml: both runners get the same prompts, and OpenCode's say w
   );
 });
 
-// Go's capacity refusal, as the message route returns it.
-const refused = (after = "after 4 s") => ({
-  status: 200,
-  body: {
-    info: {
-      role: "assistant",
-      error: { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (${after})` } },
-    },
-    parts: [],
-  },
-});
-const CARRY_ON =
-  "OpenCode Go turned your last request away because it was at capacity, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
-
 test("security-scan.yml, Run the scan on OpenCode: a run Go turns away as at capacity carries on in the same session", (t) => {
-  const r = scan(t, { answer: [refused(), ANSWER], effort: "high" });
+  const r = scan(t, {
+    effort: "high",
+    runs: [{ events: refused(), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.result.structured_output, FINDINGS);
-  assert.equal(r.messages.length, 2);
-  const [first, second] = r.messages;
-  assert.deepEqual({ ...second, parts: null }, { ...first, parts: null });
-  assert.equal(second.parts[0].text, CARRY_ON);
-  assert.equal(r.requests.filter((q) => q.request === "POST /session").length, 1);
+  assert.equal(r.calls.length, 2);
+  assert.deepEqual(r.calls[1].args.slice(0, 9), [
+    "run",
+    "--standalone",
+    "--print-logs",
+    "--format",
+    "json",
+    "-m",
+    "opencode-go/deepseek-v4.1-flash#high",
+    "--session",
+    "ses_1",
+  ]);
+  assert.match(r.calls[1].args[9], /^OpenCode Go turned your last request away because it was at capacity/);
   assert.deepEqual(r.slept, ["60"]);
   assert.match(
     r.stdout,
     /^::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in 60 s \(refusal 1 in a row\)$/m,
   );
-  assert.doesNotMatch(r.stdout, /asked for again/);
-  // The scan's start is kept for the verification, which counts from it
-  // and keeps no start of its own.
+  assert.match(r.stdout, /^errors: $/m);
   assert.match(r.githubEnv, /^AGENT_KIT_STARTED=\d+$/m);
-  const verify = scan(t, { step: "Verify the candidate findings on OpenCode", candidates: "1", answer: [refused(), ANSWER], startedAgo: 60 });
+  const verify = scan(t, {
+    step: "Verify the candidate findings on OpenCode",
+    candidates: "1",
+    runs: [{ events: refused(), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    startedAgo: 60,
+  });
   assert.equal(verify.status, 0, verify.stdout + verify.stderr);
   assert.equal(verify.githubEnv, "");
 
   // While the answer is asked for again too, the row going on.
-  const asking = scan(t, { answer: [refused(), PROSE, refused(), refused(), ANSWER] });
+  const asking = scan(t, {
+    runs: [
+      { events: refused(), exit: 1 },
+      { events: answerEvents("No findings.") },
+      { events: refused(), exit: 1 },
+      { events: refused(), exit: 1 },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
   assert.equal(asking.status, 0, asking.stdout + asking.stderr);
-  assert.equal(asking.messages.length, 5);
-  assert.match(asking.messages[2].parts[0].text, /^That last message was not one JSON object/);
-  assert.equal(asking.messages[3].parts[0].text, CARRY_ON);
-  assert.deepEqual(asking.slept, ["60", "120", "180"]);
+  assert.equal(asking.calls.length, 5);
+  assert.deepEqual(asking.slept, ["60", "60", "120"]);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a refusal's retryAfterMs sets the wait, over message wording, up to an hour", (t) => {
+  const refusal = (error) => [start(), errorEvent(error)];
+  const capacity = "[ttft_admission_refused] the cell is at capacity";
+  for (const [step, candidates] of [
+    ["Run the scan on OpenCode", ""],
+    ["Verify the candidate findings on OpenCode", "1"],
+  ]) {
+    for (const [error, want, timeout] of [
+      [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 90000 }, "90", "30"],
+      [{ type: "provider.rate-limit", message: `${capacity}; retry shortly (after 4 s)`, retryAfterMs: 90000 }, "90", "30"],
+      [{ type: "provider.rate-limit", message: capacity, retryAfterMs: 999999999 }, "3600", "360"],
+    ]) {
+      const r = scan(t, {
+        step,
+        candidates,
+        timeout,
+        runs: [{ events: refusal(error), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+      });
+      assert.equal(r.status, 0, `${step}\n${r.stdout}${r.stderr}`);
+      assert.deepEqual(r.slept, [want], JSON.stringify(error));
+    }
+  }
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the waits are 60, 120 and 180 s for refusals in a row, or the named seconds when longer", (t) => {
-  const r = scan(t, { answer: [refused(), refused(), refused(), refused(), ANSWER] });
+  const r = scan(t, {
+    runs: [
+      { events: refused(), exit: 1 },
+      { events: refused(), exit: 1 },
+      { events: refused(), exit: 1 },
+      { events: refused(), exit: 1 },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.slept, ["60", "120", "180", "180"]);
   assert.match(r.stdout, /in 180 s \(refusal 4 in a row\)$/m);
@@ -916,101 +844,160 @@ test("security-scan.yml, Run the scan on OpenCode: the waits are 60, 120 and 180
     ["after 200 s", "200"],
     ["soon", "60"],
   ]) {
-    const w = scan(t, { answer: [refused(after), ANSWER] });
+    const w = scan(t, { runs: [{ events: refused(after), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }] });
     assert.equal(w.status, 0, after + w.stdout + w.stderr);
     assert.deepEqual(w.slept, [want], after);
   }
 });
 
-test("security-scan.yml, Run the scan on OpenCode: a step served between refusals starts the row again", (t) => {
-  // The session's served steps at each refusal: one, still one, then two.
-  const r = scan(t, { answer: [refused(), refused(), refused(), ANSWER], served: [1, 1, 2] });
+test("security-scan.yml, Run the scan on OpenCode: a finished step starts the row again, other events do not", (t) => {
+  const served = [start(), finish({ reason: "tool-calls" }), errorEvent(capacity())];
+  const r = scan(t, {
+    runs: [
+      { events: refused(), exit: 1 },
+      { events: served, exit: 1 },
+      { events: refused(), exit: 1 },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.slept, ["60", "120", "60"]);
-  assert.equal(r.requests.filter((q) => q.request === "GET /session/ses_1/message").length, 3);
-  // Messages that cannot be read count as no step served.
-  const unread = scan(t, { answer: [refused(), refused(), ANSWER] });
-  assert.equal(unread.status, 0, unread.stdout + unread.stderr);
-  assert.deepEqual(unread.slept, ["60", "120"]);
+  assert.deepEqual(r.slept, ["60", "60", "120"]);
+  // A text event alone does not count as a served step.
+  const textOnly = scan(t, {
+    runs: [
+      { events: refused(), exit: 1 },
+      { events: [start(), textEvent("still no answer"), errorEvent(capacity())], exit: 1 },
+      { events: answerEvents(JSON.stringify(FINDINGS)) },
+    ],
+  });
+  assert.equal(textOnly.status, 0, textOnly.stdout + textOnly.stderr);
+  assert.deepEqual(textOnly.slept, ["60", "120"]);
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the scan stops on a refusal when the wait would not fit in the job's time limit", (t) => {
-  // 30 minutes less the 300 s reserve leaves 1500 s from the start; 1350 s
-  // gone leaves 150, enough for 60 and 120 s but not 180.
-  const r = scan(t, { answer: [refused()], startedAgo: 1350 });
+test("security-scan.yml, Run the scan on OpenCode: the scan stops on a refusal when the wait would not fit, and fatal errors fail at once", (t) => {
+  const r = scan(t,
+    {
+      runs: [{ events: refused(), exit: 1 }],
+      startedAgo: 1350,
+    },
+  );
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.equal(r.messages.length, 3);
+  assert.equal(r.calls.length, 3);
   assert.deepEqual(r.slept, ["60", "120"]);
   assert.match(
     r.stdout,
     /^::warning::OpenCode Go turned a request away as at capacity, and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the refusal$/m,
   );
-  assert.match(r.stdout, /^errors: Upstream request failed: \[ttft_admission_refused\] the cell is at capacity; retry shortly \(after 4 s\)$/m);
-  assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: time budget$/m);
-  assert.equal(r.alive, false);
+  assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(exit status 1\); cause: time budget$/m);
 
-  // Other errors end the run at once.
-  const other = scan(t, {
-    answer: [{ status: 200, body: { info: { role: "assistant", error: { name: "APIError", data: { message: "Upstream request failed: Invalid credential" } } }, parts: [] } }, ANSWER],
-  });
-  assert.equal(other.status, 1, other.stdout + other.stderr);
-  assert.equal(other.messages.length, 1);
-  assert.deepEqual(other.slept, []);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: the step limit counts the steps after a refusal, not the asking again", (t) => {
-  const user = (text) => ({ info: { role: "user" }, parts: [{ type: "text", text }] });
-  const session = {
-    ...SESSION,
-    messages: [
-      user("Read the skill."),
-      message([{ type: "tool", tool: "read" }]),
-      user(CARRY_ON),
-      message([{ type: "tool", tool: "read" }]),
-      message([{ type: "text", text: "No findings." }]),
-      user("That last message was not one JSON object."),
-      message([{ type: "text", text: JSON.stringify(FINDINGS) }]),
-    ],
-  };
-  const answer = [refused(), PROSE, ANSWER];
-  const r = scan(t, { answer, session, maxTurns: "4" });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  const limit = scan(t, { answer, session, maxTurns: "3" });
-  assert.equal(limit.status, 1, limit.stdout + limit.stderr);
-  assert.match(limit.stdout, /^::error::OpenCode's run reached the turn limit \(KIT_SECURITY_MAX_TURNS=3\); cause: turn limit$/m);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: a server that does not start shows its log, with commands stopped", (t) => {
-  for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
-    const r = scan(t, { step, serveFails: true, candidates: "3" });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    const lines = r.stdout.split("\n");
-    const at = lines.indexOf(LOG_LINE);
-    assert.notEqual(at, -1, r.stdout);
-    const begin = lines[at - 1].match(/^::stop-commands::([0-9a-f]{32})$/);
-    assert.ok(begin, r.stdout);
-    assert.equal(lines[at + 1], `::${begin[1]}::`);
-    assert.equal(lines[at + 2], "::error::OpenCode's server did not start");
+  for (const [why, error, cause] of FATAL) {
+    const fatal = scan(t, {
+      runs: [{ events: [start(), errorEvent(error)], exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
+    assert.equal(fatal.status, 1, why + fatal.stdout + fatal.stderr);
+    assert.equal(fatal.calls.length, 1, why);
+    assert.deepEqual(fatal.slept, [], why);
+    annotated(fatal.stdout, cause, why);
   }
 });
 
-// With a base public-content check, the run's summary and the server's
-// log wait for the step after the run, which prints them once the check
+test("security-scan.yml, Run the scan on OpenCode: an error a wait can fix carries on, and a wait that does not fit stops it on the time budget", (t) => {
+  for (const [why, error, cause] of [...PASSING, ...TYPE_PASSING]) {
+    const r = scan(t, {
+      runs: [{ events: [start(), errorEvent(error)], exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    });
+    assert.equal(r.status, 0, why + r.stdout + r.stderr);
+    assert.equal(r.calls.length, 2, why);
+    assert.deepEqual(r.slept, ["60"], why);
+    hasLine(r.stdout, `::warning::OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`, why);
+  }
+  const late = scan(t, {
+    runs: [{ events: [start(), errorEvent(PASSING[2][1])], exit: 1 }],
+    startedAgo: 1350,
+  });
+  assert.equal(late.status, 1, late.stdout + late.stderr);
+  assert.deepEqual(late.slept, ["60", "120"]);
+  assert.match(
+    late.stdout,
+    /^::warning::OpenCode Go's request failed \(rate limit\), and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error$/m,
+  );
+  annotated(late.stdout, "time budget");
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a named wait past an hour waits an hour", (t) => {
+  const r = scan(t, {
+    runs: [{ events: refused("after 7200 s"), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    timeout: "360",
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.slept, ["3600"]);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the answer is the last text event, whatever non-text event follows it", (t) => {
+  const text = JSON.stringify(FINDINGS);
+  const r = scan(t, {
+    runs: [
+      {
+        events: [
+          start(),
+          textEvent(text),
+          { type: "tool_use", sessionID: "ses_1", part: { type: "tool" } },
+          finish(),
+        ],
+      },
+    ],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  assert.equal(r.result.result, text);
+  // A later non-answer text event is the last text, and hides it.
+  const later = scan(t, {
+    runs: [{ events: [start(), textEvent(text), textEvent("Done."), finish()] }],
+  });
+  assert.equal(later.status, 1, later.stdout + later.stderr);
+  assert.equal(later.result.structured_output, null);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON reads as no answer", (t) => {
+  const r = scan(t, { runs: [{ events: [start(), finish()] }] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.result.is_error, true);
+  assert.deepEqual(r.result.errors, ["no answer"]);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a run that ends in error shows the CLI log with commands stopped", (t) => {
+  const r = scan(t, { runs: [{ events: [start(), finish({ reason: "length" })] }] });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  const at = lines.indexOf("OpenCode's log (its stderr), the last 50 lines:");
+  assert.notEqual(at, -1, r.stdout);
+  const begin = lines[at - 1].match(/^::stop-commands::([0-9a-f]{32})$/);
+  assert.ok(begin, r.stdout);
+  assert.equal(lines[at + 1], LOG_LINE);
+  assert.equal(lines[at + 2], `::${begin[1]}::`);
+  assert.match(lines[at + 3], /^::error::OpenCode's run ended in error/);
+});
+
+// With a base public-content check, the run's summary and the CLI's log
+// wait for the step after the run, which prints them once the check
 // passes them and withholds them otherwise.
-test("security-scan.yml, OpenCode runs: with a base check, the model's text and the server's log wait for the check", (t) => {
+test("security-scan.yml, OpenCode runs: with a base check, the model's text and the log wait for the check", (t) => {
   const check = fs.readFileSync(path.join(root, "tests/fixtures/name-list-check.mjs"), "utf8");
   const baseFiles = { ".github/scripts/public-content.mjs": check };
   for (const [step, print] of [
     ["Run the scan on OpenCode", "Print the scan run's log"],
     ["Verify the candidate findings on OpenCode", "Print the verification run's log"],
   ]) {
-    const said = { ...SESSION, messages: [SESSION.messages[0], message([{ type: "text", text: "Compared with skunkworks." }])] };
-    const refused = scan(t, { step, candidates: "3", answer: reply("Compared with skunkworks."), session: said, baseFiles });
+    const refused = scan(t, {
+      step,
+      candidates: "3",
+      runs: [{ events: answerEvents("Compared with skunkworks.") }],
+      baseFiles,
+    });
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-    assert.doesNotMatch(refused.stdout, /skunkworks|^result:|OpenCode's server log/m);
+    assert.doesNotMatch(refused.stdout, /skunkworks|^result:|OpenCode's log/m);
     assert.ok(!refused.stdout.includes(LOG_LINE), refused.stdout);
     assert.match(refused.stdout, /the run's log text from the model waits for the repository's public-content check, in the next step/);
-    // The lines the workflow writes go to the log at once, and the errors line does not.
     assert.match(
       refused.stdout,
       /^subtype: error\nis_error: true\nturns: \d+\ncost_usd \(Go prices\): [\d.]+\ntokens: input \d+, cache read \d+, cache write \d+, output \d+, reasoning \d+\n::[0-9a-f]{32}::$/m,
@@ -1026,38 +1013,58 @@ test("security-scan.yml, OpenCode runs: with a base check, the model's text and 
     assert.doesNotMatch(withheld.stdout, /skunkworks/);
     assert.match(withheld.stdout, /^the run's log text is withheld: the repository's public-content check found in it a private repository name$/m);
 
-    const passed = scan(t, { step, candidates: "3", answer: PROSE, baseFiles });
+    const passed = scan(t, {
+      step,
+      candidates: "3",
+      runs: [{ events: answerEvents("No findings.") }],
+      baseFiles,
+    });
     assert.equal(passed.status, 1, passed.stdout + passed.stderr);
     const shown = runStep(passed.temp, stepScript(FILE, print), {
       RUNNER_TEMP: passed.temp,
       HELD: path.join(passed.temp, "run-log"),
     });
     assert.equal(shown.status, 0, shown.stdout + shown.stderr);
-    const lines = shown.stdout.split("\n");
-    const begin = lines[0].match(/^::stop-commands::([0-9a-f]{32})$/);
-    assert.ok(begin, shown.stdout);
-    const summary = lines.indexOf('result: {"files_reviewed":2,"findings":[]}');
-    assert.notEqual(summary, -1, shown.stdout);
-    assert.ok(lines.indexOf("OpenCode's server log, its last 50 lines:") > summary, shown.stdout);
-    assert.ok(lines.includes(LOG_LINE), shown.stdout);
-    assert.equal(lines.at(-2), `::${begin[1]}::`);
+    assert.ok(shown.stdout.includes(LOG_LINE), shown.stdout);
   }
 });
 
-test("security-scan.yml, Run the scan on OpenCode: a run that ends in error shows the server's log, with commands stopped", (t) => {
-  for (const answer of [PROSE, { status: 500, body: { name: "UnknownError" } }]) {
-    const r = scan(t, { answer });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    const lines = r.stdout.split("\n");
-    const at = lines.indexOf("OpenCode's server log, its last 50 lines:");
-    assert.notEqual(at, -1, r.stdout);
-    assert.match(lines[at + 1], /^opencode server listening on http:\/\/127\.0\.0\.1:\d+$/);
-    const begin = lines[at - 1].match(/^::stop-commands::([0-9a-f]{32})$/);
-    assert.ok(begin, r.stdout);
-    // The log line --print-logs gave, ended so the token has a line of its own.
-    assert.equal(lines[at + 2], LOG_LINE);
-    assert.equal(lines[at + 3], `::${begin[1]}::`);
-    assert.match(lines[at + 4], /^::error::OpenCode's run ended in error/);
+test("security-scan.yml, OpenCode runs: without the public-content guard the step fails before printing model text", (t) => {
+  const marker = "MODEL_MARKER_THAT_MUST_NOT_PRINT";
+  for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
+    const s = scanSetup(t, {
+      step,
+      candidates: "1",
+      runs: [{ events: answerEvents(marker) }],
+    });
+    fs.rmSync(path.join(s.temp, "public-content-guard.sh"));
+    const r = s.finish(s.run());
+    assert.equal(r.status, 1, `${step}\n${r.stdout}\n${r.stderr}`);
+    assert.doesNotMatch(r.stdout + r.stderr, new RegExp(marker), step);
+    assert.doesNotMatch(r.stdout, /^result:/m, step);
+  }
+});
+
+test("security-scan.yml, OpenCode runs: a cancelled run prints the CLI log in the print step", (t) => {
+  for (const logFile of ["opencode-stderr", "opencode-models-serve.log"]) {
+    const dir = tempDir(t);
+    const temp = path.join(dir, "runner-temp");
+    fs.mkdirSync(temp);
+    fs.writeFileSync(path.join(temp, logFile), `${LOG_LINE}\n`);
+    publicContentGuard(t, temp);
+    for (const [step, print] of [
+      ["Run the scan on OpenCode", "Print the scan run's log"],
+      ["Verify the candidate findings on OpenCode", "Print the verification run's log"],
+    ]) {
+      const r = runStep(dir, stepScript(FILE, print), {
+        RUNNER_TEMP: temp,
+        HELD: path.join(temp, "held"),
+        RUN_OUTCOME: "cancelled",
+      });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /^OpenCode's log after the run was cancelled, its last 50 lines:$/m);
+      assert.ok(r.stdout.includes(LOG_LINE), r.stdout);
+    }
   }
 });
 
@@ -1100,358 +1107,309 @@ test("security-scan.yml: OpenCode's configuration goes, and .git leaves the chec
   assert.ok(!fs.existsSync(path.join(checkout, ".git")));
 });
 
-test("security-scan.yml, Run the scan on OpenCode: a named wait past an hour waits an hour", (t) => {
-  const r = scan(t, { answer: [refused("after 7200 s"), ANSWER], timeout: "360" });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.slept, ["3600"]);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: the answer is the last text part, whatever part follows it", (t) => {
-  const text = JSON.stringify(FINDINGS);
-  const parts = [{ type: "text", text }, { type: "step-finish" }];
-  const r = scan(t, {
-    answer: { status: 200, body: { info: { role: "assistant", finish: "stop" }, parts } },
-    session: { info: { id: "ses_1" }, messages: [message(parts)] },
-  });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.messages.length, 1);
-  assert.deepEqual(r.result.structured_output, FINDINGS);
-  assert.equal(r.result.result, text);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: an answer that is not JSON reads as no answer", (t) => {
-  const r = scan(t, { answer: { status: 200, raw: "<html>proxy error</html>" } });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.equal(r.messages.length, 1);
-  assert.equal(r.result.is_error, true);
-  assert.deepEqual(r.result.errors, ["no answer"]);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: an export without a message list counts nothing", (t) => {
-  const r = scan(t, { session: { info: { id: "ses_1" } } });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /::warning::OpenCode did not export the session/);
-  assert.equal(r.result.num_turns, 0);
-  assert.deepEqual(r.result.structured_output, FINDINGS);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: a request that failed is not asked for again", (t) => {
-  const r = scan(t, { answer: { status: 500, body: { info: { role: "assistant" }, parts: [] } } });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.equal(r.messages.length, 1);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: a server that exits ends the wait for its address", (t) => {
-  const r = scan(t, { serveFails: true });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.ok(r.polls < 10, `${r.polls} polls`);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: only served steps start the row again, not other parts", (t) => {
-  for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
-    const r = scan(t, {
-      step,
-      candidates: "3",
-      answer: [refused(), refused(), ANSWER],
-      served: [{ steps: 1, other: 0 }, { steps: 1, other: 2 }],
-    });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.slept, ["60", "120"], step);
-  }
-});
-
-test("security-scan.yml, Run the scan on OpenCode: a failed request is not waited on, even when it says at capacity", (t) => {
-  for (const step of ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"]) {
-    const r = scan(t, { step, candidates: "3", answer: [{ ...refused(), status: 500 }, ANSWER] });
-    assert.equal(r.status, 1, r.stdout + r.stderr);
-    assert.deepEqual(r.slept, [], step);
-    assert.equal(r.messages.length, 1, step);
-  }
-});
-
-// Errors other than Go's capacity refusal (#133), in both steps: the reply
-// the message route gives for each, and the carry-on's text.
-const failed = (error) => ({ status: 200, body: { info: { role: "assistant", error }, parts: [] } });
-const PASSING_CARRY_ON =
-  "OpenCode Go's last request failed with an error that passes, so your work stopped there. Carry on with the same task from where it stopped: the work you have done is in this session, so do not start again. Your answer is still your last message: one JSON object that fits the schema, with no other text.";
-for (const [step, candidates] of [
-  ["Run the scan on OpenCode", ""],
-  ["Verify the candidate findings on OpenCode", "1"],
-]) {
-  test(`security-scan.yml, ${step}: an error a wait can fix carries the scan on in the same session`, (t) => {
-    for (const [why, error, cause] of PASSING) {
-      const r = scan(t, { step, candidates, answer: [failed(error), ANSWER] });
-      assert.equal(r.status, 0, why + r.stdout + r.stderr);
-      assert.equal(r.messages.length, 2, why);
-      assert.equal(r.messages[1].parts[0].text, PASSING_CARRY_ON, why);
-      assert.equal(r.requests.filter((q) => q.request === "POST /session").length, 1, why);
-      assert.deepEqual(r.slept, ["60"], why);
-      hasLine(r.stdout, `::warning::OpenCode Go's request failed (${cause}), so the run carries on in the same session in 60 s (carry-on 1 of 3)`, why);
-    }
-  });
-
-  test(`security-scan.yml, ${step}: the carry-on stops after three, and a wait that does not fit stops it on the time budget`, (t) => {
-    for (const [why, error, cause] of PASSING) {
-      const r = scan(t, { step, candidates, answer: [failed(error)] });
-      assert.equal(r.status, 1, why + r.stdout + r.stderr);
-      assert.equal(r.messages.length, 4, why);
-      assert.deepEqual(r.slept, ["60", "120", "180"], why);
-      annotated(r.stdout, cause, why);
-      assert.match(r.stdout, /^::error::OpenCode's run ended in error or without an answer that fits the schema \(curl status 0\); cause: /m, why);
-    }
-    // The count of three holds across asking for the answer again.
-    const asking = scan(t, { step, candidates, answer: [failed(PASSING[0][1]), PROSE, failed(PASSING[0][1])] });
-    assert.equal(asking.status, 1, asking.stdout + asking.stderr);
-    assert.deepEqual(asking.slept, ["60", "120", "180"]);
-    // A step served between failures starts the row of waits again.
-    const reset = scan(t, { step, candidates, answer: [failed(PASSING[0][1])], served: [1, 2, 3] });
-    assert.deepEqual(reset.slept, ["60", "60", "60"]);
-    // 30 minutes less the 300 s reserve leaves 1500 s; 1350 s gone leaves
-    // 150, enough for 60 and 120 s but not 180.
-    const late = scan(t, { step, candidates, answer: [failed(PASSING[2][1])], startedAgo: 1350 });
-    assert.equal(late.status, 1, late.stdout + late.stderr);
-    assert.deepEqual(late.slept, ["60", "120"]);
-    assert.match(
-      late.stdout,
-      /^::warning::OpenCode Go's request failed \(rate limit\), and a wait of 180 s would not fit in what KIT_SECURITY_TIMEOUT_MINUTES leaves, so the scan stops on the error$/m,
-    );
-    annotated(late.stdout, "time budget");
-  });
-
-  test(`security-scan.yml, ${step}: an error a wait cannot fix fails at once, naming its class`, (t) => {
-    for (const [why, error, cause] of FATAL) {
-      const r = scan(t, { step, candidates, answer: [failed(error), ANSWER] });
-      assert.equal(r.status, 1, why + r.stdout + r.stderr);
-      assert.equal(r.messages.length, 1, why);
-      assert.deepEqual(r.slept, [], why);
-      annotated(r.stdout, cause, why);
-    }
-    // The server's own error, when the reply is not a message.
-    const server = scan(t, { step, candidates, answer: { status: 500, body: { name: "UnknownError", data: { message: `boom ${MARK}` } } } });
-    annotated(server.stdout, "other");
-    const refused = scan(t, { step, candidates, answer: [failed({ name: "APIError", data: { message: "[ttft_admission_refused] the cell is at capacity" } })], timeout: "5" });
-    assert.equal(refused.messages.length, 1);
-    annotated(refused.stdout, "time budget");
-    annotated(scan(t, { step, candidates, maxTurns: "2" }).stdout, "turn limit");
-    annotated(scan(t, { step, candidates, answer: PROSE }).stdout, "other");
-  });
-}
-
 // The progress lines (issue 127): one fixed format, constant labels and
 // numbers only.
 const PROGRESS =
   /^progress: phase=(scan|verification) source=opencode wrapper=(running|waiting) elapsed=\d+s total=(\d+s|unknown) turns=(\d+|unknown) since_event=(\d+s|unknown) model_progress=(yes|no|unknown) retries=\d+ retry_wait=\d+s cli_state=(idle|busy|retry|unknown) cli_attempt=(\d+|unknown) cli_attempt_max=(\d+|unknown)$/;
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
 const seconds = (value) => Number(value.replace(/s$/, ""));
-// An answer the model does not finish before the step is killed.
-const SLOW = { ...ANSWER, delay: 120 };
-// OpenCode's own state for the session: working, with no retry.
-const BUSY = { ses_1: { type: "busy" } };
-// Text a retry state carries, which must never reach the log.
-const SAID = "server-said-this";
 
-test("security-scan.yml, Run the scan on OpenCode: the last progress line before a kill tells a slow pass from a stalled one", async (t) => {
-  // A slow pass: each listing of the session shows one more finished step.
-  const slow = await scanKilled(t, { answer: SLOW, served: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], status: [BUSY], progress: 1 }, 4);
-  // A stalled pass: two steps, then nothing more.
-  const stalled = await scanKilled(t, { answer: SLOW, served: [2], status: [BUSY], progress: 1 }, 4);
-  for (const [label, r] of [
-    ["slow", slow],
-    ["stalled", stalled],
-  ]) {
-    // Killed, as the job's time limit kills it, with the lines in its log.
-    assert.equal(r.signal, "SIGKILL", label + r.stdout + r.stderr);
-    assert.ok(r.progress.length >= 4, `${label}: ${r.stdout}`);
-    for (const line of r.progress) assert.match(line, PROGRESS, label);
-    const fields = r.progress.map(fieldsOf);
-    for (const f of fields) {
-      assert.equal(f.phase, "scan", label);
-      // The wrapper is running the model, OpenCode is working on it, and
-      // neither has retried.
-      assert.equal(f.wrapper, "running", label);
-      assert.equal(f.retries, "0", label);
-      assert.equal(f.retry_wait, "0s", label);
-      assert.equal(f.cli_state, "busy", label);
-      assert.equal(f.cli_attempt, "0", label);
-      assert.equal(f.cli_attempt_max, "0", label);
-    }
-    // Each line is later than the one before.
-    for (let i = 1; i < fields.length; i++) assert.ok(seconds(fields[i].elapsed) > seconds(fields[i - 1].elapsed), label);
-    // The reporter's interval is no provider wait.
-    assert.deepEqual(r.slept, [], label);
-    // Nothing of the server's address or password.
-    assert.doesNotMatch(r.stdout + r.stderr, /127\.0\.0\.1/, label);
-    assert.ok(!(r.stdout + r.stderr).includes(r.serve.env.OPENCODE_SERVER_PASSWORD), label);
-  }
-  const slowFields = slow.progress.map(fieldsOf);
-  const stalledFields = stalled.progress.map(fieldsOf);
-  // The slow pass: more steps on every line, each just seen.
-  for (let i = 1; i < slowFields.length; i++) assert.ok(Number(slowFields[i].turns) > Number(slowFields[i - 1].turns), slow.stdout);
-  for (const f of slowFields) {
-    assert.equal(f.model_progress, "yes", slow.stdout);
-    assert.equal(f.since_event, "0s", slow.stdout);
-  }
-  // The stalled pass: the same two steps, seen first and then unchanged,
-  // the time since they changed growing.
-  for (const f of stalledFields) assert.equal(f.turns, "2", stalled.stdout);
-  assert.deepEqual(
-    stalledFields.map((f) => f.model_progress),
-    ["yes", ...stalledFields.slice(1).map(() => "no")],
-    stalled.stdout,
-  );
-  for (let i = 2; i < stalledFields.length; i++)
-    assert.ok(seconds(stalledFields[i].since_event) > seconds(stalledFields[i - 1].since_event), stalled.stdout);
-  // The last line before the kill tells them apart.
-  const lastSlow = slowFields.at(-1);
-  const lastStalled = stalledFields.at(-1);
-  assert.equal(lastSlow.model_progress, "yes");
-  assert.equal(lastStalled.model_progress, "no");
-  assert.equal(lastSlow.since_event, "0s");
-  assert.ok(seconds(lastStalled.since_event) >= 2, stalled.stdout);
-  assert.equal(lastStalled.wrapper, "running");
-});
-
-test("security-scan.yml, Run the scan on OpenCode: a session that cannot be read is unknown in the progress lines", async (t) => {
-  // No served steps and no states: both routes answer 404.
-  const r = await scanKilled(t, { answer: SLOW, progress: 1 }, 2);
-  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
-  assert.ok(r.progress.length >= 2, r.stdout);
-  for (const line of r.progress) {
-    assert.match(line, PROGRESS);
-    const f = fieldsOf(line);
-    for (const name of ["turns", "since_event", "model_progress", "cli_state", "cli_attempt", "cli_attempt_max"]) assert.equal(f[name], "unknown", line);
-    assert.equal(f.wrapper, "running");
-  }
-});
-
-test("security-scan.yml, Run the scan on OpenCode: OpenCode's own retry state is shown by constant labels, its attempt and the highest seen", async (t) => {
-  const retry = (attempt) => ({ ses_1: { type: "retry", attempt, message: `${SAID} 127.0.0.1`, next: 1767225600000, action: { note: SAID } } });
-  const states = [
-    BUSY,
-    retry(2),
-    retry(3),
-    {},
-    null,
-    { ses_1: { type: SAID } },
-    retry("3; rm"),
-    retry(-1),
-    retry(1.5),
-    { ses_1: SAID },
-    retry(1),
-    { other: { type: "busy" } },
-  ];
-  const r = await scanKilled(t, { answer: SLOW, served: [1], status: states, progress: 1 }, states.length);
-  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
-  assert.ok(!(r.stdout + r.stderr).includes(SAID), r.stdout + r.stderr);
-  assert.doesNotMatch(r.stdout + r.stderr, /127\.0\.0\.1/);
-  const seen = r.progress.slice(0, states.length).map((line) => {
-    assert.match(line, PROGRESS);
-    const f = fieldsOf(line);
-    return [f.cli_state, f.cli_attempt, f.cli_attempt_max];
-  });
-  assert.deepEqual(seen, [
-    ["busy", "0", "0"],
-    ["retry", "2", "2"],
-    ["retry", "3", "3"],
-    // A session left out is idle.
-    ["idle", "0", "3"],
-    // A route that cannot be read, and states not on the list.
-    ["unknown", "unknown", "3"],
-    ["unknown", "unknown", "3"],
-    ["retry", "unknown", "3"],
-    ["retry", "unknown", "3"],
-    ["retry", "unknown", "3"],
-    ["unknown", "unknown", "3"],
-    ["retry", "1", "3"],
-    ["idle", "0", "3"],
+test("security-scan.yml: the OpenCode progress reporter reads the attempt's event file and clears retry after a step", (t) => {
+  const dir = tempDir(t);
+  const temp = path.join(dir, "runner-temp");
+  fs.mkdirSync(temp);
+  progressReporter(temp);
+  const events = path.join(temp, "opencode-attempt.jsonl");
+  const write = (list) =>
+    fs.writeFileSync(
+      events,
+      list.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + (list.length ? "\n" : ""),
+    );
+  const read = () =>
+    runStep(
+      dir,
+      `. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source=opencode
+progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
+progress_messages || echo unreadable
+progress_cli
+`,
+      { RUNNER_TEMP: temp },
+    );
+  write([
+    start(),
+    { type: "retry", sessionID: "ses_1", attempt: 2, error: { message: "at capacity" } },
   ]);
+  const retrying = read();
+  assert.equal(retrying.status, 0, retrying.stdout + retrying.stderr);
+  assert.match(retrying.stdout, /^0 \d+ \d+\nretry 2$/m);
+  // A later step event means the retry is over.
+  write([
+    start(),
+    { type: "retry", sessionID: "ses_1", attempt: 2, error: { message: "at capacity" } },
+    finish({ reason: "tool-calls" }),
+    finish({ reason: "stop" }),
+  ]);
+  const recovered = read();
+  assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr);
+  assert.match(recovered.stdout, /^2 \d+ \d+\nbusy 0$/m);
+  // No events yet is idle.
+  write([]);
+  const idle = runStep(
+    dir,
+    `. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source=opencode
+progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
+progress_cli
+`,
+    { RUNNER_TEMP: temp },
+  );
+  assert.equal(idle.status, 0, idle.stdout + idle.stderr);
+  assert.equal(idle.stdout, "idle 0\n");
+  // Non-JSON stdout lines are skipped, as the run's normalized event file skips them.
+  write([
+    start(),
+    "permission requested: read; auto-rejecting",
+    finish({ reason: "tool-calls" }),
+    "not json",
+    finish({ reason: "stop" }),
+  ]);
+  const mixed = read();
+  assert.equal(mixed.status, 0, mixed.stdout + mixed.stderr);
+  assert.match(mixed.stdout, /^2 \d+ \d+\nbusy 0$/m);
+  // A file with no valid events yet is empty, and a missing one is unknown.
+  fs.writeFileSync(events, "not json\n");
+  const bad = read();
+  assert.equal(bad.status, 0, bad.stdout + bad.stderr);
+  assert.match(bad.stdout, /^unreadable\nidle 0$/m);
+  fs.rmSync(events);
+  const missing = read();
+  assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /^unreadable\nunknown unknown$/m);
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the wrapper's own retries are counted, and its wait shows", async (t) => {
-  const s = scanSetup(t, { answer: [refused("after 4 s"), SLOW], progress: 1 });
-  // A sleep that waits each wait out for 3 s, so that lines fall in it.
-  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-  const bin = s.env.PATH.split(":")[0];
-  const slept = path.join(path.dirname(bin), "slept");
-  fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/bash\necho "$1" >> "${slept}"\nexec "${realSleep}" 3\n`, { mode: 0o755 });
-  const r = await scanKilledWith(s, 6);
-  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
-  assert.ok(r.progress.length >= 6, r.stdout);
-  assert.deepEqual(r.slept, ["60"]);
-  const fields = r.progress.map((line) => {
+test("security-scan.yml, Run the scan on OpenCode: the progress lines show a live run's steps and a stalled one's growing gap", (t) => {
+  const events = [
+    start(),
+    "permission requested: read; auto-rejecting",
+    finish({ reason: "tool-calls" }),
+    start(),
+    textEvent(JSON.stringify(FINDINGS)),
+    finish({ reason: "stop" }),
+  ];
+  const r = scan(t, {
+    runs: [{ events, pauseAfter: 3, pauseMs: 3500 }],
+    progress: 1,
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 2, r.stdout);
+  const fields = lines.map((line) => {
     assert.match(line, PROGRESS);
     return fieldsOf(line);
   });
-  // Before the retry nothing is counted; once it is, it stays counted
-  // with its wait.
-  const first = fields.findIndex((f) => f.retries !== "0");
-  assert.notEqual(first, -1, r.stdout);
-  for (const f of fields.slice(0, first)) assert.deepEqual([f.wrapper, f.retry_wait], ["running", "0s"], r.stdout);
-  for (const f of fields.slice(first)) assert.deepEqual([f.retries, f.retry_wait], ["1", "60s"], r.stdout);
-  // A line falls in the wait, and the last is after it.
-  assert.ok(fields.slice(first).some((f) => f.wrapper === "waiting"), r.stdout);
-  assert.equal(fields.at(-1).wrapper, "running", r.stdout);
+  for (const f of fields) {
+    assert.equal(f.phase, "scan");
+    assert.equal(f.source, "opencode");
+    assert.equal(f.wrapper, "running");
+    assert.ok(f.turns === "1" || f.turns === "2", r.stdout);
+    assert.equal(f.cli_state, "busy");
+    assert.equal(f.cli_attempt, "0");
+    assert.equal(f.retries, "0");
+  }
+  // While the run is paused after its first finished step, turns stays at 1
+  // and since_event grows; a final line may already see the completed run.
+  const stalled = fields.filter((f) => f.turns === "1");
+  assert.ok(stalled.length >= 2, r.stdout);
+  assert.equal(stalled[0].model_progress, "yes");
+  assert.equal(stalled[0].since_event, "0s");
+  assert.equal(stalled[1].model_progress, "no");
+  assert.ok(seconds(stalled.at(-1).since_event) >= 1, r.stdout);
 });
 
-test("security-scan.yml, Verify the candidate findings on OpenCode: its progress lines have their own phase and elapsed time, and the job's total", async (t) => {
-  const r = await scanKilled(
-    t,
-    { step: "Verify the candidate findings on OpenCode", candidates: "3", answer: SLOW, served: [1], startedAgo: 500, progress: 1 },
-    2,
+test("security-scan.yml, Run the scan on OpenCode: a slow pass shows turns rising in the progress lines", (t) => {
+  const s = scanSetup(t, { progress: 1 });
+  const slow = path.join(s.dir, "slow-opencode");
+  const answer = JSON.stringify(FINDINGS);
+  fs.writeFileSync(
+    slow,
+    `#!/bin/bash
+if [ "$1" = serve ]; then exec ${JSON.stringify(s.files.stub)} "$@"; fi
+for i in 1 2 3 4; do
+  printf '%s\\n' '{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}'
+  printf '%s\\n' '{"type":"step_finish","sessionID":"ses_1","part":{"reason":"tool-calls","cost":0.01,"tokens":{"input":1,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}'
+  /bin/sleep 1.5
+done
+printf '%s\\n' '{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}'
+printf '%s\\n' '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":${JSON.stringify(answer)}}}'
+printf '%s\\n' '{"type":"step_finish","sessionID":"ses_1","part":{"reason":"stop","cost":0,"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}}'
+exit 0
+`,
+    { mode: 0o755 },
   );
-  assert.equal(r.signal, "SIGKILL", r.stdout + r.stderr);
-  assert.ok(r.progress.length >= 2, r.stdout);
-  for (const line of r.progress) {
+  const script = stepScript(FILE, "Run the scan on OpenCode").replaceAll("/opt/agent-kit/opencode", slow);
+  const r = s.finish(runStep(s.dir, script, s.env));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.result.structured_output, FINDINGS);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 3, r.stdout);
+  const fields = lines.map((line) => {
+    assert.match(line, PROGRESS);
+    return fieldsOf(line);
+  });
+  for (const f of fields) {
+    assert.equal(f.phase, "scan");
+    assert.equal(f.source, "opencode");
+    assert.equal(f.wrapper, "running");
+    assert.equal(f.cli_state, "busy");
+    assert.equal(f.cli_attempt, "0");
+  }
+  const turns = fields.filter((f) => f.turns !== "unknown").map((f) => Number(f.turns));
+  assert.ok(turns.length >= 3, r.stdout);
+  for (let i = 1; i < turns.length; i++) assert.ok(turns[i] >= turns[i - 1], r.stdout);
+  assert.ok(turns.at(-1) > turns[0], r.stdout);
+  assert.ok(fields.some((f) => f.model_progress === "yes"), r.stdout);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: a wrapper retry shows as waiting in the progress lines", (t) => {
+  const s = scanSetup(t, {
+    runs: [{ events: refused(), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
+    progress: 1,
+  });
+  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
+  const slept = path.join(s.dir, "slept");
+  fs.writeFileSync(
+    path.join(s.dir, "bin", "sleep"),
+    `#!/bin/bash\necho "$1" >> "${slept}"\nif [ "$1" = 60 ]; then exec "${realSleep}" 2.5; fi\nexec "${realSleep}" 0.05\n`,
+    { mode: 0o755 },
+  );
+  const r = s.finish(s.run());
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const fields = (r.stdout.match(/^progress: .*$/gm) ?? []).map((line) => {
+    assert.match(line, PROGRESS);
+    return fieldsOf(line);
+  });
+  assert.ok(fields.some((f) => f.wrapper === "waiting" && f.retries === "1" && f.retry_wait === "60s"), r.stdout);
+  assert.deepEqual(r.slept, ["60"]);
+});
+
+test("security-scan.yml, Run the scan on OpenCode: the progress lines end when the step's shell is gone", async (t) => {
+  const s = scanSetup(t, { progress: 1 });
+  const dir = s.dir;
+  const runPid = path.join(dir, "run-pid");
+  const slow = path.join(dir, "slow-opencode");
+  fs.writeFileSync(
+    slow,
+    `#!/bin/bash
+if [ "$1" = serve ]; then exec ${JSON.stringify(s.files.stub)} "$@"; fi
+echo $$ > ${JSON.stringify(runPid)}
+exec /bin/sleep 60
+`,
+    { mode: 0o755 },
+  );
+  const script = stepScript(FILE, "Run the scan on OpenCode").replaceAll("/opt/agent-kit/opencode", slow);
+  const child = spawnStep(dir, script, s.env);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.on("data", (d) => (stderr += d));
+  try {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && !/^progress: /m.test(stdout)) {
+      if (child.signalCode !== null || child.exitCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.match(stdout, /^progress: /m, `no progress line\n${stdout}\n${stderr}`);
+    const killedAt = Date.now();
+    // Only the step's shell, not its process group: the reporter must
+    // notice the shell is gone and close stdout by itself.
+    process.kill(child.pid, "SIGKILL");
+    const held = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 6000);
+      const done = () => {
+        clearTimeout(timer);
+        resolve(Date.now() - killedAt);
+      };
+      if (child.stdout.readableEnded) return done();
+      child.stdout.once("end", done);
+    });
+    assert.ok(held !== null && held < 5000, `stdout stayed open ${held} ms after the shell was killed\n${stdout}\n${stderr}`);
+  } finally {
+    const pid = fs.existsSync(runPid) ? Number(fs.readFileSync(runPid, "utf8").trim()) : null;
+    if (pid) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve();
+      else child.once("close", resolve);
+    });
+  }
+});
+
+test("security-scan.yml, Verify the candidate findings on OpenCode: its progress lines have their own phase and elapsed time, and the job's total", (t) => {
+  const r = scan(t, {
+    step: "Verify the candidate findings on OpenCode",
+    candidates: "3",
+    startedAgo: 500,
+    progress: 1,
+    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)), pauseAfter: 1, pauseMs: 2300 }],
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 2, r.stdout);
+  for (const line of lines) {
     assert.match(line, PROGRESS);
     const f = fieldsOf(line);
     assert.equal(f.phase, "verification");
     assert.ok(seconds(f.elapsed) < 30, line);
     assert.ok(seconds(f.total) >= 500, line);
   }
-  assert.equal(stepPhase("Run the scan on OpenCode"), "scan");
-  assert.equal(stepPhase("Verify the candidate findings on OpenCode"), "verification");
 });
 
-test("security-scan.yml, Run the scan on OpenCode: the progress lines change no result, and none is printed and no session read once the export begins", async (t) => {
-  const quiet = scan(t, { served: [1] });
-  // An answer two seconds late and an export that takes three, with a
-  // line each second.
-  const r = await scanKilledWith(scanSetup(t, { answer: { ...ANSWER, delay: 2 }, served: [1], status: [BUSY], exportDelay: 3, progress: 1 }), Infinity);
+test("security-scan.yml, Run the scan on OpenCode: the progress lines change no result", (t) => {
+  const quiet = scan(t);
+  const r = scan(t, {
+    runs: [{ events: answerEvents(JSON.stringify(FINDINGS)), pauseAfter: 1, pauseMs: 1200 }],
+    progress: 1,
+  });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(r.progress.length >= 1, r.stdout);
-  for (const line of r.progress) assert.match(line, PROGRESS);
-  // The same result and the same text held for the model's log.
+  const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+  assert.ok(lines.length >= 1, r.stdout);
+  for (const line of lines) assert.match(line, PROGRESS);
   assert.deepEqual(r.result, quiet.result);
   const summary = (x) => fs.readFileSync(path.join(x.temp, "run-log.summary"), "utf8");
   assert.equal(summary(r), summary(quiet));
-  // Every line came before the export began, and so did every read of
-  // the session.
-  const exported = r.calls.find((c) => c.command === "export").at;
-  for (const at of r.times) assert.ok(at < exported, `${at} ${exported}\n${r.stdout}`);
-  const reads = r.requests.filter((q) => q.request.startsWith("GET "));
-  assert.ok(reads.length >= 2, JSON.stringify(reads));
-  for (const q of reads) assert.ok(q.at < exported, q.request);
-  assert.equal(r.alive, false);
-  assert.deepEqual(r.slept, []);
-});
-
-test("security-scan.yml, Run the scan on OpenCode: the progress lines end when the step's shell is gone", async (t) => {
-  // Only the shell is killed: the loop finds it gone at its next line
-  // and ends, closing the log.
-  const r = await scanKilledWith(scanSetup(t, { answer: SLOW, served: [1], progress: 1 }), 1, { shell: true });
-  assert.ok(r.progress.length >= 1, r.stdout);
-  assert.ok(r.held !== null && r.held < 5000, `the log stayed open ${r.held} ms`);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: a step that fails while the model runs stops its progress lines", (t) => {
-  // A refusal, then a wait that fails: the step ends there, the loop
-  // still running, a line due only every 10 s.
-  const s = scanSetup(t, { answer: [refused("after 4 s"), SLOW], progress: 10 });
-  // The server's start-up polls (sleep 1) still pass.
+  // A refusal, then a wait that fails: the step ends there, the loop still
+  // running, a line due only every 10 s.
+  const s = scanSetup(t, {
+    runs: [{ events: refused(), exit: 1 }],
+    progress: 10,
+  });
   const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-  fs.writeFileSync(path.join(s.env.PATH.split(":")[0], "sleep"), `#!/bin/bash\n[ "$1" != 1 ] || exec "${realSleep}" 0.05\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(
+    path.join(s.dir, "bin", "sleep"),
+    `#!/bin/bash\nif [ "$1" = 1 ]; then exec "${realSleep}" 0.05; fi\nif [ "$1" = 60 ]; then exit 1; fi\nexec "${realSleep}" 0.05\n`,
+    { mode: 0o755 },
+  );
   const begun = Date.now();
-  const r = s.finish(runStep(s.dir, s.script, s.env));
+  const r = s.finish(s.run());
   assert.equal(r.status, 1, r.stdout + r.stderr);
   // The trap stopped the loop: the step's output closed at once.
   assert.ok(Date.now() - begun < 5000, `${Date.now() - begun} ms`);
@@ -1483,10 +1441,8 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
     const source_ = '. "$RUNNER_TEMP/progress-reporter.sh"';
     assert.equal(script.split(`\n${source_}\n`).length, 2, step);
     const at = script.indexOf(source_);
-    // Before the first model run (the CLI, or the first message) and
-    // before the lines start.
-    const model = ["/opt/agent-kit/claude -p", 'send_through "'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
-    assert.equal(model.length, 1, step);
+    // Before the first model run and before the lines start.
+    const model = ["/opt/agent-kit/claude -p", 'progress_start'].map((s) => script.indexOf(s)).filter((i) => i >= 0);
     assert.ok(at < model[0], step);
     assert.ok(at < script.indexOf("\nprogress_start\n"), step);
     const trap = script.search(/^trap /m);
@@ -1498,6 +1454,7 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
       const pc = '. "$RUNNER_TEMP/public-content-guard.sh"';
       const pcAt = script.indexOf(pc);
       assert.notEqual(pcAt, -1, step);
+      assert.ok(script.indexOf("progress_stop") < pcAt, step);
       const clear = script.indexOf("\ntrap - EXIT\n");
       assert.ok(clear !== -1 && clear < pcAt, step);
     }
