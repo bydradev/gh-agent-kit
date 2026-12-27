@@ -2079,7 +2079,7 @@ jobs:
         if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'opencode'
         env:
           HELD: ${{ runner.temp }}/scan-run-log
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          AGENT_KIT_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SCHEMA: ${{ runner.temp }}/scan-schema.json
@@ -2088,7 +2088,7 @@ jobs:
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: files.txt lists the changed files and diff.patch is the diff. The scan runs in OpenCode's CLI."
           : > "$RUNNER_TEMP/opencode-stderr"
-          if [ -z "$OPENCODE_API_KEY" ]; then
+          if [ -z "$AGENT_KIT_OPENCODE_API_KEY" ]; then
             echo "::error::KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set"
             exit 1
           fi
@@ -2115,14 +2115,19 @@ jobs:
               "$schema": "https://opencode.ai/config.json",
               update: "disable", share: "disabled", lsp: false, formatter: false,
               plugins: [], model: $model,
-              providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
+              providers: {"opencode-go": {settings: {apiKey: "{env:AGENT_KIT_OPENCODE_API_KEY}", headerTimeout: 600000}}},
               permissions: $permission,
               agents: {build: {steps: $steps}, title: {model: $model}}
             }')
           echo "$config" | jq '{model, permissions, agents}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home" "$home/tmp"
-          isolated=(HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
+          # The Go key goes to the CLI under the kit's own name, and
+          # OPENCODE_API_KEY is unset: 2.5.1 takes that name as a sign-in to
+          # OpenCode's Console, and this run's configuration is the one below
+          # alone (packages/core/src/plugin/provider/opencode.ts at v2.5.1,
+          # read 2026-12-27).
+          isolated=(-u OPENCODE_API_KEY HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1
             OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1
@@ -2134,8 +2139,8 @@ jobs:
           }
           # The model's entry and its variants come from the pinned CLI's own
           # model list on a short-lived server (no newer public list is
-          # fetched, but with a key the CLI applies OpenCode's Console's
-          # provider settings to it):
+          # fetched). Listing models needs no key, so the server gets a
+          # placeholder:
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.
@@ -2144,12 +2149,12 @@ jobs:
           # the model-error classifier"), before the CLI first runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
           model_traps
-          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}"}}}}')
+          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "model-list-only"}}}}')
           password=$(openssl rand -hex 32)
           : > "$RUNNER_TEMP/opencode-models-serve.log"
           : > "$RUNNER_TEMP/opencode-models-stderr"
           model_last=${!:-}
-          env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
+          env -u AGENT_KIT_OPENCODE_API_KEY "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 \
             > "$RUNNER_TEMP/opencode-models-serve.log" 2>&1 8>&- &
           model_also=$!
@@ -2664,7 +2669,7 @@ jobs:
         if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'opencode' && env.CANDIDATES != '' && env.CANDIDATES != '0'
         env:
           HELD: ${{ runner.temp }}/verify-run-log
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          AGENT_KIT_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           SCHEMA: ${{ runner.temp }}/verify-schema.json
@@ -2673,7 +2678,7 @@ jobs:
         run: |
           prompt="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: candidates.json holds the $CANDIDATES candidate findings, files.txt lists the changed files and diff.patch is the diff. The verification runs in OpenCode's CLI."
           : > "$RUNNER_TEMP/opencode-stderr"
-          if [ -z "$OPENCODE_API_KEY" ]; then
+          if [ -z "$AGENT_KIT_OPENCODE_API_KEY" ]; then
             echo "::error::KIT_SECURITY_RUNNER is opencode but the OPENCODE_API_KEY secret is not set"
             exit 1
           fi
@@ -2700,14 +2705,19 @@ jobs:
               "$schema": "https://opencode.ai/config.json",
               update: "disable", share: "disabled", lsp: false, formatter: false,
               plugins: [], model: $model,
-              providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
+              providers: {"opencode-go": {settings: {apiKey: "{env:AGENT_KIT_OPENCODE_API_KEY}", headerTimeout: 600000}}},
               permissions: $permission,
               agents: {build: {steps: $steps}, title: {model: $model}}
             }')
           echo "$config" | jq '{model, permissions, agents}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home" "$home/tmp"
-          isolated=(HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
+          # The Go key goes to the CLI under the kit's own name, and
+          # OPENCODE_API_KEY is unset: 2.5.1 takes that name as a sign-in to
+          # OpenCode's Console, and this run's configuration is the one below
+          # alone (packages/core/src/plugin/provider/opencode.ts at v2.5.1,
+          # read 2026-12-27).
+          isolated=(-u OPENCODE_API_KEY HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1
             OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1
@@ -2719,8 +2729,8 @@ jobs:
           }
           # The model's entry and its variants come from the pinned CLI's own
           # model list on a short-lived server (no newer public list is
-          # fetched, but with a key the CLI applies OpenCode's Console's
-          # provider settings to it):
+          # fetched). Listing models needs no key, so the server gets a
+          # placeholder:
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.
@@ -2729,12 +2739,12 @@ jobs:
           # the model-error classifier"), before the CLI first runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
           model_traps
-          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}"}}}}')
+          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "model-list-only"}}}}')
           password=$(openssl rand -hex 32)
           : > "$RUNNER_TEMP/opencode-models-serve.log"
           : > "$RUNNER_TEMP/opencode-models-stderr"
           model_last=${!:-}
-          env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
+          env -u AGENT_KIT_OPENCODE_API_KEY "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 \
             > "$RUNNER_TEMP/opencode-models-serve.log" 2>&1 8>&- &
           model_also=$!

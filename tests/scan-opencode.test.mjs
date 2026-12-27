@@ -233,7 +233,9 @@ function scanSetup(
   const env = {
     RUNNER_TEMP: temp,
     SCAN_INPUT: input,
-    OPENCODE_API_KEY: key,
+    AGENT_KIT_OPENCODE_API_KEY: key,
+    // A runner's own variable, which must not reach the CLI.
+    OPENCODE_API_KEY: "ambient",
     REPO: "acme/widgets",
     PR: "7",
     SCHEMA: schema,
@@ -368,9 +370,13 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
     title: { model: "opencode-go/deepseek-v4.1-flash" },
   });
   assert.equal(config.mcp, undefined);
-  assert.equal(config.providers["opencode-go"].settings.apiKey, "{env:OPENCODE_API_KEY}");
+  assert.equal(config.providers["opencode-go"].settings.apiKey, "{env:AGENT_KIT_OPENCODE_API_KEY}");
   assert.equal(config.providers["opencode-go"].settings.headerTimeout, 600000);
-  assert.equal(r.env.OPENCODE_API_KEY, "ok");
+  assert.equal(r.env.AGENT_KIT_OPENCODE_API_KEY, "ok");
+  assert.equal(r.env.OPENCODE_API_KEY, undefined);
+  // Listing models needs no key, so the server is given none.
+  for (const name of ["OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"])
+    assert.equal(r.modelsEnv[name], undefined, name);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
   assert.deepEqual(config.permissions, [
     { action: "*", resource: "*", effect: "deny" },
@@ -384,7 +390,7 @@ test("security-scan.yml, Run the scan on OpenCode: the CLI is isolated, uses v2'
     { action: "glob", resource: "*", effect: "allow" },
   ]);
   assert.deepEqual(r.modelsConfig, {
-    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+    providers: { "opencode-go": { settings: { apiKey: "model-list-only" } } },
   });
   assert.equal(r.modelsEnv.HOME, home);
   assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);

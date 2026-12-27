@@ -776,8 +776,10 @@ uses the same selection. Local runs ignore hosted provider settings.
 The operator must authorize sending the repository's inputs to OpenAI.
 
 After the setup above succeeds, change to the repository whose commits
-you want to review. Use the trusted launcher and Node path from the
-same shell, keeping the trusted PATH in effect:
+you want to review. The launcher requires full Git history to cover the
+entire commit-message range. In a shallow clone, run `git fetch --unshallow`
+before running either mode. Use the trusted launcher and Node path from
+the same shell, keeping the trusted PATH in effect:
 
 ```sh
 "$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
@@ -1052,26 +1054,31 @@ What to know first (read 2026-10-23 unless a date is given):
 On `opencode-go` the review, the scan and triage run in
 [OpenCode's CLI](https://opencode.ai/docs/cli/) unless their runner setting
 says `claude-code` (see [OpenCode Go](#opencode-go) for why). The kit pins
-OpenCode 2.5.1. The CLI takes any Go model it lists when it runs (that
-release's own list, with the Console's changes described below), including
-the ones Go serves only on its OpenAI-style endpoints
+OpenCode 2.5.1. The CLI takes any Go model in that release's
+own list, including the ones Go serves only on its OpenAI-style endpoints
 (GLM, Kimi, MiMo, DeepSeek and others in
 [Go's endpoint table](https://opencode.ai/v2/docs/console/go/)); it sends
-DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/responses`,
-the Responses API (on 2026-12-27, with a Go key: the base URL and package
-2.5.1's `/api/model` gave, and the path of its requests to a local
-endpoint).
+DeepSeek V4.1 Flash to
+`https://opencode.ai/inference/go/openai/v1/chat/completions` (on 2026-12-27:
+the base URL and package 2.5.1's `/api/model` gave, and the path of its
+requests to a local endpoint).
 v2's `opencode models` lists model ids only; the kit checks the model and
 its effort variants through `GET /api/model` on a short-lived
 `opencode serve` in the isolated home, polling until OpenCode Go's models
-appear (20 tries half a second apart, about 10 seconds). The run does not
-fetch a newer public model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), but with
-a key 2.5.1 also applies the provider settings OpenCode's Console gives for
-it, about a second after it starts
+appear (20 tries half a second apart, about 10 seconds). Listing models needs
+no key, so that server gets a placeholder. The run does not fetch a newer public model list
+(`OPENCODE_DISABLE_MODELS_FETCH=1`) or use the workspace's settings from
+OpenCode's Console: 2.5.1 loads those when a key is in its own
+`OPENCODE_API_KEY` variable
 ([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/provider/opencode.ts),
-read 2026-12-27). So a model's endpoint, and the models listed, can change
-without a pin move. A model in neither fails the run with "the pinned
-OpenCode does not list" it, naming the setting. The
+read 2026-12-27), so the kit gives the CLI the secret as
+`AGENT_KIT_OPENCODE_API_KEY` and leaves that one unset. The secret keeps its
+name. So the check and the run use the same list, and a model's endpoint and
+the models listed change only with the pin. A model not in the list fails the
+run with "the pinned OpenCode does not list" it, naming the setting. A listed
+model that the workspace has turned off passes that check, and Go then
+refuses it ("Model access is disabled for … in this workspace", tried on
+2026-12-27): turn it on in the Console or choose another. The
 skills, the MCP server, its tools and the checks after the run are the
 same; the workflow holds OpenCode to what the Claude Code run allows (v2
 details read 2026-12-24; earlier OpenCode details read 2026-10-26 unless a

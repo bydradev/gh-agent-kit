@@ -291,9 +291,8 @@ jobs:
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
           # the model step on the claude-code runner. OpenCode's CLI takes
-          # any of Go's endpoints, for the models it lists when it runs (its
-          # release's list, with what OpenCode's Console gives for the key;
-          # another fails at the model step). Go's endpoint table is not the
+          # any of Go's endpoints, for the models its release lists
+          # (another fails at the model step). Go's endpoint table is not the
           # whole list: the default answered on the Anthropic endpoint on
           # 2026-10-25 though the table names only the OpenAI-style endpoint
           # for it (the kit's setup guide,
@@ -651,9 +650,8 @@ jobs:
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
           # the model step on the claude-code runner. OpenCode's CLI takes
-          # any of Go's endpoints, for the models it lists when it runs (its
-          # release's list, with what OpenCode's Console gives for the key;
-          # another fails at the model step). Go's endpoint table is not the
+          # any of Go's endpoints, for the models its release lists
+          # (another fails at the model step). Go's endpoint table is not the
           # whole list: the default answered on the Anthropic endpoint on
           # 2026-10-25 though the table names only the OpenAI-style endpoint
           # for it (the kit's setup guide,
@@ -1745,11 +1743,11 @@ jobs:
       - name: Run the triage on OpenCode
         if: env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          AGENT_KIT_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue || 'sweep' }} ${{ github.event.action || 'dispatch' }}"
           RESULT: ${{ runner.temp }}/opencode-events.jsonl
         run: |
-          if [ -z "$OPENCODE_API_KEY" ]; then
+          if [ -z "$AGENT_KIT_OPENCODE_API_KEY" ]; then
             echo "::error::KIT_TRIAGE_RUNNER is opencode but the OPENCODE_API_KEY secret is not set"
             exit 1
           fi
@@ -1782,7 +1780,7 @@ jobs:
               "$schema": "https://opencode.ai/config.json",
               update: "disable", share: "disabled", lsp: false, formatter: false,
               plugins: [], model: $model,
-              providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000}}},
+              providers: {"opencode-go": {settings: {apiKey: "{env:AGENT_KIT_OPENCODE_API_KEY}", headerTimeout: 600000}}},
               mcp: {servers: {"agent-kit": {type: "local", command: $server, timeout: {startup: 120000, catalog: 120000, execution: 120000}}}},
               permissions: $permission,
               agents: {build: {steps: $steps}, title: {model: $model}}
@@ -1790,7 +1788,12 @@ jobs:
           echo "$config" | jq '{model, permissions, agents, mcp_command: .mcp.servers["agent-kit"].command[0:5]}'
           home="$RUNNER_TEMP/opencode-home"
           mkdir -p "$home" "$home/tmp"
-          isolated=(HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
+          # The Go key goes to the CLI under the kit's own name, and
+          # OPENCODE_API_KEY is unset: 2.5.1 takes that name as a sign-in to
+          # OpenCode's Console, and this run's configuration is the one below
+          # alone (packages/core/src/plugin/provider/opencode.ts at v2.5.1,
+          # read 2026-12-27).
+          isolated=(-u OPENCODE_API_KEY HOME="$home" TMPDIR="$home/tmp" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data"
             XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state"
             OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1
             OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 OPENCODE_DISABLE_AUTOUPDATE=1
@@ -1803,8 +1806,8 @@ jobs:
           }
           # The model's entry and its variants come from the pinned CLI's own
           # model list on a short-lived server (no newer public list is
-          # fetched, but with a key the CLI applies OpenCode's Console's
-          # provider settings to it):
+          # fetched). Listing models needs no key, so the server gets a
+          # placeholder:
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.
@@ -1813,12 +1816,12 @@ jobs:
           # the model-error classifier"), before the CLI first runs.
           . "$RUNNER_TEMP/model-error-guard.sh"
           model_traps
-          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "{env:OPENCODE_API_KEY}"}}}}')
+          list=$(jq -cn '{providers: {"opencode-go": {settings: {apiKey: "model-list-only"}}}}')
           password=$(openssl rand -hex 32)
           : > "$RUNNER_TEMP/opencode-models-serve.log"
           : > "$RUNNER_TEMP/opencode-models-stderr"
           model_last=${!:-}
-          env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
+          env -u AGENT_KIT_OPENCODE_API_KEY "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$list" OPENCODE_SERVER_PASSWORD="$password" \
             /opt/agent-kit/opencode serve --print-logs --hostname 127.0.0.1 --port 0 \
             > "$RUNNER_TEMP/opencode-models-serve.log" 2>&1 8>&- &
           model_also=$!

@@ -1728,7 +1728,9 @@ export const opencodeConfig = ({ input, model, maxTurns }) => ({
   // 10 minutes for the response headers, not 1.19.3's 5, as the workflow's
   // run step sets out (anomalyco/opencode#67243).
   providers: {
-    "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}", headerTimeout: 600000 } },
+    "opencode-go": {
+      settings: { apiKey: "{env:AGENT_KIT_OPENCODE_API_KEY}", headerTimeout: 600000 },
+    },
   },
   permissions: [
     { action: "*", resource: "*", effect: "deny" },
@@ -1810,15 +1812,18 @@ export async function runOpencode({
     OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
-    OPENCODE_API_KEY: keys.OPENCODE_API_KEY,
   });
+  // The Go key under the kit's own name, never OPENCODE_API_KEY, as the
+  // workflow's run step sets out.
+  const keyed = { ...isolated, AGENT_KIT_OPENCODE_API_KEY: keys.OPENCODE_API_KEY };
 
   const listModels = async () => {
     const password = randomBytes(32).toString("hex");
     const log = path.join(work, "opencode-models-serve.log");
     const logFd = fs.openSync(log, "w");
+    // Listing models needs no key, so the server gets a placeholder.
     const listConfig = JSON.stringify({
-      providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+      providers: { "opencode-go": { settings: { apiKey: "model-list-only" } } },
     });
     const server = spawn(cli, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"], {
       cwd: checkout,
@@ -1958,7 +1963,7 @@ export async function runOpencode({
     status = await new Promise((resolve) => {
       const child = spawn(cli, args, {
         cwd: checkout,
-        env: { ...isolated, OPENCODE_CONFIG_CONTENT: config },
+        env: { ...keyed, OPENCODE_CONFIG_CONTENT: config },
         stdio: ["ignore", out, err],
       });
       children.add(child);
