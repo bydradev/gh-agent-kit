@@ -174,7 +174,9 @@ if (binary === "claude") {
   if (scenario.tool) stepEvent("tool-use");
   if (diagnostic) emit({ type: "error", sessionID: "fixture", error: { message: diagnostic.message } });
   if (scenario.repeatStep) stepEvent("step-start");
-  stepEvent("text", { id: "result", text: scenario.restart ? "RAW_ABANDONED_ANSWER" : text });
+  if (!scenario.reasoningOnly) {
+    stepEvent("text", { id: "result", text: scenario.restart ? "RAW_ABANDONED_ANSWER" : text });
+  }
   if (scenario.repeatText) stepEvent("text", { id: "another-result", text });
   retries("text");
   if (scenario.restart) {
@@ -229,6 +231,7 @@ if (binary === "claude") {
       omitFinish,
       retries,
       restart,
+      reasoningOnly,
     } = options;
     for (const filename of ["invocation.json", "invocations.jsonl", "version-env.json"]) {
       rmSync(join(bin, filename), { force: true });
@@ -250,6 +253,7 @@ if (binary === "claude") {
         omitFinish,
         retries,
         restart,
+        reasoningOnly,
         response: response ?? {
           reviewedPaths: ["sample.js"],
           findings: [],
@@ -579,7 +583,7 @@ test("OpenCode accepts recovered retries in the same review step without reporti
   }
 
   for (const failure of [
-    { retries: [{ position: "before", fields: { messageID: "other" } }] },
+    { retries: [{ position: "started", fields: { messageID: "other" } }] },
     { retries: [{ position: "started", fields: { sessionID: "other" } }] },
     { retries: [{ position: "started", fields: { error: "RAW_RETRY_DIAGNOSTIC" } }] },
     { retries: [{ position: "started", fields: { attempt: 0 } }] },
@@ -599,7 +603,7 @@ test("OpenCode accepts recovered retries in the same review step without reporti
   }
 });
 
-test("OpenCode discards partial text only when a retry leads to a fresh completed assistant", (t) => {
+test("OpenCode accepts a fresh assistant only immediately after a valid retry", (t) => {
   const { run } = fixture(t);
   const options = {
     extraArgs: ["--runner", "opencode"],
@@ -625,6 +629,16 @@ test("OpenCode discards partial text only when a retry leads to a fresh complete
     error: { type: "provider.transport", message: "RAW_RETRY_DIAGNOSTIC" },
   };
   const complete = [start, answer, finish];
+
+  // The CLI hides reasoning, though reasoning alone makes a retry use a new assistant.
+  const recovered = run("review", {
+    ...options,
+    reasoningOnly: true,
+    retries: [{ position: "started" }],
+    restart: complete,
+  });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(JSON.parse(recovered.stdout).verdict, "clean");
   for (const restart of [
     complete,
     [retryFresh, ...complete],
@@ -645,6 +659,8 @@ test("OpenCode discards partial text only when a retry leads to a fresh complete
 
   for (const failure of [
     { retries: [], restart: complete },
+    { retries: [{ position: "started" }], restart: complete },
+    { reasoningOnly: true, retries: [], restart: complete },
     { tool: true, restart: complete },
     { restart: [] },
     { restart: [answer, finish] },

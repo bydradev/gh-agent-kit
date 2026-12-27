@@ -1157,7 +1157,7 @@ function opencodeMessage(output) {
   let textId;
   let text = "";
   let completed = false;
-  let awaitingFreshMessage = false;
+  let afterRetry = false;
   let lastRetry = 0;
   const seenMessages = new Set();
   const seenParts = new Set();
@@ -1178,16 +1178,27 @@ function opencodeMessage(output) {
       "OpenCode emitted an event outside the review step",
     );
     session = event.sessionID;
-    if (message === undefined || awaitingFreshMessage) {
+    // OpenCode reuses the assistant when a retry produced no output. It
+    // creates a fresh one after text or reasoning, which the CLI can hide.
+    if (messageId !== message) {
       requireCondition(
-        !seenMessages.has(messageId) && (stepStart || retry),
-        "OpenCode emitted an unexpected event while starting a review attempt",
+        (message === undefined || afterRetry) &&
+          !seenMessages.has(messageId) &&
+          (stepStart || retry),
+        "OpenCode emitted an event outside the review step",
       );
       seenMessages.add(messageId);
       message = messageId;
-      awaitingFreshMessage = false;
+      started = false;
+      textId = undefined;
+      text = "";
+    } else {
+      requireCondition(
+        !afterRetry || textId === undefined,
+        "OpenCode reused an assistant with text after a retry",
+      );
     }
-    requireCondition(messageId === message, "OpenCode emitted an event outside the review step");
+    afterRetry = retry;
     if (!retry) {
       requireCondition(
         part.sessionID === session &&
@@ -1221,14 +1232,6 @@ function opencodeMessage(output) {
         "OpenCode emitted an invalid or late retry event",
       );
       lastRetry = event.attempt;
-      // v2.5.1 keeps the assistant ID when retrying without output.
-      // After text it abandons that assistant and allocates a new ID.
-      if (textId !== undefined) {
-        awaitingFreshMessage = true;
-        started = false;
-        textId = undefined;
-        text = "";
-      }
     } else if (!started && stepStart) {
       started = true;
     } else if (started) {
