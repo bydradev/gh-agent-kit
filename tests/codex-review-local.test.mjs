@@ -578,8 +578,12 @@ test("base Project specifics skill links and explicit skills load committed refe
     join(repo, ".agents/skills/publication-check/references/policy.md"),
     "BASE_PUBLICATION_REFERENCE\n",
   );
-  writeFileSync(join(repo, ".agents/skills/publication-check/references/.gitkeep"), "");
-  writeFileSync(join(repo, ".agents/skills/publication-check/references/placeholder.md"), " \t\n");
+  const emptyReferences = [".gitkeep", "placeholder.md", "AGENTS.md", "SKILL.md"].map(
+    (name) => ".agents/skills/publication-check/references/" + name,
+  );
+  for (const filename of emptyReferences) {
+    writeFileSync(join(repo, filename), filename.endsWith(".gitkeep") ? "" : " \t\n");
+  }
   writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
   git("add", ".");
   git("commit", "-m", "Base with scoped guidance");
@@ -602,7 +606,7 @@ test("base Project specifics skill links and explicit skills load committed refe
   assert.doesNotMatch(rules, /HEAD_PUBLICATION_SKILL/);
   assert.ok(
     evidence(invocation().input).baseGuidance.every(
-      ({ filename }) => !filename.endsWith("/.gitkeep") && !filename.endsWith("/placeholder.md"),
+      ({ filename }) => !emptyReferences.includes(filename),
     ),
   );
 
@@ -702,6 +706,27 @@ test("titled and reference-style base skill links load while Markdown code examp
   const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
   for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("an empty scoped AGENTS.md makes coverage incomplete after ancillary traversal", (t) => {
+  const { repo, git, run } = fixture(t);
+  const references = ".agents/skills/local-review/references";
+  mkdirSync(join(repo, references));
+  writeFileSync(join(repo, references, "AGENTS.md"), " \t\n");
+  git("add", ".");
+  git("commit", "-m", "Base with an empty scoped rule");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, references, "reference.md"), "Supporting material\n");
+  git("add", ".");
+  git("commit", "-m", "Add supporting material under the empty rule");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /base review rule is empty or malformed/);
+  assert.equal(result.stdout, "");
 });
 
 test("an empty required base skill makes coverage incomplete", (t) => {

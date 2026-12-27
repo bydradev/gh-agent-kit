@@ -334,12 +334,8 @@ function baseGuidance(git, mode, base, explicitSkills) {
         const [, oid, source] = fields;
         if (!files.has(source)) {
           const content = git(["cat-file", "blob", oid]);
-          if (
-            skipEmptyAncillary &&
-            !content.trim() &&
-            !["SKILL.md", "AGENTS.md"].includes(path.posix.basename(source))
-          )
-            return [];
+          // Leave skipped files uncached so exact() can reject them as required guidance.
+          if (skipEmptyAncillary && !content.trim()) return [];
           requireCondition(!unsupportedText.test(content), "a base review rule is not plain text");
           const rules =
             source === scanSkill
