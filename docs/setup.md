@@ -707,17 +707,25 @@ same shell, keeping the trusted PATH in effect:
 "$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
 ```
 
-Both modes exit `0` for a completed run with no findings, `2` for
-findings and `3` when the run could not complete. Read stderr for a
-failure or the reasons for incomplete coverage. The diagnostic
-identifies missing evidence by type and by committed file when known. Each completed report includes the mode, resolved commit IDs,
+Check each exit status separately.
+
+| Exit | Meaning | Next step |
+| --- | --- | --- |
+| 0 | Clean for the supplied committed material | Check the independent review and other repository gates. |
+| 2 | Findings | Trace each finding, fix or refute it with evidence and repeat. |
+| 3 | Incomplete or failed | Resolve the diagnostic and rerun. Never substitute another review for a failed native check. |
+| 4 | Partial coverage | Address any findings and complete the supplemental review below. A partial report alone never clears the gate. |
+
+The command reports missing evidence and common CLI, authentication and
+service failures on stderr without echoing raw provider output.
+Each completed report includes the mode, resolved commit IDs,
 model, effort, round, covered files and findings. A follow-up requires
 the same resolved base and merge base. If either has moved, start a
 new round and reassess earlier findings using the new committed
 evidence. After committing fixes, rerun the applicable mode with
 `--previous "$review_dir/review-1.json"` (or the previous scan report for
-`scan`) and redirect to a new file. Each round reviews the full committed
-diff and can reassess earlier findings. Repeat local Codex rounds as needed.
+`scan`) and redirect to a new file. Each round rechecks the committed change.
+Repeat local Codex rounds as needed.
 Count only hosted review rounds toward the three-round escalation rule in
 [the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
 Remove the private reports and launcher when finished.
@@ -726,10 +734,51 @@ Add `--context <repo-relative-path>` for each supporting file the
 reviewer needs, such as an unchanged caller, test or configuration
 file. The command reads these files from the reviewed head and lists
 them in the report. If essential context is missing, the run is
-incomplete. Local review reads repository skills named by
-`KIT_REVIEW_SKILLS` in the committed base configuration, including
-committed text reference files inside each skill directory. Hosted
-repository variable overrides do not apply to the local command.
+incomplete. Files added with `--context` are head evidence only.
+
+Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
+setting. Hosted overrides do not apply locally. The runner also follows
+local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
+base `AGENTS.md` files under *Project specifics*. For required skills named
+in prose or only in hosted variables, supply each trusted base path with
+`--base-skill .agents/skills/acme-code-review/SKILL.md`. Check the list
+before running. Each selected skill includes its committed text references
+within that directory. Missing required skills block completion.
+
+The native review covers committed material. Give the independent
+fresh-eyes reviewer the operator request, issue criteria, proposed PR
+text, validation results and all outstanding findings. Require that
+reviewer to check the complete change against this evidence before
+opening the PR.
+
+When the scan finds candidates, a separate Codex session checks them
+against the same committed evidence. Inspect the retained findings and
+the reasons for exclusions. Incomplete verification blocks the scan.
+
+#### Supplemental coverage
+
+The runner splits large changes by path to keep each prompt within
+256 KiB, reserving 42 KiB for verification in scan mode. It checks the
+supported portions and lists any omitted evidence in `coverage` under
+`unreviewedPaths`, `unreviewedCommits` and `unreviewedPriorFindings`.
+Examples include binary assets, submodules and oversized individual
+patches. Multiple partitions always require a cross-partition review,
+even if every path was reviewed. The runner stops with exit 3 above
+2,048 paths or 32 partitions. Split such changes and rerun.
+
+For exit 4, use the report's base and head commits for all remaining work.
+
+1. Assign separate read-only reviewers for kit review and scan,
+   independent of fresh-eyes review. Apply the trusted base criteria to
+   every uncovered path, commit message and outstanding finding. Check
+   interactions across partitions and with the rest of the change.
+2. Verify scan candidates independently. Complete applicable checks such
+   as visual and privacy review of screenshots.
+3. Record the revisions, coverage, findings and evidence alongside the
+   native reports. Require complete, clean combined coverage. If any
+   part cannot be verified, stop and report the blocker.
+
+#### Data and access
 
 The command supplies the committed patch, selected supporting files,
 applicable base guidance, including the full applicable base
@@ -740,10 +789,6 @@ host configuration.
 The invocation uses a scratch working directory, read-only shell
 sandbox, ephemeral sessions and disabled user config, web search, hooks,
 shell tools and connectors. Host-level Codex policy can still apply.
-Coverage is limited to the supplied committed material. Binary and
-submodule changes and inputs that exceed the command's 256 KiB limit
-require manual review. Review context-dependent changes with the
-necessary surrounding code and validation evidence.
 
 The commands produce local reports and have no GitHub posting step.
 Keep scan findings private. Required hosted checks still apply and a

@@ -30,6 +30,11 @@ function fixture(t, { scanRuleDirectory = false } = {}) {
   git("config", "core.hooksPath", join(root, "no-hooks"));
   mkdirSync(join(repo, ".github"));
   mkdirSync(join(repo, ".agents/skills/review-guidelines"), { recursive: true });
+  mkdirSync(join(repo, ".agents/skills/github-security-scan"), { recursive: true });
+  writeFileSync(
+    join(repo, ".agents/skills/github-security-scan/SKILL.md"),
+    "Leave out, even when true:\n\n- BASE_SCAN_EXCLUSION\n\nFor each finding: provide evidence.\n",
+  );
   const scanRules = join(repo, ".github/security-review-instructions.md");
   if (scanRuleDirectory) {
     mkdirSync(scanRules);
@@ -70,23 +75,47 @@ const args = process.argv.slice(2);
 const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
 const scenario = JSON.parse(read("scenario.json"));
 const input = fs.readFileSync(0, "utf8");
-fs.writeFileSync(path.join(__dirname, "invocation.json"), JSON.stringify({
+const invocation = JSON.stringify({
   args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
   codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
-}));
-if (scenario.failure) {
-  console.error("RAW_CLI_DIAGNOSTIC");
+});
+fs.writeFileSync(path.join(__dirname, "invocation.json"), invocation);
+fs.appendFileSync(path.join(__dirname, "invocations.jsonl"), invocation + "\\n");
+const emit = (event) => console.log(JSON.stringify(event));
+const evidence = JSON.parse(input.split("\\n\\n").at(-1));
+const verification = Array.isArray(evidence.candidates);
+const diagnostic = verification ? scenario.verifyDiagnostic : scenario.diagnostic;
+if (diagnostic?.source === "stderr" || scenario.failure) {
+  console.error(diagnostic?.message ?? "RAW_CLI_DIAGNOSTIC");
   process.exit(17);
 }
-const emit = (event) => console.log(JSON.stringify(event));
 emit({ type: "thread.started", thread_id: "fixture" });
 emit({ type: "turn.started" });
 emit({ type: "item.completed", item: { id: "progress", type: "agent_message", phase: "commentary", text: "Reviewing changes" } });
 if (scenario.tool) emit({ type: "item.started", item: { id: "tool", type: "tool_call", tool: "exec" } });
-const evidence = JSON.parse(input.split("\\n\\n").at(-1));
-const response = scenario.response;
-response.reviewedCommits ??= evidence.commitMessages.map(({ oid }) => oid);
-response.findings = response.findings.map((finding) => ({ commit: null, ...finding }));
+if (diagnostic?.source === "jsonl") {
+  emit({ type: "turn.failed", error: { message: diagnostic.message } });
+  process.exit(diagnostic.exit ?? 17);
+}
+let response;
+if (verification) {
+  response = { verdicts: (scenario.verify ?? []).map(({ index, ...verdict }) => ({
+    id: evidence.candidates[index]?.id,
+    reason: "Fixture verification evidence.",
+    confidence: 9,
+    ...verdict,
+  })) };
+} else {
+  response = scenario.response;
+  response.reviewedPaths ??= evidence.changedPaths;
+  if (scenario.disposition) {
+    response.dispositions = evidence.previousFindings.map(({ id }) => ({
+      id, status: "fixed", reason: "Fixture disposition",
+    }));
+  }
+  response.reviewedCommits ??= evidence.commitMessages.map(({ oid }) => oid);
+  response.findings = response.findings.map((finding) => ({ commit: null, ...finding }));
+}
 const text = scenario.malformed ? "not JSON" : JSON.stringify(response);
 emit({ type: "item.completed", item: { id: "result", type: "agent_message", phase: "final_answer", text } });
 emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
@@ -97,22 +126,32 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
   function run(mode, options = {}) {
     const {
       failure,
+      disposition,
       tool,
       malformed,
+      diagnostic,
+      verify,
+      verifyDiagnostic,
       previous,
       revision = head,
       response,
       baseRef = base,
       context = [],
+      baseSkills = [],
       pathPrefix = "",
       apiKey = "",
     } = options;
+    rmSync(join(bin, "invocations.jsonl"), { force: true });
     writeFileSync(
       join(bin, "scenario.json"),
       JSON.stringify({
         failure,
+        disposition,
         tool,
         malformed,
+        diagnostic,
+        verify,
+        verifyDiagnostic,
         response: response ?? {
           reviewedPaths: ["sample.js"],
           findings: [],
@@ -131,6 +170,7 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
         "--head",
         revision,
         ...context.flatMap((filename) => ["--context", filename]),
+        ...baseSkills.flatMap((filename) => ["--base-skill", filename]),
         ...(previous ? ["--previous", previous] : []),
       ],
       {
@@ -148,6 +188,7 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
   }
 
   return {
+    git,
     repo,
     root,
     codexHome,
@@ -156,6 +197,11 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
     commit,
     run,
     invocation: () => JSON.parse(readFileSync(join(bin, "invocation.json"), "utf8")),
+    invocations: () =>
+      readFileSync(join(bin, "invocations.jsonl"), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
   };
 }
 
@@ -388,4 +434,325 @@ test("missing context diagnostics are bounded and shown as plain text", (t) => {
   result = run("review", { response });
   assert.equal(result.status, 3);
   assert.doesNotMatch(result.stderr, /Unsafe|\u001b/);
+});
+
+const autoCoverage = { findings: [], dispositions: [], limits: [] };
+
+function evidence(input) {
+  return JSON.parse(input.split("\n\n").at(-1));
+}
+
+test("large committed changes partition by complete file patch and require supplemental review", (t) => {
+  const { repo, git, run, invocations } = fixture(t);
+  const names = ["first.js", "second.js", "third.js"];
+  for (const name of names) writeFileSync(join(repo, name), ("// " + name + "\n").repeat(12_000));
+  git("add", ".");
+  git("commit", "-m", "Add three reviewable files");
+  const revision = git("rev-parse", "HEAD");
+
+  const result = run("review", { revision, response: autoCoverage });
+  assert.equal(result.status, 4, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.head, revision);
+  assert.equal(report.verdict, "partial");
+  assert.equal(report.coverage.crossPartitionReviewRequired, true);
+  assert.deepEqual(report.coverage.unreviewedPaths, []);
+  assert.deepEqual(report.coverage.reviewedPaths, report.coverage.changedPaths);
+  const calls = invocations();
+  assert.ok(calls.length > 1);
+  assert.deepEqual(
+    calls.flatMap(({ input }) => evidence(input).changedPaths),
+    report.coverage.changedPaths,
+  );
+  for (const { input } of calls) {
+    assert.ok(Buffer.byteLength(input) <= 256 * 1024);
+    for (const name of evidence(input).changedPaths.filter((name) => names.includes(name))) {
+      assert.equal(
+        evidence(input)
+          .patch.split("\n")
+          .filter((line) => line === "+// " + name).length,
+        12_000,
+      );
+    }
+  }
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, result.stdout);
+  const repeated = run("review", { revision, previous, response: autoCoverage });
+  assert.equal(repeated.status, 4, repeated.stderr);
+  assert.equal(JSON.parse(repeated.stdout).round, 2);
+  assert.equal(JSON.parse(repeated.stdout).coverage.crossPartitionReviewRequired, true);
+});
+
+test("unsupported files report exact reasons while supported files and commits still get reviewed", (t) => {
+  const { repo, git, head, run, invocations } = fixture(t);
+  writeFileSync(join(repo, "artifact.bin"), Buffer.from([0, 1, 2]));
+  writeFileSync(join(repo, "huge.js"), ("// " + "a".repeat(50) + "\n").repeat(8_000));
+  writeFileSync(join(repo, "nontext.js"), "// control \u001b content\n");
+  git("add", ".");
+  git("update-index", "--add", "--cacheinfo", "160000," + head + ",vendor");
+  git("commit", "-m", "Add files the runner cannot review");
+  const revision = git("rev-parse", "HEAD");
+
+  const result = run("review", { revision, response: autoCoverage });
+  assert.equal(result.status, 4, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.head, revision);
+  assert.equal(report.verdict, "partial");
+  assert.deepEqual(report.coverage.reviewedPaths, ["sample.js"]);
+  assert.deepEqual(report.coverage.reviewedCommits, [revision, head]);
+  assert.deepEqual(report.coverage.unreviewedPaths, [
+    { path: "artifact.bin", reason: "binary" },
+    { path: "huge.js", reason: "oversized" },
+    { path: "nontext.js", reason: "unsupported_text" },
+    { path: "vendor", reason: "submodule" },
+  ]);
+  assert.deepEqual(
+    invocations().flatMap(({ input }) => evidence(input).changedPaths),
+    ["sample.js"],
+  );
+});
+
+test("partitioned follow-up keeps the previous ID on its changed path", (t) => {
+  const { repo, git, run, invocations } = fixture(t);
+  const first = run("review", {
+    response: {
+      reviewedPaths: ["sample.js"],
+      dispositions: [],
+      limits: [],
+      findings: [
+        {
+          path: "sample.js",
+          line: 1,
+          severity: "medium",
+          title: "Fixture finding",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const [{ id }] = JSON.parse(first.stdout).findings;
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  for (const name of ["a.txt", "b.txt"]) {
+    writeFileSync(join(repo, name), (name + "\n").repeat(22_000));
+  }
+  git("add", "a.txt", "b.txt");
+  git("commit", "-m", "Add separate large changes");
+  const result = run("review", {
+    revision: git("rev-parse", "HEAD"),
+    previous,
+    response: autoCoverage,
+    disposition: true,
+  });
+  assert.equal(result.status, 4, result.stderr);
+  const calls = invocations().map(({ input }) => evidence(input));
+  assert.deepEqual(
+    calls.flatMap(({ previousFindings }) => previousFindings.map(({ id }) => id)),
+    [id],
+  );
+  assert.ok(
+    calls
+      .find(({ previousFindings }) => previousFindings.length)
+      .changedPaths.includes("sample.js"),
+  );
+  assert.deepEqual(JSON.parse(result.stdout).dispositions, [
+    { id, status: "fixed", reason: "Fixture disposition" },
+  ]);
+});
+
+test("base Project specifics skill links and explicit skills load committed references", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  mkdirSync(join(repo, ".agents/skills/publication-check/references"), { recursive: true });
+  writeFileSync(
+    join(repo, "src/AGENTS.md"),
+    "## Project specifics\n\nRead [publication](../.agents/skills/publication-check/SKILL.md#review).\n",
+  );
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/SKILL.md"),
+    "BASE_PUBLICATION_SKILL\n",
+  );
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/references/policy.md"),
+    "BASE_PUBLICATION_REFERENCE\n",
+  );
+  writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Base with scoped guidance");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/index.js"), "export const value = 2;\n");
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/SKILL.md"),
+    "HEAD_PUBLICATION_SKILL\n",
+  );
+  git("add", ".");
+  git("commit", "-m", "Change scoped code and review skill");
+  const revision = git("rev-parse", "HEAD");
+  const result = run("review", { baseRef, revision, response: autoCoverage });
+  assert.equal(result.status, 0, result.stderr);
+  const rules = evidence(invocation().input)
+    .baseGuidance.map(({ text }) => text)
+    .join("\n");
+  assert.match(rules, /BASE_PUBLICATION_SKILL/);
+  assert.match(rules, /BASE_PUBLICATION_REFERENCE/);
+  assert.doesNotMatch(rules, /HEAD_PUBLICATION_SKILL/);
+
+  const explicit = run("scan", {
+    baseRef,
+    revision,
+    response: autoCoverage,
+    baseSkills: [".agents/skills/local-review/SKILL.md"],
+  });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.match(invocation().input, /BASE_CUSTOM_RULE/);
+});
+
+test("a required linked skill missing from the base makes coverage incomplete", (t) => {
+  const { repo, git, run } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  writeFileSync(
+    join(repo, "src/AGENTS.md"),
+    "## Project specifics\n\nFollow [publication](../.agents/skills/missing/SKILL.md).\n",
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a missing rule");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Add scoped code");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /required review skill is missing from the base/);
+  assert.equal(result.stdout, "");
+});
+
+const candidate = {
+  path: "sample.js",
+  line: 1,
+  severity: "high",
+  title: "Fixture candidate",
+  description: "Fixture candidate evidence with $candidate-data.",
+  previousId: null,
+};
+
+function candidateResponse(findings = [candidate], dispositions = []) {
+  return { reviewedPaths: ["sample.js"], findings, dispositions, limits: [] };
+}
+
+test("scan verifies candidates in a fresh session and records excluded evidence", (t) => {
+  const { run, invocation, invocations } = fixture(t);
+  assert.equal(run("scan").status, 0);
+  assert.equal(invocations().length, 1);
+  assert.equal(run("review", { response: candidateResponse() }).status, 2);
+  assert.equal(invocations().length, 1);
+
+  const second = { ...candidate, title: "Second fixture candidate" };
+  const result = run("scan", {
+    response: candidateResponse([candidate, second]),
+    verify: [
+      { index: 1, verdict: "exclude", reason: "Fixture mitigation evidence." },
+      { index: 0, verdict: "keep" },
+    ],
+  });
+  assert.equal(result.status, 2, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const call = invocation();
+  assert.equal(invocations().length, 2);
+  assert.ok(call.args.includes("--ephemeral"));
+  assert.ok(!call.args.includes("resume"));
+  assert.match(call.input, /BASE_SCAN_RULE/);
+  assert.doesNotMatch(call.input, /\$candidate-data/);
+  const evidence = JSON.parse(call.input.split("\n\n").at(-1));
+  assert.equal(evidence.candidates[0].description, candidate.description);
+  assert.deepEqual(report.findings, [evidence.candidates[0]]);
+  assert.deepEqual(report.excludedFindings, [
+    { finding: evidence.candidates[1], reason: "Fixture mitigation evidence." },
+  ]);
+});
+
+test("a verified exclusion refutes a remaining finding and the report can be reused", (t) => {
+  const { root, run } = fixture(t);
+  const first = run("scan", {
+    response: candidateResponse(),
+    verify: [{ index: 0, verdict: "keep" }],
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const id = JSON.parse(first.stdout).findings[0].id;
+  const previous = join(root, "previous-scan.json");
+  writeFileSync(previous, first.stdout);
+  const second = run("scan", {
+    previous,
+    response: candidateResponse(
+      [{ ...candidate, previousId: id }],
+      [{ id, status: "remaining", reason: "Fixture scan evidence." }],
+    ),
+    verify: [{ index: 0, verdict: "exclude", reason: "Fixture mitigation evidence." }],
+  });
+  assert.equal(second.status, 0, second.stderr);
+  const report = JSON.parse(second.stdout);
+  assert.equal(report.verdict, "clean");
+  assert.deepEqual(report.findings, []);
+  assert.equal(report.excludedFindings[0].finding.id, id);
+  assert.deepEqual(report.dispositions, [
+    { id, status: "refuted", reason: "Fixture mitigation evidence." },
+  ]);
+  writeFileSync(previous, second.stdout);
+  const third = run("scan", { previous });
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(JSON.parse(third.stdout).round, 3);
+});
+
+test("missing, ambiguous and unconfident scan verification never emits a completed report", (t) => {
+  const { run } = fixture(t);
+  const verdict = { index: 0, verdict: "exclude" };
+  for (const verify of [
+    [],
+    [verdict, verdict],
+    [{ ...verdict, id: "0".repeat(64) }],
+    [{ ...verdict, confidence: 7 }],
+    [{ ...verdict, verdict: "incomplete", reason: "RAW_VERIFICATION_DETAIL" }],
+    [{ ...verdict, reason: "" }],
+  ]) {
+    const result = run("scan", { response: candidateResponse(), verify });
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /scan verification/);
+    assert.doesNotMatch(result.stderr, /RAW_VERIFICATION_DETAIL/);
+  }
+  const failed = run("scan", {
+    response: candidateResponse(),
+    verifyDiagnostic: { source: "jsonl", message: "RAW_VERIFICATION_DETAIL" },
+  });
+  assert.equal(failed.status, 3, failed.stderr);
+  assert.equal(failed.stdout, "");
+  assert.match(failed.stderr, /scan verification could not complete/);
+  assert.doesNotMatch(failed.stderr, /RAW_VERIFICATION_DETAIL/);
+});
+
+test("Codex CLI failures provide actionable categories without raw stderr or JSONL", (t) => {
+  const { run } = fixture(t);
+  for (const [diagnostic, expected] of [
+    [{ source: "stderr", message: "unexpected argument '--ephemeral'" }, /compatible Codex CLI/],
+    [{ source: "stderr", message: "unexpected status 401 Unauthorized" }, /saved sign-in/],
+    [{ source: "jsonl", message: "invalid_api_key", exit: 0 }, /saved sign-in/],
+    [{ source: "jsonl", message: "unexpected status 429 Too Many Requests" }, /check model access/],
+    [{ source: "stderr", message: "failed without a recognized cause" }, /exited unsuccessfully/],
+  ]) {
+    const result = run("review", {
+      diagnostic: { ...diagnostic, message: `${diagnostic.message} RAW_CLI_DIAGNOSTIC` },
+    });
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, expected);
+    assert.doesNotMatch(
+      result.stderr,
+      /RAW_CLI_DIAGNOSTIC|--ephemeral|invalid_api_key|Too Many Requests/,
+    );
+  }
 });
