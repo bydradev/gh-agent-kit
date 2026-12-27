@@ -314,7 +314,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
         const failed = step(name);
         if (failed) return failed;
       }
-      const oc = { OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" };
+      const oc = { AGENT_KIT_OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" };
       let failed =
         step("Run the scan on OpenCode", { ...oc, ...scanResult, SCHEMA: path.join(temp, "scan-schema.json") }) ??
         step("Collect the scan's candidate findings", scanResult);
@@ -462,7 +462,7 @@ function normalArgs(call) {
 const normalSettings = (s) =>
   JSON.parse(JSON.stringify(s).replace(/Read\(\/\/[^"]*\/\.git\/\*\*\)/, "Read(<checkout>/.git/**)"));
 // The variables a CLI run gets that change what it does.
-const CLI_VARS = /^(ANTHROPIC_|CLAUDE_CODE_|DISABLE_AUTOUPDATER$|ENABLE_TOOL_SEARCH$|OPENCODE_)/;
+const CLI_VARS = /^(AGENT_KIT_OPENCODE_|ANTHROPIC_|CLAUDE_CODE_|DISABLE_AUTOUPDATER$|ENABLE_TOOL_SEARCH$|OPENCODE_)/;
 const cliVars = (env) =>
   Object.fromEntries(
     Object.entries(env)
@@ -748,6 +748,13 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   const run = fx.opencode.calls().find((c) => c.command === "run");
   assert.equal(run.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
   const config = ocConfig(run);
+  // The key goes to the run alone, under the kit's own name.
+  assert.equal(run.env.AGENT_KIT_OPENCODE_API_KEY, "ok");
+  assert.equal(config.providers["opencode-go"].settings.apiKey, "{env:AGENT_KIT_OPENCODE_API_KEY}");
+  for (const c of fx.opencode.calls()) {
+    assert.ok(!("OPENCODE_API_KEY" in c.env), c.command);
+    if (c.command !== "run") assert.ok(!("AGENT_KIT_OPENCODE_API_KEY" in c.env), c.command);
+  }
   assert.equal(config.update, "disable");
   assert.deepEqual(config.plugins, []);
   assert.equal(run.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, "1");
@@ -767,7 +774,7 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   ]);
   const listing = fx.opencode.calls().find((c) => c.command === "serve");
   assert.deepEqual(ocConfig(listing), {
-    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+    providers: { "opencode-go": { settings: { apiKey: "model-list-only" } } },
   });
   assert.match(listing.env.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
   assert.ok(!l.stdout.includes(listing.env.OPENCODE_SERVER_PASSWORD));

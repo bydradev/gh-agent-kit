@@ -213,7 +213,9 @@ function run(
     RUNNER_TEMP: temp,
     RESULT: path.join(temp, "opencode-events.jsonl"),
     GITHUB_WORKSPACE: dir,
-    OPENCODE_API_KEY: key,
+    AGENT_KIT_OPENCODE_API_KEY: key,
+    // A runner's own variable, which must not reach the CLI.
+    OPENCODE_API_KEY: "ambient",
     ALLOWED: allowed,
     MCP_CONFIG: JSON.stringify(mcp),
     KIT_TRIAGE_MODEL: model,
@@ -242,8 +244,12 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
     title: { model: "opencode-go/glm-5.3-flash" },
   });
   // The key reaches OpenCode by its environment, never in the configuration.
-  assert.equal(r.env.OPENCODE_API_KEY, "ok");
-  assert.equal(r.config.providers["opencode-go"].settings.apiKey, "{env:OPENCODE_API_KEY}");
+  assert.equal(r.env.AGENT_KIT_OPENCODE_API_KEY, "ok");
+  assert.equal(r.env.OPENCODE_API_KEY, undefined);
+  // Listing models needs no key, so the server is given none.
+  for (const name of ["OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"])
+    assert.equal(r.modelsEnv[name], undefined, name);
+  assert.equal(r.config.providers["opencode-go"].settings.apiKey, "{env:AGENT_KIT_OPENCODE_API_KEY}");
   // 10 minutes for the response headers, not 1.19.3's 5 (#198).
   assert.equal(r.config.providers["opencode-go"].settings.headerTimeout, 600000);
   assert.doesNotMatch(r.env.OPENCODE_CONFIG_CONTENT, /"ok"/);
@@ -273,7 +279,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model an
   assert.match(r.stdout, /^result: Triaged\.$/m);
   assert.deepEqual(r.modelsArgs, ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"]);
   assert.deepEqual(r.modelsConfig, {
-    providers: { "opencode-go": { settings: { apiKey: "{env:OPENCODE_API_KEY}" } } },
+    providers: { "opencode-go": { settings: { apiKey: "model-list-only" } } },
   });
   assert.equal(r.modelsEnv.HOME, home);
   assert.match(r.modelsEnv.OPENCODE_SERVER_PASSWORD, /^[0-9a-f]{64}$/);
@@ -397,11 +403,11 @@ test("issue-triage.yml, Run the triage on OpenCode: the MCP server starts with i
   // environment.
   const started = spawnSync(command[0], command.slice(1), {
     encoding: "utf8",
-    env: { ...process.env, OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" },
+    env: { ...process.env, AGENT_KIT_OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" },
   });
   assert.equal(started.status, 0, started.stderr);
   const env = JSON.parse(started.stdout);
-  assert.equal(env.OPENCODE_API_KEY, undefined);
+  assert.equal(env.AGENT_KIT_OPENCODE_API_KEY, undefined);
   assert.equal(env.GH_TOKEN, undefined);
   assert.deepEqual(ownEnvNames(env), [
     "GH_TOKEN_FILE",

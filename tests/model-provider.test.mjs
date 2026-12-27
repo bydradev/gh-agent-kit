@@ -17,6 +17,7 @@ const JOBS = [
     file: "pr-review.yml",
     settings: "Read the review settings",
     runs: ["Run the review"],
+    opencodeRuns: ["Run the review on OpenCode"],
     provider: "KIT_REVIEW_PROVIDER",
     model: "KIT_REVIEW_MODEL",
     effort: "KIT_REVIEW_EFFORT",
@@ -28,6 +29,7 @@ const JOBS = [
     file: "security-scan.yml",
     settings: "Read the scan settings",
     runs: ["Run the scan", "Verify the candidate findings"],
+    opencodeRuns: ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"],
     provider: "KIT_SECURITY_PROVIDER",
     model: "KIT_SECURITY_MODEL",
     effort: "KIT_SECURITY_EFFORT",
@@ -41,6 +43,7 @@ const JOBS = [
     file: "issue-triage.yml",
     settings: "Read the triage settings",
     runs: ["Run the triage"],
+    opencodeRuns: ["Run the triage on OpenCode"],
     provider: "KIT_TRIAGE_PROVIDER",
     model: "KIT_TRIAGE_MODEL",
     effort: "KIT_TRIAGE_EFFORT",
@@ -115,6 +118,18 @@ for (const job of JOBS) {
       for (const key of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY"]) {
         assert.ok(block.includes(`${key}: \${{ secrets.${key} }}`), `${name} maps ${key}`);
       }
+    }
+  });
+
+  test(`${job.file}: every OpenCode step maps the Go key under the kit's own name`, () => {
+    const lines = fs.readFileSync(path.join(root, ".github/workflows", job.file), "utf8").split("\n");
+    for (const name of job.opencodeRuns) {
+      const start = lines.findIndex((l) => l.trim() === `- name: ${name}` || l.trim() === `name: ${name}`);
+      assert.notEqual(start, -1, name);
+      const run = lines.findIndex((l, i) => i > start && /^\s+run: \|$/.test(l));
+      const block = lines.slice(start, run).map((l) => l.trim());
+      assert.ok(block.includes("AGENT_KIT_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}"), name);
+      assert.ok(!block.some((l) => l.startsWith("OPENCODE_API_KEY:")), name);
     }
   });
 
