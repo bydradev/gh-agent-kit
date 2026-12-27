@@ -2,10 +2,10 @@
 // The security scan run from a local checkout, outside GitHub Actions, with
 // the security-scan workflow's skill, rules, limits and two passes, and no
 // GitHub writes. It needs Node, git 2.41 or later, and the CLI the kit pins
-// (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
-// request, the repository's variables or its default branch, and to post.
-// OpenAI hosted scans have no local stand-in. For pre-PR review with Codex,
-// see "Local pre-PR review and scan with Codex" in the kit's setup guide.
+// (Claude Code, or OpenCode on the opencode runner) for CLI providers. For
+// OpenAI it runs the verified default branch's Responses API client with the
+// operator-designated OPENAI_API_KEY. gh reads the
+// pull request, repository variables and default branch, and posts results.
 //
 // Run it as the default branch's copy, written outside the checkout: a
 // head can change the copy in the checkout, and any writer can change the
@@ -78,6 +78,7 @@ export const COMMENT_MARKER = "<!-- security-scan-local -->";
 const SETTINGS_FILE = ".github/gh-agent-kit.yml";
 const WORKFLOW_FILE = ".github/workflows/security-scan.yml";
 const SELF = ".github/scripts/security-scan-local.mjs";
+const OPENAI_RUNNER = ".github/scripts/openai-runner.mjs";
 
 // A scan that did not complete, with the reason it prints.
 export class Incomplete extends Error {}
@@ -487,15 +488,14 @@ const tool = (name) => (found[name] ??= which(name) ?? `${name}-not-found-outsid
 const configHooks = new Set();
 
 // The environment git and gh get: the user's, with PATH as childPath gives
-// it, without the model's credentials (ANTHROPIC_*, OPENCODE_* and
-// CLAUDE_CODE_*), which neither needs, and with the settings of GIT_SAFE
+// it, without model credentials, which neither needs, and with the settings of GIT_SAFE
 // and hook.<name>.enabled false for each hook the configuration defines,
 // added after any configuration the user's environment passes
 // (GIT_CONFIG_COUNT), so that the git gh runs gets them too, and a name
 // holding any character goes through whole. The GitHub tokens stay: gh
 // reads them, and a credential helper git runs for a fetch (gh's, for one)
 // may too.
-const MODEL_CREDENTIALS = /^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/;
+const MODEL_CREDENTIALS = /^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_|OPENAI_|CODEX_)/;
 const toolEnv = (env = process.env) => {
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => !MODEL_CREDENTIALS.test(k)));
   out.PATH = childPath(env.PATH ?? "");
@@ -766,6 +766,12 @@ const lsTree = (run, rev, paths = []) =>
       return { mode, type, oid, path: e.slice(tab + 1) };
     });
 
+const regularBlob = (run, rev, file) =>
+  lsTree(run, rev, [file]).find(
+    (entry) =>
+      entry.path === file && entry.type === "blob" && ["100644", "100755"].includes(entry.mode),
+  );
+
 // The name fold: canonical decomposition, then lower, upper and lower case
 // (Unicode's full case mappings, which take "ß" and "ẞ" to "ss", "ſ" to
 // "s" and "ﬆ" to "st"), decomposed again. Checked against APFS on
@@ -792,10 +798,8 @@ const OPENCODE = [".opencode", "opencode.json", "opencode.jsonc"];
 // The names removed in every directory, but an AGENTS.md the base owns.
 const EVERY_DIR = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".claude"];
 const INSTRUCTIONS = ".github/security-review-instructions.md";
-const SKILLS = [
-  ".agents/skills/github-security-scan/SKILL.md",
-  ".agents/skills/review-guidelines/SKILL.md",
-];
+const SCAN_SKILL = ".agents/skills/github-security-scan/SKILL.md";
+const SKILLS = [SCAN_SKILL, ".agents/skills/review-guidelines/SKILL.md"];
 const named = (names, name) => names.some((n) => fold(n) === fold(name));
 
 // The base's rule files: the instructions file and the two skills where the
@@ -2333,19 +2337,12 @@ function homeHoldsInstructions(env) {
 // check at all; it catches launching another copy by mistake. Launching the
 // default branch's copy is how the guide and --help say to run it.
 const isSelf = (run, rev) => {
-  const entry = lsTree(run, rev, [SELF])[0];
-  return (
-    entry?.type === "blob" &&
-    sha256(run(["cat-file", "blob", entry.oid], { raw: true })) ===
-      sha256(fs.readFileSync(fileURLToPath(import.meta.url)))
-  );
+  return selfAt(run, rev) === sha256(fs.readFileSync(fileURLToPath(import.meta.url)));
 };
 // The SELF blob's SHA-256 at a revision, or null when it holds none.
 const selfAt = (run, rev) => {
-  const entry = lsTree(run, rev, [SELF])[0];
-  return entry?.type === "blob"
-    ? sha256(run(["cat-file", "blob", entry.oid], { raw: true }))
-    : null;
+  const entry = regularBlob(run, rev, SELF);
+  return entry ? sha256(run(["cat-file", "blob", entry.oid], { raw: true })) : null;
 };
 // A word for a POSIX shell: in single quotes, each ' in it written '\''. A
 // branch name may hold $, `, ", ', #, &, ; and the like (git
@@ -2526,6 +2523,201 @@ export function scrubLocalPaths(value, paths) {
     );
   return value;
 }
+
+function readOpenAIRunner(run, commit) {
+  const entry = regularBlob(run, commit, OPENAI_RUNNER);
+  const blob = entry && run(["cat-file", "blob", entry.oid], { raw: true });
+  if (!blob?.length)
+    fail(`could not load ${OPENAI_RUNNER} as a nonempty regular file from the default branch`);
+  return blob;
+}
+
+// The hosted OpenAI scan classifies the Responses runner by exit status.
+// Its raw logs, errors and answer text are never relayed by this command.
+const OPENAI_CAUSES = {
+  10: "key or credit",
+  11: "rate limit",
+  12: "provider overload or server error",
+  13: "turn limit",
+  14: "time budget",
+  15: "runner shutdown or cancel",
+};
+
+// The verified runner prints fixed guidance and its cause on one line.
+// Only reproduce a known literal, even if stderr contains other text.
+const OPENAI_HINTS = [
+  "Set KIT_SECURITY_MODEL to a valid OpenAI model ID",
+  "Set KIT_SECURITY_EFFORT to low, medium, high, xhigh or max",
+  "Check that KIT_SECURITY_MODEL names a Responses API model available to the project for OPENAI_API_KEY",
+  "Choose a KIT_SECURITY_EFFORT value supported by the Responses API model in KIT_SECURITY_MODEL",
+  "Check that the Responses API model in KIT_SECURITY_MODEL supports function calling and strict structured outputs",
+  "OpenAI rejected a kit schema. Check the kit schema and whether KIT_SECURITY_MODEL supports function calling and strict structured outputs",
+  "Check KIT_SECURITY_MODEL and KIT_SECURITY_EFFORT against the Responses API model's supported settings",
+];
+const OPENAI_DIAGNOSTIC_LIMIT = 4096;
+
+async function runOpenAI({ runner, checkout, temp, input, settings, keys, text, schema, phase }) {
+  if (!keys.OPENAI_API_KEY) fail("KIT_SECURITY_PROVIDER is openai but OPENAI_API_KEY is not set");
+  const out = path.join(temp, `${phase}-result.json`);
+  fs.writeFileSync(path.join(temp, `${phase}-schema.json`), JSON.stringify(schema), {
+    mode: 0o600,
+  });
+  const child = spawn(process.execPath, [runner, phase], {
+    cwd: checkout,
+    stdio: ["ignore", "ignore", "pipe"],
+    env: {
+      OPENAI_API_KEY: keys.OPENAI_API_KEY,
+      GITHUB_WORKSPACE: checkout,
+      RUNNER_TEMP: temp,
+      SCAN_INPUT: input,
+      SCAN_ALLOWED: ALLOWED,
+      PROMPT: text,
+      RESULT: out,
+      KIT_SECURITY_MODEL: settings.model,
+      KIT_SECURITY_EFFORT: settings.effort,
+      KIT_SECURITY_MAX_TURNS: String(settings.maxTurns),
+      KIT_SECURITY_TIMEOUT_MINUTES: String(settings.timeoutMinutes),
+    },
+  });
+  children.add(child);
+  let diagnostic = Buffer.alloc(0);
+  child.stderr.on("data", (chunk) => {
+    if (diagnostic)
+      diagnostic =
+        diagnostic.length + chunk.length <= OPENAI_DIAGNOSTIC_LIMIT
+          ? Buffer.concat([diagnostic, chunk])
+          : null;
+  });
+  const status = await new Promise((resolve) => {
+    let timer;
+    child.stderr.on("error", () => {
+      diagnostic = null;
+    });
+    child.once("error", () => resolve(1));
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve(exitStatus(code, signal));
+    });
+    // Do not wait indefinitely for a descendant to close the stderr pipe.
+    child.once("exit", (code, signal) => {
+      timer = setTimeout(() => {
+        diagnostic = null;
+        child.stderr.destroy();
+        resolve(exitStatus(code, signal));
+      }, STDERR_GRACE_MS);
+    });
+  });
+  children.delete(child);
+  if (status !== 0) {
+    const lines =
+      status === 1 && diagnostic ? diagnostic.toString("utf8").split("\n").slice(0, -1) : [];
+    const hints = OPENAI_HINTS.filter((hint) => lines.includes(hint + "; cause: other"));
+    const guidance = hints.length === 1 ? ". " + hints[0] : "";
+    fail(
+      `the OpenAI ${phase} run failed (exit status ${status}); cause: ${OPENAI_CAUSES[status] ?? "other"}${guidance}`,
+    );
+  }
+  let result;
+  try {
+    const stat = fs.lstatSync(out);
+    // The client bounds the answer at 64 KiB before wrapping it in the result.
+    if (stat.isFile() && stat.size <= 128 * 1024) result = JSON.parse(fs.readFileSync(out, "utf8"));
+  } catch {
+    // No usable result. Leave file and parser error text private.
+  }
+  if (
+    result?.type !== "result" ||
+    result.subtype !== "success" ||
+    result.is_error !== false ||
+    !fits(result.structured_output, schema)
+  )
+    fail(`the OpenAI ${phase} run produced no successful structured result; cause: other`);
+  return { structured_output: result.structured_output };
+}
+
+function selectCli({ run, base, opts, cwd, work, env, settings, ineligible }) {
+  // The CLI, against the base's pins.
+  const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
+  const pins =
+    workflowEntry?.type === "blob" ? readPins(run(["cat-file", "blob", workflowEntry.oid])) : {};
+  const cliName = settings.runner === "opencode" ? "opencode" : "claude";
+  const cli = opts[cliName] ? path.resolve(cwd, opts[cliName]) : which(cliName);
+  if (!cli || !fs.existsSync(cli))
+    fail(
+      `no ${cliName} CLI found on PATH outside this repository; install the version the kit pins or pass --${cliName}`,
+    );
+  if (isUntrusted(cli))
+    fail(
+      `--${cliName} names a file in this repository or the scan's working directory, which the head may have written; name one outside it`,
+    );
+  // Nothing above the checkout that either CLI would load, and no
+  // managed configuration it would apply.
+  refuseAbove(work, "where the CLI would load", env);
+  if (settings.runner === "claude-code") {
+    const managed = managedConfig(process.platform, env.SECURITY_SCAN_MANAGED_DIRS ?? "");
+    if (managed.length) {
+      warn(
+        `Claude Code's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
+      );
+      ineligible.push(
+        `Claude Code's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
+      );
+    }
+  }
+  if (settings.runner === "opencode") {
+    const managed = managedOpenCodeConfig(
+      process.platform,
+      env.SECURITY_SCAN_OPENCODE_MANAGED_DIRS ?? "",
+      (() => {
+        try {
+          return os.userInfo().username;
+        } catch {
+          return "";
+        }
+      })(),
+    );
+    if (managed.length) {
+      warn(
+        `OpenCode's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
+      );
+      ineligible.push(
+        `OpenCode's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
+      );
+    }
+  }
+  // In the scan's own home, not in the user's checkout, where a CLI
+  // would find the head's configuration.
+  const versionEnv = modelEnv(work, {
+    DISABLE_AUTOUPDATER: "1",
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+  });
+  const versionRun = spawnSync(cli, ["--version"], {
+    cwd: versionEnv.HOME,
+    env: versionEnv,
+    encoding: "utf8",
+  });
+  const cliCheck = checkCli({
+    runner: settings.runner,
+    cli,
+    pin: pins[settings.runner] ?? null,
+    platform: `${process.platform}-${process.arch}`,
+    versionText: `${versionRun.stdout ?? ""}`,
+    allowUnpinned: !!opts["allow-unpinned"],
+  });
+  ineligible.push(...cliCheck.ineligible.map((p) => `--allow-unpinned: ${p}`));
+  const info = {
+    name: settings.runner === "opencode" ? "OpenCode" : "Claude Code",
+    version: cliCheck.version,
+    pinned: cliCheck.pinned,
+    checksum: cliCheck.checksum,
+    platform: `${process.platform}-${process.arch}`,
+  };
+  say(
+    `${info.name} ${cliCheck.version ?? "(unknown version)"}; the kit pins ${cliCheck.pinned ?? "none"}; checksum: ${cliCheck.checksum}`,
+  );
+  return { cli, info };
+}
+
 // sleep is the waits' timer: a test's stand-in, never an option of the
 // command, which waits as the workflow waits.
 export async function scan(
@@ -2751,7 +2943,6 @@ export async function scan(
     const { vars, why } = info ? readVariables(repo, info.ownerType) : { vars: null, why: infoWhy };
     if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
     const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
-    const configuredProvider = raw.KIT_SECURITY_PROVIDER.value;
     const overrides = {
       provider: "KIT_SECURITY_PROVIDER",
       runner: "KIT_SECURITY_RUNNER",
@@ -2765,10 +2956,9 @@ export async function scan(
         ineligible.push(`--${flag} overrides ${name}`);
       }
     const { settings, warnings } = checkScanSettings(raw);
-    if (configuredProvider === "openai" || settings.provider === "openai")
-      fail(
-        "OpenAI hosted scans have no local stand-in. For a pre-PR scan, use codex-review-local.mjs scan",
-      );
+    const openai = settings.provider === "openai";
+    if (openai && typeof path.matchesGlob !== "function")
+      fail("the local OpenAI scan needs Node with path.matchesGlob; use Node 24 or later");
     for (const w of warnings) warn(w);
     if (settings.mode !== "push" && settings.mode !== "open")
       ineligible.push(
@@ -2798,86 +2988,33 @@ export async function scan(
       command_sha256: sha256(self),
       command_is_default_copy: isDefaultCopy,
     };
-    // The CLI, against the base's pins.
-    const workflowEntry = lsTree(run, base, [WORKFLOW_FILE])[0];
-    const pins =
-      workflowEntry?.type === "blob" ? readPins(run(["cat-file", "blob", workflowEntry.oid])) : {};
-    const cliName = settings.runner === "opencode" ? "opencode" : "claude";
-    const cli = opts[cliName] ? path.resolve(cwd, opts[cliName]) : which(cliName);
-    if (!cli || !fs.existsSync(cli))
-      fail(
-        `no ${cliName} CLI found on PATH outside this repository; install the version the kit pins or pass --${cliName}`,
-      );
-    if (isUntrusted(cli))
-      fail(
-        `--${cliName} names a file in this repository or the scan's working directory, which the head may have written; name one outside it`,
-      );
-    // Nothing above the checkout that either CLI would load, and no
-    // managed configuration it would apply.
-    const checkout = path.join(work, "checkout");
-    refuseAbove(work, "where the CLI would load", env);
-    if (settings.runner === "claude-code") {
-      const managed = managedConfig(process.platform, env.SECURITY_SCAN_MANAGED_DIRS ?? "");
-      if (managed.length) {
-        warn(
-          `Claude Code's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
+    // Responses requires disjoint canonical paths for its workspace and inputs.
+    const workPath = openai ? fs.realpathSync(work) : work;
+    const checkout = path.join(workPath, "checkout");
+    let cli;
+    let runner;
+    const temp = openai ? path.join(workPath, "responses") : work;
+    if (openai) {
+      const { tip, why: tipWhy } = readDefaultBranchTip(repo);
+      if (!tip) fail(`${tipWhy}, so the OpenAI runner cannot be trusted`);
+      if (tip.name !== defaultBranch || tip.oid !== defaultCommit)
+        fail(
+          `origin/${defaultBranch} here does not match GitHub's default branch ${tip.name} at ${tip.oid}: fetch the current default branch and scan again`,
         );
-        ineligible.push(
-          `Claude Code's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
-        );
-      }
+      const blob = readOpenAIRunner(run, defaultCommit);
+      const skill = regularBlob(run, base, SCAN_SKILL);
+      if (!skill || !run(["cat-file", "blob", skill.oid]).trim())
+        fail(`could not load ${SCAN_SKILL} as a nonempty regular file from the base`);
+      fs.mkdirSync(temp, { mode: 0o700 });
+      runner = path.join(temp, "openai-runner.mjs");
+      fs.writeFileSync(runner, blob, { mode: 0o600, flag: "wx" });
+      result.kit.openai_runner_sha256 = sha256(blob);
+      say(`OpenAI Responses runner SHA-256: ${result.kit.openai_runner_sha256} (default branch)`);
+    } else {
+      const selected = selectCli({ run, base, opts, cwd, work, env, settings, ineligible });
+      cli = selected.cli;
+      result.cli = selected.info;
     }
-    if (settings.runner === "opencode") {
-      const managed = managedOpenCodeConfig(
-        process.platform,
-        env.SECURITY_SCAN_OPENCODE_MANAGED_DIRS ?? "",
-        (() => {
-          try {
-            return os.userInfo().username;
-          } catch {
-            return "";
-          }
-        })(),
-      );
-      if (managed.length) {
-        warn(
-          `OpenCode's managed configuration is on this machine (${managed.join(", ")}), and an empty home does not move it, so it applies to the model`,
-        );
-        ineligible.push(
-          `OpenCode's managed configuration (${[...new Set(managed.map((m) => path.basename(m)))].join(", ")}) is on this machine and applies to the model, as it does not on a runner`,
-        );
-      }
-    }
-    // In the scan's own home, not in the user's checkout, where a CLI
-    // would find the head's configuration.
-    const versionEnv = modelEnv(work, {
-      DISABLE_AUTOUPDATER: "1",
-      OPENCODE_DISABLE_AUTOUPDATE: "1",
-    });
-    const versionRun = spawnSync(cli, ["--version"], {
-      cwd: versionEnv.HOME,
-      env: versionEnv,
-      encoding: "utf8",
-    });
-    const cliCheck = checkCli({
-      runner: settings.runner,
-      cli,
-      pin: pins[settings.runner] ?? null,
-      platform: `${process.platform}-${process.arch}`,
-      versionText: `${versionRun.stdout ?? ""}`,
-      allowUnpinned: !!opts["allow-unpinned"],
-    });
-    ineligible.push(...cliCheck.ineligible.map((p) => `--allow-unpinned: ${p}`));
-    result.cli = {
-      name: settings.runner === "opencode" ? "OpenCode" : "Claude Code",
-      version: cliCheck.version,
-      pinned: cliCheck.pinned,
-      checksum: cliCheck.checksum,
-      platform: `${process.platform}-${process.arch}`,
-    };
-    say(
-      `${result.cli.name} ${cliCheck.version ?? "(unknown version)"}; the kit pins ${cliCheck.pinned ?? "none"}; checksum: ${cliCheck.checksum}`,
-    );
     // The limits, the checkout and the inputs.
     checkLimits({
       run,
@@ -2887,7 +3024,7 @@ export async function scan(
       maxLines: settings.maxLines,
       pr,
     });
-    const input = path.join(work, "scan-input");
+    const input = path.join(temp, "scan-input");
     const { caseVariantsRemoved, nestedClaudeRemoved } = prepareCheckout({
       run,
       head,
@@ -2902,32 +3039,41 @@ export async function scan(
     say(
       `${files.split("\n").filter(Boolean).length} changed files, ${fs.statSync(path.join(input, "diff.patch")).size} bytes of diff`,
     );
-    fs.writeFileSync(
-      path.join(work, "claude-settings.json"),
-      JSON.stringify(claudeSettings(checkout), null, 2),
-    );
+    if (!openai)
+      fs.writeFileSync(
+        path.join(work, "claude-settings.json"),
+        JSON.stringify(claudeSettings(checkout), null, 2),
+      );
     const keys = {
       ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY ?? "",
       OPENCODE_API_KEY: env.OPENCODE_API_KEY ?? "",
+      OPENAI_API_KEY: env.OPENAI_API_KEY ?? "",
     };
-    const runCli = settings.runner === "opencode" ? runOpencode : runClaude;
+    const runModel = openai ? runOpenAI : settings.runner === "opencode" ? runOpencode : runClaude;
     const started = Math.floor(Date.now() / 1000);
     const prSlot = pr ? String(pr.number) : "(none: a local scan of a branch)";
-    say("the scan:");
-    const runChecked = async (options) => {
-      const answer = await runCli(options);
-      refuseAbove(work, "added while the CLI ran, where it may have loaded", env);
+    const runChecked = async ({ phase, schema, text }) => {
+      const answer = await runModel({
+        phase,
+        schema,
+        text,
+        cli,
+        runner,
+        checkout,
+        input,
+        work,
+        temp,
+        settings,
+        keys,
+        started,
+        sleep,
+      });
+      if (!openai) refuseAbove(work, "added while the CLI ran, where it may have loaded", env);
       return answer;
     };
+    say("the scan:");
     const scanned = await runChecked({
-      cli,
-      checkout,
-      input,
-      work,
-      settings,
-      keys,
-      started,
-      sleep,
+      phase: "scan",
       schema: SCAN_SCHEMA,
       text: prompt({ repo, pr: prSlot, input, opencode: settings.runner === "opencode" }),
     });
@@ -2942,14 +3088,7 @@ export async function scan(
     if (candidates.findings.length > 0) {
       say("the verification:");
       verified = await runChecked({
-        cli,
-        checkout,
-        input,
-        work,
-        settings,
-        keys,
-        started,
-        sleep,
+        phase: "verify",
         schema: VERIFY_SCHEMA,
         text: prompt({
           repo,
@@ -3150,6 +3289,7 @@ const commentJson = (value) =>
 export function commentBody(result) {
   const n = result.findings.length;
   const eligible = result.ineligible.length === 0;
+  const openai = result.settings?.provider === "openai";
   const lines = [
     COMMENT_MARKER,
     `### Local security scan: completed, ${n === 0 ? "no findings" : `${n} ${n === 1 ? "finding" : "findings"}`}`,
@@ -3164,7 +3304,9 @@ export function commentBody(result) {
     `- Base: \`${clean(result.base.ref, 200)}\` at \`${result.base.commit}\``,
     `- SHA-256 of the scanned diff: \`${result.diff_sha256}\``,
     `- Kit: lock ref \`${clean(result.kit?.lock_ref ?? "none", 64)}\`${result.kit?.lock_dirty ? " (dirty)" : ""}; command SHA-256 \`${clean(result.kit?.command_sha256 ?? "unknown", 64)}\`${result.kit?.command_is_default_copy ? ", the default branch's copy" : ", not the default branch's copy"}`,
-    `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
+    openai
+      ? `- OpenAI Responses runner: SHA-256 \`${clean(result.kit?.openai_runner_sha256, 64)}\` (checked against the default branch)`
+      : `- CLI: ${clean(`${result.cli?.name} ${result.cli?.version ?? "(unknown version)"}`, 100)} (the kit pins ${clean(result.cli?.pinned ?? "none", 50)}; checksum: ${clean(result.cli?.checksum, 100)}; ${clean(result.cli?.platform, 50)})`,
     `- Model: \`${clean(result.settings?.model, 100)}\` on ${clean(result.settings?.provider, 50)}, effort ${clean(result.settings?.effort || "the CLI default", 50)}, at most ${clean(result.settings?.max_turns, 10)} turns, runner ${clean(result.settings?.runner, 50)}`,
     `- Scanned from ${clean(result.started, 40)} to ${clean(result.finished, 40)}`,
   ];
@@ -3183,7 +3325,7 @@ export function commentBody(result) {
     );
   lines.push(
     "",
-    "Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check (when the default branch ships one) are the default branch's as GitHub has it, with a base other than that branch never eligible. The rest (what else made it eligible or not, the settings, the CLI and the findings) is reported by the person who ran it.",
+    `Before posting, the command checked the head, the base, the hosted scan's rule for a base that moved, and the SHA-256 of the diff against the pull request and the repository, and that it and its public-content check (when the default branch ships one) are the default branch's as GitHub has it, with a base other than that branch never eligible. The rest (what else made it eligible or not, the settings, ${openai ? "" : "the CLI and "}the findings) is reported by the person who ran it.`,
   );
   if (n > 0) lines.push("", ...result.findings.slice(0, 30).map((f) => findingLine(f)));
   if (n > 30) lines.push(`- and ${n - 30} more, in the structured result below`);
@@ -3257,6 +3399,16 @@ function checkResultFile(result) {
   if (!Array.isArray(result.ineligible) || !result.ineligible.every((r) => typeof r === "string"))
     problems.push("ineligible");
   if (!Array.isArray(result.findings)) problems.push("findings");
+  if (
+    (result.settings?.provider === "openai" ||
+      result.settings?.runner === "codex" ||
+      result.kit?.openai_runner_sha256 !== undefined) &&
+    (result.settings?.provider !== "openai" ||
+      result.settings?.runner !== "codex" ||
+      typeof result.kit?.openai_runner_sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(result.kit.openai_runner_sha256))
+  )
+    problems.push("OpenAI runner provenance");
   if (problems.length)
     fail(
       `the result file's ${problems.join(", ")} ${problems.length === 1 ? "is" : "are"} not as a scan writes them`,
@@ -3335,6 +3487,13 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
     if (recorded !== selfSha)
       fail(
         `the command changed on ${defaultBranch} since the scan (the scan ran ${String(recorded ?? "an unrecorded copy").slice(0, 12)}, this copy is ${selfSha.slice(0, 12)}): scan again with this copy`,
+      );
+    if (
+      result.settings?.provider === "openai" &&
+      sha256(readOpenAIRunner(run, defaultTip)) !== result.kit.openai_runner_sha256
+    )
+      fail(
+        `the OpenAI Responses runner on ${defaultBranch} differs from the one recorded by the scan; scan again`,
       );
     const r = gh([
       "pr",

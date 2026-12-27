@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
+
+const reviewWorkflow = readFileSync(
+  new URL("../.github/workflows/pr-review.yml", import.meta.url),
+  "utf8",
+);
+function hostedReviewPin(name) {
+  const block = reviewWorkflow.split(new RegExp(`^      - name: Install ${name}$`, "m"));
+  assert.equal(block.length, 2, `expected one hosted ${name} install step`);
+  const pin = /^          VERSION: (\d+\.\d+\.\d+)$/m.exec(block[1].split(/^      - /m)[0]);
+  assert.ok(pin, `expected a version in the hosted ${name} install step`);
+  return pin[1];
+}
+
+const versionReplies = {
+  claude: `${hostedReviewPin("Claude Code")} (Claude Code)`,
+  opencode: `opencode v${hostedReviewPin("OpenCode")}`,
+};
 
 function fixture(t, { scanRuleDirectory = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "kit-codex-test-"));
@@ -66,18 +91,24 @@ function fixture(t, { scanRuleDirectory = false } = {}) {
   };
   const head = commit(2);
 
-  writeFileSync(
-    join(bin, "codex"),
-    `#!${process.execPath}
+  const cliFixture = `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
 const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
 const scenario = JSON.parse(read("scenario.json"));
+const binary = path.basename(process.argv[1]);
+const versions = ${JSON.stringify(versionReplies)};
+if (args[0] === "--version") {
+  fs.writeFileSync(path.join(__dirname, "version-env.json"), JSON.stringify(Object.keys(process.env)));
+  console.log(scenario.version ?? versions[binary]);
+  process.exit(0);
+}
 const input = fs.readFileSync(0, "utf8");
 const invocation = JSON.stringify({
   args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
   codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
+  env: process.env,
 });
 fs.writeFileSync(path.join(__dirname, "invocation.json"), invocation);
 fs.appendFileSync(path.join(__dirname, "invocations.jsonl"), invocation + "\\n");
@@ -88,14 +119,6 @@ const diagnostic = verification ? scenario.verifyDiagnostic : scenario.diagnosti
 if (diagnostic?.source === "stderr" || scenario.failure) {
   console.error(diagnostic?.message ?? "RAW_CLI_DIAGNOSTIC");
   process.exit(17);
-}
-emit({ type: "thread.started", thread_id: "fixture" });
-emit({ type: "turn.started" });
-emit({ type: "item.completed", item: { id: "progress", type: "agent_message", phase: "commentary", text: "Reviewing changes" } });
-if (scenario.tool) emit({ type: "item.started", item: { id: "tool", type: "tool_call", tool: "exec" } });
-if (diagnostic?.source === "jsonl") {
-  emit({ type: "turn.failed", error: { message: diagnostic.message } });
-  process.exit(diagnostic.exit ?? 17);
 }
 let response;
 if (verification) {
@@ -117,11 +140,70 @@ if (verification) {
   response.findings = response.findings.map((finding) => ({ commit: null, ...finding }));
 }
 const text = scenario.malformed ? "not JSON" : JSON.stringify(response);
-emit({ type: "item.completed", item: { id: "result", type: "agent_message", phase: "final_answer", text } });
-emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
-`,
-    { mode: 0o755 },
-  );
+if (binary === "claude") {
+  emit({
+    type: "result",
+    subtype: "success",
+    is_error: Boolean(diagnostic),
+    num_turns: scenario.repeatStep ? 2 : 1,
+    permission_denials: scenario.tool ? [{ tool_name: "Read" }] : [],
+    stop_reason: scenario.truncate ? "max_tokens" : "end_turn",
+    result: diagnostic?.message ?? text,
+  });
+} else if (binary === "opencode") {
+  const part = (type, fields) => ({
+    id: type, sessionID: "fixture", messageID: "step", type, ...fields,
+  });
+  const stepEvent = (type, fields) => emit({
+    type: type.replace("-", "_"), timestamp: 4, sessionID: "fixture", part: part(type, fields),
+  });
+  const retries = (position) => {
+    for (const { position: at, fields } of scenario.retries ?? []) {
+      if (at !== position) continue;
+      emit({
+        type: "retry", timestamp: 3, sessionID: "fixture", messageID: "step",
+        attempt: 1, nextRetryAt: 2003,
+        error: { type: "provider.transport", message: "RAW_RETRY_DIAGNOSTIC" },
+        ...fields,
+      });
+    }
+  };
+  retries("before");
+  stepEvent("step-start");
+  retries("started");
+  if (scenario.tool) stepEvent("tool-use");
+  if (diagnostic) emit({ type: "error", sessionID: "fixture", error: { message: diagnostic.message } });
+  if (scenario.repeatStep) stepEvent("step-start");
+  if (!scenario.reasoningOnly) {
+    stepEvent("text", { id: "result", text: scenario.restart ? "RAW_ABANDONED_ANSWER" : text });
+  }
+  if (scenario.repeatText) stepEvent("text", { id: "another-result", text });
+  retries("text");
+  if (scenario.restart) {
+    for (const event of scenario.restart) {
+      if (event.type === "text" && event.part.text === undefined) event.part.text = text;
+      emit(event);
+    }
+  } else if (!scenario.omitFinish) {
+    stepEvent("step-finish", { reason: scenario.truncate ? "length" : "stop" });
+  }
+  retries("finished");
+} else {
+  emit({ type: "thread.started", thread_id: "fixture" });
+  emit({ type: "turn.started" });
+  emit({ type: "item.completed", item: { id: "progress", type: "agent_message", phase: "commentary", text: "Reviewing changes" } });
+  if (scenario.tool) emit({ type: "item.started", item: { id: "tool", type: "tool_call", tool: "exec" } });
+  if (diagnostic?.source === "jsonl") {
+    emit({ type: "turn.failed", error: { message: diagnostic.message } });
+    process.exit(diagnostic.exit ?? 17);
+  }
+  emit({ type: "item.completed", item: { id: "result", type: "agent_message", phase: "final_answer", text } });
+  emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+}
+`;
+  for (const binary of ["codex", "claude", "opencode"]) {
+    writeFileSync(join(bin, binary), cliFixture, { mode: 0o755 });
+  }
 
   function run(mode, options = {}) {
     const {
@@ -141,8 +223,19 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
       pathPrefix = "",
       apiKey = "",
       extraArgs = [],
+      env = {},
+      version,
+      repeatStep,
+      repeatText,
+      truncate,
+      omitFinish,
+      retries,
+      restart,
+      reasoningOnly,
     } = options;
-    rmSync(join(bin, "invocations.jsonl"), { force: true });
+    for (const filename of ["invocation.json", "invocations.jsonl", "version-env.json"]) {
+      rmSync(join(bin, filename), { force: true });
+    }
     writeFileSync(
       join(bin, "scenario.json"),
       JSON.stringify({
@@ -153,6 +246,14 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
         diagnostic,
         verify,
         verifyDiagnostic,
+        version,
+        repeatStep,
+        repeatText,
+        truncate,
+        omitFinish,
+        retries,
+        restart,
+        reasoningOnly,
         response: response ?? {
           reviewedPaths: ["sample.js"],
           findings: [],
@@ -184,6 +285,9 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
           GH_TOKEN: "fixture-token",
           CODEX_HOME: codexHome,
           CODEX_API_KEY: apiKey,
+          ANTHROPIC_API_KEY: "",
+          OPENCODE_API_KEY: "",
+          ...env,
         },
       },
     );
@@ -199,6 +303,8 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
     commit,
     run,
     invocation: () => JSON.parse(readFileSync(join(bin, "invocation.json"), "utf8")),
+    invoked: () => existsSync(join(bin, "invocation.json")),
+    versionEnv: () => JSON.parse(readFileSync(join(bin, "version-env.json"), "utf8")),
     invocations: () =>
       readFileSync(join(bin, "invocations.jsonl"), "utf8")
         .trimEnd()
@@ -253,9 +359,350 @@ test("help documents the model, effort and follow-up requirements", () => {
   const result = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--model <id>.*--effort <level>/);
-  assert.match(result.stdout, /Model defaults to gpt-6\.2-sol/);
-  assert.match(result.stdout, /Effort defaults to xhigh/);
-  assert.match(result.stdout, /previous report must match the selected model and effort/);
+  assert.match(result.stdout, /--runner <codex\|claude-code\|opencode>/);
+  assert.match(result.stdout, /gpt-6\.2-sol and xhigh/);
+  assert.match(result.stdout, /claude-opus-5-5 with medium effort/);
+  assert.match(result.stdout, /deepseek-v4\.1-flash with the model's default effort/);
+  assert.match(result.stdout, /previous report must match the selected runner, model and effort/);
+});
+
+for (const [runner, key, model, effort, overrideModel] of [
+  ["claude-code", "ANTHROPIC_API_KEY", "claude-opus-5-5", "medium", "claude-sonnet-5"],
+  ["opencode", "OPENCODE_API_KEY", "deepseek-v4.1-flash", null, "kimi-k2.5"],
+]) {
+  test(`${runner} reviews committed inputs with a private environment and scopes credentials`, (t) => {
+    const { repo, run, invocation, versionEnv } = fixture(t);
+    writeFileSync(join(repo, "sample.js"), "UNCOMMITTED_FIXTURE\n");
+    const env = {
+      ANTHROPIC_API_KEY: "anthropic-fixture",
+      OPENCODE_API_KEY: "opencode-fixture",
+      ANTHROPIC_AUTH_TOKEN: "ignored",
+      ANTHROPIC_BASE_URL: "https://example.com",
+      CLAUDE_CONFIG_DIR: "ignored",
+      OPENCODE_CONFIG_CONTENT: "ignored",
+      OPENCODE_SERVER: "ignored",
+      OPENAI_API_KEY: "ignored",
+      NODE_OPTIONS: "",
+    };
+    const options = { apiKey: "codex-fixture", env, extraArgs: ["--runner", runner] };
+    const result = run("review", options);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.runner, runner);
+    assert.equal(report.model, model);
+    assert.equal(report.effort, effort);
+    assert.match(invocation().input, /BASE_REVIEW_RULE/);
+    assert.match(invocation().input, /BASE_CUSTOM_RULE/);
+    assert.match(invocation().input, /\+export const value = 2;/);
+    assert.match(invocation().input, /Return only one JSON object matching this schema/);
+    assert.doesNotMatch(invocation().input, /UNCOMMITTED_FIXTURE/);
+    const { cwd, args, env: child } = invocation();
+    assert.notEqual(cwd, repo);
+    assert.ok(cwd.startsWith(child.HOME + "/"));
+    assert.equal(existsSync(cwd), false, "private scratch is removed after success");
+    assert.equal(child.NODE_OPTIONS, undefined);
+    assert.equal(child.CODEX_API_KEY, undefined);
+    assert.equal(child.OPENAI_API_KEY, undefined);
+    assert.equal(child.GH_TOKEN, undefined);
+    assert.equal(child.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(child.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(child.OPENCODE_API_KEY, undefined);
+    assert.equal(child.OPENCODE_SERVER, undefined);
+    for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"]) {
+      assert.ok(!versionEnv().includes(name));
+    }
+    assert.ok(args.every((arg) => !arg.includes("export const")));
+    if (runner === "claude-code") {
+      assert.equal(child.ANTHROPIC_API_KEY, env[key]);
+      assert.ok(child.CLAUDE_CONFIG_DIR.startsWith(child.HOME + "/"));
+      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, undefined);
+      assert.equal(child.OPENCODE_CONFIG_CONTENT, undefined);
+      for (const flag of [
+        "--bare",
+        "--restricted",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+      ]) {
+        assert.ok(args.includes(flag));
+      }
+      assert.equal(args[args.indexOf("--tools") + 1], "");
+      assert.equal(args[args.indexOf("--disallowedTools") + 1], "*");
+      assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+      assert.equal(args[args.indexOf("--effort") + 1], effort);
+    } else {
+      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, env[key]);
+      assert.equal(child.ANTHROPIC_API_KEY, undefined);
+      assert.equal(child.CLAUDE_CONFIG_DIR, undefined);
+      assert.equal(child.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+      assert.equal(child.OPENCODE_DISABLE_CLAUDE_CODE, "1");
+      assert.ok(child.XDG_DATA_HOME.startsWith(child.HOME + "/"));
+      assert.ok(args.includes("--standalone"));
+      assert.equal(args[args.indexOf("--model") + 1], `opencode-go/${model}`);
+      const config = JSON.parse(child.OPENCODE_CONFIG_CONTENT);
+      assert.deepEqual(config.enabled_providers, ["opencode-go"]);
+      assert.deepEqual(config.plugins, []);
+      assert.deepEqual(config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+      assert.equal(
+        config.providers["opencode-go"].settings.apiKey,
+        "{env:AGENT_KIT_OPENCODE_API_KEY}",
+      );
+    }
+
+    const override = run("review", {
+      ...options,
+      extraArgs: [...options.extraArgs, "--model", overrideModel, "--effort", "high"],
+    });
+    assert.equal(override.status, 0, override.stderr);
+    assert.equal(JSON.parse(override.stdout).model, overrideModel);
+    assert.equal(JSON.parse(override.stdout).effort, "high");
+    const newArgs = invocation().args;
+    assert.equal(
+      newArgs[newArgs.indexOf("--model") + 1],
+      runner === "claude-code" ? overrideModel : `opencode-go/${overrideModel}#high`,
+    );
+    if (runner === "claude-code") assert.equal(newArgs[newArgs.indexOf("--effort") + 1], "high");
+  });
+
+  test(`${runner} reports findings and binds follow-ups to the same selection`, (t) => {
+    const { root, head, commit, run, invoked } = fixture(t);
+    const options = { env: { [key]: "fixture" }, extraArgs: ["--runner", runner] };
+    const finding = {
+      previousId: null,
+      path: "sample.js",
+      line: 1,
+      severity: "high",
+      title: "Fixture finding",
+      description: "Fixture evidence.",
+    };
+    const first = run("review", {
+      ...options,
+      response: { findings: [finding], dispositions: [], limits: [] },
+    });
+    assert.equal(first.status, 2, first.stderr);
+    const original = JSON.parse(first.stdout);
+    const id = original.findings[0].id;
+    const previous = join(root, "previous.json");
+    writeFileSync(previous, first.stdout);
+    const revision = commit(3);
+    const next = run("review", { ...options, previous, revision, disposition: true });
+    assert.equal(next.status, 0, next.stderr);
+    const report = JSON.parse(next.stdout);
+    assert.equal(report.head, revision);
+    assert.equal(report.previousHead, head);
+    assert.equal(report.round, 2);
+    assert.equal(report.dispositions[0].id, id);
+    const mismatched = run("review", { previous, revision });
+    assert.equal(mismatched.status, 3, mismatched.stderr);
+    assert.match(mismatched.stderr, /previous report used a different runner/);
+    assert.equal(invoked(), false);
+    for (const extra of [
+      ["--model", overrideModel],
+      ["--effort", "max"],
+    ]) {
+      const changed = run("review", {
+        ...options,
+        previous,
+        revision,
+        extraArgs: [...options.extraArgs, ...extra],
+      });
+      assert.equal(changed.status, 3, changed.stderr);
+      assert.match(changed.stderr, /previous report used a different model or effort/);
+      assert.equal(invoked(), false);
+    }
+  });
+
+  test(`${runner} refuses missing credentials, version mismatches, invalid options and tool use`, (t) => {
+    const { run, invoked, invocation } = fixture(t);
+    const extraArgs = ["--runner", runner];
+    const env = { [key]: "fixture" };
+    const missing = run("review", { extraArgs, apiKey: "codex-fixture" });
+    assert.equal(missing.status, 3, missing.stderr);
+    assert.match(missing.stderr, new RegExp(`supply ${key}`));
+    assert.equal(invoked(), false);
+    const mismatch = run("review", { extraArgs, env, version: "0.0.0 RAW_VERSION_DIAGNOSTIC" });
+    assert.equal(mismatch.status, 3, mismatch.stderr);
+    assert.match(mismatch.stderr, /use the pinned/);
+    assert.doesNotMatch(mismatch.stderr, /RAW_VERSION_DIAGNOSTIC/);
+    assert.equal(invoked(), false);
+    for (const invalid of [
+      ["--model", runner === "claude-code" ? "gpt-6.2-sol" : "test-contributor"],
+      ["--effort", "ultra"],
+    ]) {
+      const rejected = run("review", { extraArgs: [...extraArgs, ...invalid], env });
+      assert.equal(rejected.status, 3, rejected.stderr);
+      assert.equal(rejected.stdout, "");
+      assert.equal(invoked(), false);
+    }
+    const rejectedScan = run("scan", { extraArgs, env });
+    assert.equal(rejectedScan.status, 3, rejectedScan.stderr);
+    assert.match(rejectedScan.stderr, /scan requires the codex runner/);
+    assert.equal(invoked(), false);
+
+    for (const scenario of [
+      { tool: true },
+      { malformed: true },
+      { repeatStep: true },
+      { truncate: true },
+      ...(runner === "opencode" ? [{ repeatText: true }, { omitFinish: true }] : []),
+      { response: { findings: [], dispositions: [], limits: [], surplus: true } },
+      { diagnostic: { source: "jsonl", message: "Unauthorized RAW_MODEL_DIAGNOSTIC" } },
+      { failure: true },
+    ]) {
+      const failed = run("review", { extraArgs, env, ...scenario });
+      assert.equal(failed.status, 3, JSON.stringify(scenario));
+      assert.equal(failed.stdout, "");
+      assert.doesNotMatch(failed.stderr, /RAW_MODEL_DIAGNOSTIC|RAW_CLI_DIAGNOSTIC/);
+      if (scenario.diagnostic) assert.match(failed.stderr, /authentication failed/);
+      assert.equal(existsSync(invocation().cwd), false, "private scratch is removed after failure");
+    }
+    if (runner === "opencode") {
+      const unavailable = run("review", {
+        extraArgs: [...extraArgs, "--effort", "max"],
+        env,
+        diagnostic: { source: "jsonl", message: "Variant unavailable for RAW_MODEL_DIAGNOSTIC" },
+      });
+      assert.equal(unavailable.status, 3, unavailable.stderr);
+      assert.match(unavailable.stderr, /rejected the effort variant/);
+      assert.doesNotMatch(unavailable.stderr, /RAW_MODEL_DIAGNOSTIC/);
+    }
+  });
+}
+
+test("OpenCode accepts recovered retries in the same review step without reporting their diagnostics", (t) => {
+  const { run } = fixture(t);
+  const options = { extraArgs: ["--runner", "opencode"], env: { OPENCODE_API_KEY: "fixture" } };
+  for (const retries of [
+    [{ position: "before" }],
+    [{ position: "started" }],
+    [{ position: "before" }, { position: "started", fields: { attempt: 2 } }],
+  ]) {
+    const result = run("review", { ...options, retries });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).verdict, "clean");
+    assert.doesNotMatch(result.stdout + result.stderr, /RAW_RETRY_DIAGNOSTIC/);
+  }
+
+  for (const failure of [
+    { retries: [{ position: "started", fields: { messageID: "other" } }] },
+    { retries: [{ position: "started", fields: { sessionID: "other" } }] },
+    { retries: [{ position: "started", fields: { error: "RAW_RETRY_DIAGNOSTIC" } }] },
+    { retries: [{ position: "started", fields: { attempt: 0 } }] },
+    { retries: [{ position: "started", fields: { nextRetryAt: null } }] },
+    { retries: [{ position: "text" }] },
+    { retries: [{ position: "finished" }] },
+    { retries: [{ position: "started" }], omitFinish: true },
+    {
+      retries: [{ position: "started" }],
+      diagnostic: { source: "jsonl", message: "RAW_FINAL_ERROR" },
+    },
+  ]) {
+    const result = run("review", { ...options, ...failure });
+    assert.equal(result.status, 3, JSON.stringify(failure));
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_FINAL_ERROR/);
+  }
+});
+
+test("OpenCode accepts a fresh assistant only immediately after a valid retry", (t) => {
+  const { run } = fixture(t);
+  const options = {
+    extraArgs: ["--runner", "opencode"],
+    env: { OPENCODE_API_KEY: "fixture" },
+    retries: [{ position: "text" }],
+  };
+  const event = (type, fields) => ({
+    type: type.replace("-", "_"),
+    timestamp: 2004,
+    sessionID: "fixture",
+    part: { id: "fresh-" + type, sessionID: "fixture", messageID: "fresh", type, ...fields },
+  });
+  const start = event("step-start");
+  const answer = event("text");
+  const finish = event("step-finish", { reason: "stop" });
+  const retryFresh = {
+    type: "retry",
+    timestamp: 2004,
+    sessionID: "fixture",
+    messageID: "fresh",
+    attempt: 2,
+    nextRetryAt: 4004,
+    error: { type: "provider.transport", message: "RAW_RETRY_DIAGNOSTIC" },
+  };
+  const complete = [start, answer, finish];
+
+  // The CLI hides reasoning, though reasoning alone makes a retry use a new assistant.
+  const recovered = run("review", {
+    ...options,
+    reasoningOnly: true,
+    retries: [{ position: "started" }],
+    restart: complete,
+  });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(JSON.parse(recovered.stdout).verdict, "clean");
+  for (const restart of [
+    complete,
+    [retryFresh, ...complete],
+    [
+      start,
+      event("text", { text: "a second partial answer" }),
+      retryFresh,
+      event("step-start", { id: "third-start", messageID: "third" }),
+      event("text", { id: "third-text", messageID: "third" }),
+      event("step-finish", { id: "third-finish", messageID: "third", reason: "stop" }),
+    ],
+  ]) {
+    const review = run("review", { ...options, restart });
+    assert.equal(review.status, 0, review.stderr);
+    assert.equal(JSON.parse(review.stdout).verdict, "clean");
+    assert.doesNotMatch(review.stdout + review.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_ABANDONED_ANSWER/);
+  }
+
+  for (const failure of [
+    { retries: [], restart: complete },
+    { retries: [{ position: "started" }], restart: complete },
+    { reasoningOnly: true, retries: [], restart: complete },
+    { tool: true, restart: complete },
+    { restart: [] },
+    { restart: [answer, finish] },
+    { restart: [event("step-start", { messageID: "step" }), ...complete] },
+    { restart: [start, event("text", { messageID: "step" }), answer, finish] },
+    { restart: [start, event("text", { id: "result" }), finish] },
+    { restart: [start, event("text", { sessionID: "other" }), finish] },
+    { restart: [start, { ...answer, sessionID: "other" }, finish] },
+    { restart: [start, { ...answer, timestamp: null }, finish] },
+    { restart: [start, answer, event("text", { id: "" }), finish] },
+    { restart: [start, answer, event("step-start", { messageID: "third" }), finish] },
+    { restart: [start, answer] },
+    { restart: [...complete, finish] },
+    { restart: [...complete, retryFresh] },
+    {
+      restart: [
+        start,
+        { type: "error", sessionID: "fixture", error: { message: "RAW_FINAL_ERROR" } },
+        answer,
+        finish,
+      ],
+    },
+    { restart: [{ ...retryFresh, attempt: 1 }, ...complete] },
+  ]) {
+    const review = run("review", { ...options, ...failure });
+    assert.equal(review.status, 3, JSON.stringify(failure));
+    assert.equal(review.stdout, "");
+    assert.doesNotMatch(review.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_ABANDONED_ANSWER|RAW_FINAL_ERROR/);
+  }
+});
+
+test("explicit Codex selection accepts runnerless reports and preserves their format", (t) => {
+  const { root, run } = fixture(t);
+  const initial = run("review");
+  assert.equal(initial.status, 0, initial.stderr);
+  assert.equal(Object.hasOwn(JSON.parse(initial.stdout), "runner"), false);
+  const previous = join(root, "previous.json");
+  writeFileSync(previous, initial.stdout);
+  const next = run("review", { previous, extraArgs: ["--runner", "codex"] });
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(Object.hasOwn(JSON.parse(next.stdout), "runner"), false);
+  assert.equal(JSON.parse(next.stdout).round, 2);
 });
 
 test("a review can override either setting independently or both together", (t) => {

@@ -17,7 +17,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { ALLOWANCE_TEXTS, FATAL, LEGACY, MARK, PASSING, RATE_LIMIT_TEXTS, TYPE_ONLY, TYPE_PASSING, V2_SHAPES } from "./helpers/model-errors.mjs";
-import { MODELS, SNAPSHOT, opencodeServerStub, processGone } from "./helpers/opencode.mjs";
+import { MODELS, SNAPSHOT, opencodeServerStub, ownEnvNames, processGone } from "./helpers/opencode.mjs";
 import { ghCalls, gitRepo, root, stubGh, tempDir } from "./helpers/server.mjs";
 import { modelErrorGuard, needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
 import * as local from "../.github/scripts/security-scan-local.mjs";
@@ -372,6 +372,7 @@ function localCommand(t, fx, { args = [], env = {}, vars = [], gh = [], pr = fx.
   }
   const ghStub = stubGh(dir, [
     ...gh,
+    defaultRefRule(fx),
     { match: "^pr view 7 ", stdout: pr },
     { match: "collaborators/", stdout: "write" },
     { match: "^api --method GET repos/acme/widgets$", stdout: { owner: { type: "Organization" }, default_branch: "main", ...repository } },
@@ -921,25 +922,276 @@ test("the settings come from the default branch's file and the variables, checke
   }
 });
 
-test("OpenAI hosted scans refuse a local stand-in before selecting a model CLI", (t) => {
-  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: openai\n" });
-  const env = { OPENAI_API_KEY: "openai-fixture-key", CODEX_API_KEY: "codex-fixture-key" };
-  for (const args of [[], ["--provider", "anthropic"], ["--provider", "opencode-go"]]) {
-    const scan = localScan(t, fx, { args, env });
-    assert.equal(scan.status, local.EXIT.INCOMPLETE, scan.stdout + scan.stderr);
-    assert.match(scan.stderr, /OpenAI hosted scans have no local stand-in/);
-    assert.match(scan.stderr, /codex-review-local\.mjs scan/);
-    assert.equal(scan.result.completed, false);
-    assert.equal(scan.result.eligible, false);
-    assert.equal(fx.claude.calls().length, 0);
-    assert.equal(fx.opencode.calls().length, 0);
+const OPENAI_COMPANION = ".github/scripts/openai-runner.mjs";
+const OPENAI_SKILL = ".agents/skills/github-security-scan/SKILL.md";
+const OPENAI_SETTINGS = "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: openai\n";
+const OPENAI_TEST_ENV = {
+  OPENAI_API_KEY: "openai-fixture-key",
+  OPENAI_BASE_URL: "https://example.com/fixture",
+  CODEX_API_KEY: "codex-fixture-key",
+  MCP_CONFIG: "fixture-mcp-config",
+};
+
+function openAICompanion(t, answers) {
+  const log = path.join(tempDir(t), "responses-log.jsonl");
+  const code = `import fs from "node:fs";
+import path from "node:path";
+const [script, phase] = process.argv.slice(1);
+const env = process.env;
+const read = (file) => fs.readFileSync(file, "utf8");
+const files = Object.fromEntries(fs.readdirSync(env.SCAN_INPUT).map((name) => [name, read(path.join(env.SCAN_INPUT, name))]));
+const skill = read(path.join(env.GITHUB_WORKSPACE, ${JSON.stringify(OPENAI_SKILL)}));
+const schema = JSON.parse(read(path.join(env.RUNNER_TEMP, phase + "-schema.json")));
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ script, phase, env, files, skill, schema, pid: process.pid }) + "\\n");
+process.stdout.write("hidden stdout " + env.OPENAI_API_KEY + "\\n");
+process.stderr.write("hidden stderr " + env.OPENAI_API_KEY + "\\n");
+const answer = ${JSON.stringify(answers)}[phase];
+if (answer?.diagnostic) process.stderr.write(answer.diagnostic.replaceAll("@KEY@", env.OPENAI_API_KEY));
+if (answer?.sleep) await new Promise((resolve) => setTimeout(resolve, answer.sleep));
+if (answer?.raw !== undefined) fs.writeFileSync(env.RESULT, answer.raw);
+else if (answer?.output) fs.writeFileSync(env.RESULT, JSON.stringify(answer.output));
+process.exitCode = answer?.status ?? 0;
+`;
+  return {
+    code,
+    calls: () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [],
+  };
+}
+
+function replaceOpenAIBase(fx, change) {
+  fx.git("checkout", "-q", "main");
+  change();
+  fx.git("fetch", "-q", "origin");
+  fx.base = fx.git("rev-parse", "main");
+  fx.pr.baseRefOid = fx.base;
+  fx.git("checkout", "-q", "feature");
+}
+
+test("OpenAI uses the live default branch runner and a fresh verification", (t) => {
+  const companion = openAICompanion(t, {
+    scan: { output: result({ files_reviewed: 1, findings: [finding()] }) },
+    verify: { output: result({ verdicts: [VERDICTS.verdicts[0]] }) },
+  });
+  const fx = fixture(t, {
+    settings: OPENAI_SETTINGS + "KIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\nKIT_SECURITY_MAX_TURNS: 20\nKIT_SECURITY_TIMEOUT_MINUTES: 4\n",
+    baseFiles: { [OPENAI_COMPANION]: companion.code },
+    headFiles: { [OPENAI_COMPANION]: 'throw new Error("poisoned head runner");\n' },
+  });
+  const scan = localScan(t, fx, { env: OPENAI_TEST_ENV });
+  assert.equal(scan.status, local.EXIT.FINDINGS, scan.stdout + scan.stderr);
+  assert.equal(scan.result.completed, true);
+  assert.equal(scan.result.eligible, true);
+  assert.ok(!("cli" in scan.result));
+  const hash = createHash("sha256").update(companion.code).digest("hex");
+  assert.equal(scan.result.kit.openai_runner_sha256, hash);
+  assert.equal(scan.result.findings[0]._filter_metadata.verified, true);
+  assert.equal(fx.claude.calls().length, 0);
+  assert.equal(fx.opencode.calls().length, 0);
+  assert.equal(scan.gh.filter((c) => c.args[1] === "graphql").length, 1);
+  const [first, second] = companion.calls();
+  assert.equal(first.phase, "scan");
+  assert.equal(second.phase, "verify");
+  assert.notEqual(first.pid, second.pid);
+  assert.deepEqual(first.schema, local.SCAN_SCHEMA);
+  assert.deepEqual(second.schema, local.VERIFY_SCHEMA);
+  assert.ok(!("candidates.json" in first.files));
+  assert.match(first.files["diff.patch"], /diff --git/);
+  assert.match(first.files["files.txt"], /app\/api\.js/);
+  assert.equal(JSON.parse(second.files["candidates.json"]).findings[0].id, "F1");
+  for (const call of [first, second]) {
+    const { env } = call;
+    assert.equal(call.skill, "base scan skill\n");
+    assert.equal(path.dirname(env.GITHUB_WORKSPACE), path.dirname(env.RUNNER_TEMP));
+    assert.notEqual(env.GITHUB_WORKSPACE, env.RUNNER_TEMP);
+    assert.equal(env.SCAN_INPUT, path.join(env.RUNNER_TEMP, "scan-input"));
+    assert.equal(env.RESULT, path.join(env.RUNNER_TEMP, `${call.phase}-result.json`));
+    assert.equal(path.basename(call.script), "openai-runner.mjs");
+    assert.deepEqual(ownEnvNames(env), ["GITHUB_WORKSPACE", "KIT_SECURITY_EFFORT", "KIT_SECURITY_MAX_TURNS", "KIT_SECURITY_MODEL", "KIT_SECURITY_TIMEOUT_MINUTES", "OPENAI_API_KEY", "PROMPT", "RESULT", "RUNNER_TEMP", "SCAN_ALLOWED", "SCAN_INPUT"]);
+    assert.equal(env.SCAN_ALLOWED, "Read,Grep,Glob");
+    assert.deepEqual([env.KIT_SECURITY_MODEL, env.KIT_SECURITY_EFFORT, env.KIT_SECURITY_MAX_TURNS, env.KIT_SECURITY_TIMEOUT_MINUTES], ["fixture-gpt.2_sol", "high", "20", "4"]);
+    assert.equal(env.OPENAI_API_KEY, OPENAI_TEST_ENV.OPENAI_API_KEY);
+    assert.ok(!fs.existsSync(env.RUNNER_TEMP));
   }
-  const other = fixture(t);
-  const overridden = localScan(t, other, { args: ["--provider", "openai"], env });
-  assert.equal(overridden.status, local.EXIT.INCOMPLETE, overridden.stdout + overridden.stderr);
-  assert.match(overridden.stderr, /OpenAI hosted scans have no local stand-in/);
-  assert.equal(other.claude.calls().length, 0);
-  assert.equal(other.opencode.calls().length, 0);
+  assert.doesNotMatch(scan.stdout + scan.stderr + JSON.stringify(scan.result), /hidden std|fixture-key|poisoned head runner/);
+  const dry = runPost(t, fx, scan.result, { args: ["--dry-run"], env: OPENAI_TEST_ENV });
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /\*\*Eligible to stand in\*\*.*twice failed to complete on this head/);
+  assert.ok(dry.stdout.includes(hash));
+  assert.doesNotMatch(dry.stdout, /- CLI:|fixture-key|hidden std/);
+  const posted = runPost(t, fx, scan.result);
+  assert.equal(posted.status, 0, posted.stderr);
+  assert.equal(posted.posted.length, 1);
+  const moved = runPost(t, fx, scan.result, { live: { headRefOid: "d".repeat(40) } });
+  assert.equal(moved.status, local.EXIT.INCOMPLETE);
+  assert.match(moved.stderr, /head moved/);
+  replaceOpenAIBase(fx, () => fx.commit(OPENAI_COMPANION, companion.code + "\n// amended\n", "change runner"));
+  const changed = runPost(t, fx, scan.result);
+  assert.equal(changed.status, local.EXIT.INCOMPLETE);
+  assert.match(changed.stderr, /OpenAI Responses runner on main differs/);
+  assert.equal(changed.posted.length, 0);
+});
+
+test("OpenAI refuses Node without path.matchesGlob before starting its runner", (t) => {
+  const companion = openAICompanion(t, {});
+  const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+  const c = localCommand(t, fx, { env: OPENAI_TEST_ENV });
+  const shim = path.join(tempDir(t), "without-matches-glob.mjs");
+  fs.writeFileSync(shim, 'import path from "node:path"; delete path.matchesGlob;\n');
+  const scan = spawnSync(process.execPath, ["--import", shim, ...c.argv], c.options);
+  assert.equal(scan.status, local.EXIT.INCOMPLETE, scan.stderr);
+  assert.match(scan.stderr, /needs Node with path\.matchesGlob; use Node 24 or later/);
+  assert.equal(readJson(c.out).eligible, false);
+  assert.deepEqual(companion.calls(), []);
+});
+
+test("OpenAI requires a live default tip, a regular runner and skill, and a matching key", (t) => {
+  const companion = openAICompanion(t, {});
+  const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+  const noKey = localScan(t, fx, { env: { CODEX_API_KEY: "codex-fixture-key" } });
+  assert.equal(noKey.status, local.EXIT.INCOMPLETE);
+  assert.match(noKey.stderr, /OPENAI_API_KEY is not set/);
+  for (const [rule, reason] of [
+    [{ match: "^api graphql ", status: 1 }, /default branch.*cannot be trusted/],
+    [defaultRefRule(fx, { target: { oid: "d".repeat(40) } }), /does not match GitHub's default branch/],
+    [defaultRefRule(fx, { name: "other" }), /does not match GitHub's default branch/],
+  ]) {
+    for (const args of [[], ["--no-fetch"]]) {
+      const scan = localScan(t, fx, { args, env: OPENAI_TEST_ENV, gh: [rule] });
+      assert.equal(scan.status, local.EXIT.INCOMPLETE);
+      assert.match(scan.stderr, reason);
+      assert.equal(scan.result.completed, false);
+    }
+  }
+  const changeToLink = (file) => replaceOpenAIBase(fx, () => {
+    fs.unlinkSync(path.join(fx.dir, file));
+    fs.symlinkSync("README.md", path.join(fx.dir, file));
+    fx.git("add", "--", file);
+    fx.git("commit", "-q", "-m", "replace with symlink");
+  });
+  changeToLink(OPENAI_SKILL);
+  const skill = localScan(t, fx, { env: OPENAI_TEST_ENV });
+  assert.equal(skill.status, local.EXIT.INCOMPLETE);
+  assert.match(skill.stderr, /SKILL\.md as a nonempty regular file from the base/);
+  changeToLink(OPENAI_COMPANION);
+  const symlink = localScan(t, fx, { env: OPENAI_TEST_ENV });
+  assert.equal(symlink.status, local.EXIT.INCOMPLETE);
+  assert.match(symlink.stderr, /openai-runner\.mjs as a nonempty regular file from the default branch/);
+  const missing = fixture(t, {
+    settings: OPENAI_SETTINGS,
+    baseFiles: { [`${OPENAI_COMPANION}/child.mjs`]: companion.code },
+  });
+  const directory = localScan(t, missing, { env: OPENAI_TEST_ENV });
+  assert.equal(directory.status, local.EXIT.INCOMPLETE);
+  assert.match(directory.stderr, /openai-runner\.mjs as a nonempty regular file from the default branch/);
+  assert.equal(companion.calls().length, 0);
+});
+
+test("OpenAI clean scans require no verification and overrides never confer eligibility", (t) => {
+  const companion = openAICompanion(t, { scan: { output: result({ files_reviewed: 1, findings: [] }) } });
+  const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+  for (const [args, reason] of [
+    [["--provider", "openai"], /--provider overrides KIT_SECURITY_PROVIDER/],
+    [["--runner", "codex"], /--runner overrides KIT_SECURITY_RUNNER/],
+    [["--model", "fixture-gpt", "--effort", "low", "--max-turns", "10"], /--model overrides KIT_SECURITY_MODEL.*--effort overrides KIT_SECURITY_EFFORT.*--max-turns overrides KIT_SECURITY_MAX_TURNS/s],
+    [["--no-fetch"], /--no-fetch/],
+  ]) {
+    const scan = localScan(t, fx, { args, env: OPENAI_TEST_ENV });
+    assert.equal(scan.status, local.EXIT.CLEAN, scan.stderr);
+    assert.equal(scan.result.completed, true);
+    assert.equal(scan.result.eligible, false);
+    assert.match(scan.result.ineligible.join("\n"), reason);
+  }
+  assert.deepEqual(companion.calls().map((c) => c.phase), Array(4).fill("scan"));
+});
+
+test("OpenAI failures and malformed verification stay incomplete and withhold raw output", (t) => {
+  for (const [scan, verify, reason] of [
+    [{ status: 11 }, null, /cause: rate limit/],
+    [{ raw: "malformed secret answer" }, null, /scan run produced no successful structured result/],
+    [{ output: result(THREE) }, { status: 12 }, /verify run failed.*cause: provider overload or server error/],
+    [{ output: result(THREE) }, { output: result({ verdicts: [{ id: "F1" }] }) }, /verify run produced no successful structured result/],
+  ]) {
+    const companion = openAICompanion(t, { scan, verify });
+    const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+    const localRun = localScan(t, fx, { env: OPENAI_TEST_ENV });
+    assert.equal(localRun.status, local.EXIT.INCOMPLETE);
+    assert.equal(localRun.result.completed, false);
+    assert.equal(localRun.result.eligible, false);
+    assert.match(localRun.stderr, reason);
+    assert.doesNotMatch(localRun.stdout + localRun.stderr + JSON.stringify(localRun.result), /hidden std|malformed secret answer|openai-fixture-key/);
+    assert.deepEqual(companion.calls().map((c) => c.phase), verify ? ["scan", "verify"] : ["scan"]);
+  }
+});
+
+test("OpenAI exit 1 surfaces only exact allow-listed guidance within a bounded diagnostic", (t) => {
+  const modelAccess =
+    "Check that KIT_SECURITY_MODEL names a Responses API model available to the project for OPENAI_API_KEY";
+  const effort =
+    "Choose a KIT_SECURITY_EFFORT value supported by the Responses API model in KIT_SECURITY_MODEL";
+  const capabilities =
+    "Check that the Responses API model in KIT_SECURITY_MODEL supports function calling and strict structured outputs";
+  const suffix = "; cause: other\n";
+  for (const [status, diagnostic, hint, verify] of [
+    [1, "poison @KEY@\n" + modelAccess + suffix, modelAccess],
+    [1, effort + suffix, effort, true],
+    [1, capabilities + suffix, capabilities],
+    [1, modelAccess + suffix + effort + suffix, null],
+    [1, modelAccess + " @KEY@" + suffix, null],
+    [1, "poison".repeat(1400) + "\n" + modelAccess + suffix, null],
+    [11, modelAccess + suffix, null],
+  ]) {
+    const failure = { status, diagnostic, output: result(THREE) };
+    const companion = openAICompanion(
+      t,
+      verify ? { scan: { output: result(THREE) }, verify: failure } : { scan: failure },
+    );
+    const fx = fixture(t, {
+      settings: OPENAI_SETTINGS,
+      baseFiles: { [OPENAI_COMPANION]: companion.code },
+    });
+    const run = localScan(t, fx, { env: OPENAI_TEST_ENV });
+    assert.equal(run.status, local.EXIT.INCOMPLETE);
+    assert.equal(run.result.completed, false);
+    assert.equal(run.result.eligible, false);
+    assert.deepEqual(messagesSaid(run.stderr, "error"), [
+      "the OpenAI " +
+        (verify ? "verify" : "scan") +
+        " run failed (exit status " +
+        status +
+        "); cause: " +
+        (status === 1 ? "other" : "rate limit") +
+        (hint ? ". " + hint : ""),
+    ]);
+    assert.doesNotMatch(
+      run.stdout + run.stderr + JSON.stringify(run.result),
+      /hidden std|poison|openai-fixture-key/,
+    );
+  }
+});
+
+test("interrupting the OpenAI verification stops the child and removes its scratch files", async (t) => {
+  const companion = openAICompanion(t, {
+    scan: { output: result({ files_reviewed: 1, findings: [finding()] }) },
+    verify: { sleep: 60_000 },
+  });
+  const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+  const c = localCommand(t, fx, { env: OPENAI_TEST_ENV });
+  const child = spawn(process.execPath, c.argv, { ...c.options, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => child.kill());
+  let output = "";
+  child.stdout.on("data", (d) => (output += d));
+  child.stderr.on("data", (d) => (output += d));
+  const exited = new Promise((resolve) => child.on("close", resolve));
+  for (let i = 0; i < 600 && companion.calls().length < 2 && child.exitCode === null; i++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  const verification = companion.calls()[1];
+  assert.equal(verification?.phase, "verify", output);
+  child.kill("SIGTERM");
+  assert.equal(await exited, local.EXIT.INCOMPLETE, output);
+  assert.match(output, /interrupted by SIGTERM/);
+  assert.ok(processGone(verification.pid));
+  assert.ok(!fs.existsSync(path.dirname(verification.env.RUNNER_TEMP)));
+  assert.equal(readJson(c.out).completed, false);
 });
 
 test("a variable wins over the file, and variables that cannot be read leave the result unable to stand in", (t) => {
@@ -2816,10 +3068,10 @@ test("git and gh get a PATH without relative entries or ones in the repository, 
   const wrappers = tempDir(t);
   const c = localCommand(t, fx, {
     pathPrefix: `bin${path.delimiter}${path.join(fx.dir, "node_modules", ".bin")}${path.delimiter}${wrappers}${path.delimiter}`,
-    env: { ANTHROPIC_AUTH_TOKEN: "user-auth-token", CLAUDE_CODE_OAUTH_TOKEN: "user-oauth-token" },
+    env: { ...OPENAI_TEST_ENV, ANTHROPIC_AUTH_TOKEN: "user-auth-token", CLAUDE_CODE_OAUTH_TOKEN: "user-oauth-token" },
   });
   // Each records its PATH, and the names of the keys and tokens it gets.
-  const KEYS = "^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_|GH_TOKEN=|GITHUB_TOKEN=)";
+  const KEYS = "^(ANTHROPIC_|OPENCODE_|CLAUDE_CODE_|OPENAI_|CODEX_|GH_TOKEN=|GITHUB_TOKEN=)";
   for (const [name, real] of [["git", local.which("git")], ["gh", path.join(c.ghStub.bin, "gh")]])
     fs.writeFileSync(
       path.join(wrappers, name),
@@ -2843,7 +3095,7 @@ test("git and gh get a PATH without relative entries or ones in the repository, 
     assert.ok(given.includes(`${name} ran`), `${name} did not run`);
     assert.ok(given.includes(`${name} GH_TOKEN`) && given.includes(`${name} GITHUB_TOKEN`), given.join("\n"));
   }
-  assert.deepEqual(given.filter((l) => /^(git|gh) (ANTHROPIC_|OPENCODE_|CLAUDE_CODE_)/.test(l)), []);
+  assert.deepEqual(given.filter((l) => /^(git|gh) (ANTHROPIC_|OPENCODE_|CLAUDE_CODE_|OPENAI_|CODEX_)/.test(l)), []);
   assert.equal(fx.claude.calls()[0].env.ANTHROPIC_API_KEY, "ak");
 });
 
@@ -3714,4 +3966,70 @@ test("a long result is cut to fit one comment, and one too long for that is not 
   assert.equal(r.status, 3);
   assert.equal(r.posted.length, 0);
   assert.match(r.stderr, /too long for one comment/);
+});
+
+// Exercise the installed Responses runner through the local command. The
+// fixture's trusted blob replaces only HTTPS, keeping the actual tool loop,
+// skill loading, phase isolation, schema checks and result handoff intact.
+test("local OpenAI scan and fresh verification complete through the real Responses runner", (t) => {
+  const runner = ".github/scripts/openai-runner.mjs";
+  const source = fs.readFileSync(path.join(root, runner), "utf8");
+  const transport = `
+    import { EventEmitter } from "node:events";
+    import assert from "node:assert/strict";
+    https.request = (url, options, respond) => {
+      assert.equal(String(url), "https://api.openai.com/v1/responses");
+      assert.equal(options.headers.authorization, "Bearer test-only-openai");
+      const req = new EventEmitter();
+      req.end = (body) => {
+        const request = JSON.parse(body);
+        assert.equal(request.model, "gpt-6.2-sol");
+        assert.equal(request.reasoning.effort, "high");
+        assert.equal(request.store, false);
+        assert.ok(request.instructions.includes("base scan skill"));
+        assert.deepEqual(request.tools.map((t) => t.name).sort(), ["Glob", "Grep", "Read"]);
+        const verify = request.text.format.name === "verify";
+        const files = ["files.txt", "diff.patch", ...(verify ? ["candidates.json"] : [])];
+        const reads = request.input.filter((i) => i.type === "function_call_output")
+          .map((i) => JSON.parse(i.output));
+        let item;
+        const index = reads.filter((r) => r.next_offset === null).length;
+        if (index < files.length) {
+          const file = path.join(process.env.SCAN_INPUT, files[index]);
+          item = { type: "function_call", status: "completed", name: "Read",
+            call_id: "read_" + reads.length, arguments: JSON.stringify({ path: file, offset: reads.at(-1)?.next_offset ?? 0 }) };
+        } else {
+          const total = reads[0].text.split("\\n").filter((line) => /^\\d+\\t\\d+\\t/.test(line)).length;
+          assert.ok(total > 0);
+          if (verify) assert.equal(JSON.parse(reads.at(-1).text).findings[0].id, "F1");
+          const result = verify
+            ? { verdicts: [${JSON.stringify(VERDICTS.verdicts[0])}] }
+            : { files_reviewed: total, findings: [${JSON.stringify(finding())}] };
+          item = { type: "message", role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: JSON.stringify(result) }] };
+        }
+        const response = Readable.from([Buffer.from(JSON.stringify({ status: "completed", output: [item] }))]);
+        response.statusCode = 200;
+        response.headers = { "content-type": "application/json" };
+        respond(response);
+      };
+      return req;
+    };
+  `;
+  const fx = fixture(t, {
+    settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: openai\nKIT_SECURITY_EFFORT: high\n",
+    baseFiles: { [runner]: transport + source.replace(/^#![^\n]*\n/, "") },
+    headFiles: { [runner]: "throw new Error('head runner must not run');\n" },
+  });
+  const scan = localScan(t, fx, {
+    env: { OPENAI_API_KEY: "test-only-openai" },
+  });
+  assert.equal(scan.status, 2, scan.stderr);
+  assert.equal(scan.result.eligible, true, JSON.stringify(scan.result.ineligible));
+  assert.equal(scan.result.findings.length, 1);
+  assert.equal(scan.result.findings[0]._filter_metadata.confidence, 9);
+  const post = runPost(t, fx, scan.result, { args: ["--dry-run"] });
+  assert.equal(post.status, 0, post.stderr);
+  assert.match(post.stdout, /\*\*Eligible to stand in\*\*/);
+  assert.doesNotMatch(scan.stdout + scan.stderr + post.stdout + post.stderr, /test-only-openai/);
 });

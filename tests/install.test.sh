@@ -88,22 +88,27 @@ check test "$(mode_of "$t/.github/scripts/mcp-server.mjs")" = 644
 check test "$(mode_of "$t/.github/gh-agent-kit.lock")" = 644
 check test -z "$(temp_files "$t")"
 
-it "a fresh install records the hosted OpenAI runner and its three callers"
+it "a fresh install records the OpenAI runner and its hosted and local launchers"
 check cmp -s "$kit/.github/scripts/openai-runner.mjs" "$t/.github/scripts/openai-runner.mjs"
 check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/openai-runner.mjs",'
 check node --check "$t/.github/scripts/openai-runner.mjs"
+check contains "$t/.github/scripts/security-scan-local.mjs" 'openai-runner.mjs'
 for workflow in pr-review security-scan issue-triage; do
   check contains "$t/.github/workflows/$workflow.yml" 'openai-runner.mjs'
   check contains "$t/.github/workflows/$workflow.yml" 'secrets.OPENAI_API_KEY'
 done
 
-it "a fresh install ships the local Codex entry point and records it in the lock"
+it "a fresh install ships the shared local review entry point and records it in the lock"
 check cmp -s "$kit/.github/scripts/codex-review-local.mjs" "$t/.github/scripts/codex-review-local.mjs"
 check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/codex-review-local.mjs",'
-(cd "$t" && node .github/scripts/codex-review-local.mjs --help) > "$work/codex-help" 2>&1
-check contains "$work/codex-help" 'codex-review-local.mjs'
-check contains "$work/codex-help" '--model'
-check contains "$work/codex-help" '--effort'
+(cd "$t" && node .github/scripts/codex-review-local.mjs --help) > "$work/review-help" 2>&1
+check contains "$work/review-help" 'codex-review-local.mjs'
+check contains "$work/review-help" '--model'
+check contains "$work/review-help" '--effort'
+for runner in codex claude-code opencode; do
+  check contains "$work/review-help" "$runner"
+done
+check contains "$work/review-help" '--runner'
 
 it "a fresh install puts the local security scan where the setup guide names it, runnable with node"
 check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
@@ -112,12 +117,13 @@ check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/security-scan-lo
 check contains "$kit/docs/setup.md" 'gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \'
 check contains "$kit/docs/setup.md" "-f 'ref=main' --jq .content | base64 -d > \"\$scan\" &&"
 check contains "$kit/docs/setup.md" 'test -s "$scan" &&'
-check contains "$kit/docs/setup.md" 'node "$scan" --pr 42'
+check contains "$kit/docs/setup.md" 'node "$scan" --pr 42 --head HEAD_SHA'
 check contains "$kit/docs/setup.md" 'test -s "$scan" && node "$scan" post --result'
 check contains "$kit/docs/setup.md" 'command -v gh base64 mktemp node'
 check contains "$kit/docs/setup.md" 'base repository (the one the pull request is opened against'
 (cd "$t" && node .github/scripts/security-scan-local.mjs --help) > "$work/scan-help" 2>&1
 check contains "$work/scan-help" "exits 0 for no findings, 2 for findings and 3 for a scan"
+check contains "$work/scan-help" 'OPENAI_API_KEY'
 # --help says to launch the default branch's copy, written outside the checkout,
 # without the repository's git.
 check contains "$work/scan-help" 'gh api --method GET "repos/<owner/repo>/contents/.github/scripts/security-scan-local.mjs" \'
@@ -526,6 +532,10 @@ check contains "$t/.github/gh-agent-kit.lock" "\"$rule\""
 check contains "$t/AGENTS.md" "$rule"
 check contains "$t/.agents/skills/github-issue-e2e/SKILL.md" "$rule"
 check contains "$t/$rule" 'command -v gh base64 mktemp node'
+for key in ANTHROPIC_API_KEY OPENCODE_API_KEY OPENAI_API_KEY; do
+  check contains "$t/$rule" "$key"
+done
+check contains "$t/$rule" '.github/scripts/openai-runner.mjs'
 check contains "$t/$rule" 'gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \'
 check contains "$t/$rule" "-f 'ref=main' --jq .content | base64 -d > \"\$scan\" &&"
 check contains "$t/$rule" 'test -s "$scan" &&'

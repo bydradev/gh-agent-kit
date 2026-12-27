@@ -14,6 +14,15 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Local review and hosted scan stand-ins across providers (2026-12-27)
+
+[#243](https://github.com/bydradev/gh-agent-kit/issues/243) adds Claude
+Code and OpenCode to [local pre-PR review](setup.md#local-pre-pr-review-and-scan)
+and adds the OpenAI Responses API to the
+[installed scan stand-in procedure](../.github/gh-agent-kit/scan-stand-in.md).
+Targets gain these paths when the updated installed files reach their
+default branch. Existing provider settings and secrets carry forward.
+
 ### Hosted OpenAI and local model settings (2026-12-27)
 
 [#240](https://github.com/bydradev/gh-agent-kit/issues/240) adds opt-in
@@ -26,7 +35,7 @@ Existing installations keep their provider settings.
 [#237](https://github.com/bydradev/gh-agent-kit/issues/237) adds an
 installed local command for reviewing and scanning committed changes with
 GPT-6.2 Sol at xhigh effort, including repeat rounds before opening a PR.
-See [local pre-PR review and scan](setup.md#local-pre-pr-review-and-scan-with-codex).
+See [local pre-PR review and scan](setup.md#local-pre-pr-review-and-scan).
 
 ### OpenCode v2 upgrade (2026-12-24)
 
