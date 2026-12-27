@@ -13,7 +13,7 @@ Setting up takes five steps:
 4. [Merge the install pull request](#4-merge-the-install-pull-request)
 5. [Check the first runs](#5-check-the-first-runs)
 
-See also [Hosted OpenAI](#hosted-openai), [Local pre-PR review and scan with Codex](#local-pre-pr-review-and-scan-with-codex),
+See also [Hosted OpenAI](#hosted-openai), [Local pre-PR review and scan](#local-pre-pr-review-and-scan),
 [Costs](#costs), [OpenCode Go](#opencode-go),
 [What each run may do](#what-each-run-may-do), [The verdict
 check](#the-verdict-check), [The scan's instructions
@@ -133,8 +133,9 @@ Read this section at the installed commit (`ref` in
 Run `install.sh` only at the operator's request.
 
 - **File ownership.** Change this block and kit-owned workflows, MCP server,
-  skills, stand-in procedure, local scan command and label script upstream in
-  gh-agent-kit, including issue forms when `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
+  skills, stand-in procedure, local review and scan commands, OpenAI runner
+  and label script upstream in gh-agent-kit, including issue forms when
+  `issue_forms` is `kit`. The [lock file](#the-lock-file) records the installed commit.
   Each repository owns its [security review instructions](#the-scans-instructions-file).
 - **Workflow pins.** Merge Dependabot bumps through the normal PR process.
   The next [kit update](#updates) restores the release's pins.
@@ -739,7 +740,9 @@ for its own runs, and it does not run until it is merged. It has no
 setting: to turn it off, disable the workflow in the repository's Actions
 tab.
 
-## Local pre-PR review and scan with Codex
+<a name="local-pre-pr-review-and-scan-with-codex"></a>
+
+## Local pre-PR review and scan
 
 Run a trusted copy of `.github/scripts/codex-review-local.mjs` from
 outside the repository under review. Start in a trusted kit checkout
@@ -757,32 +760,46 @@ git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.
 test -s "$reviewer"
 ```
 
-On macOS or Linux, use Node, Git 2.45 or later and an authenticated
-Codex CLI. The commands were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
-with an account that can use the selected model, or supply `CODEX_API_KEY` to the
-command's environment. The key uses a temporary Codex home. To use
-saved sign-in, the selected `CODEX_HOME` must be outside the checkout
-and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
-authenticated Codex home lets you keep your normal global guidance.
-Both modes default to `gpt-6.2-sol` at `xhigh` effort. Add `--model <id>`
-or `--effort <level>` to either command to override that choice, for
-example `--model gpt-6.2-sol --effort high`. The model ID syntax matches
-[hosted OpenAI](#hosted-openai). In addition to the hosted effort levels,
-local commands accept `ultra` when the installed CLI and model support it.
-Confirm your CLI and account support the combination. Scan verification
-uses the same selection. Local runs ignore hosted provider settings.
-The operator must authorize sending the repository's inputs to OpenAI.
+On macOS or Linux, use Node, Git 2.45 or later and the selected CLI
+on the trusted PATH. The installed file keeps its original name.
+Use `review --runner` to choose one of these runners. The pre-PR `scan`
+subcommand uses Codex.
+
+| Runner | CLI and credential | Default model | Default effort |
+| --- | --- | --- | --- |
+| `codex` (default) | Codex CLI, saved sign-in or `CODEX_API_KEY` | `gpt-6.2-sol` | `xhigh` |
+| `claude-code` | Claude Code 2.1.352 and `ANTHROPIC_API_KEY` | `claude-opus-5-5` | `medium` |
+| `opencode` | OpenCode 2.5.1 and `OPENCODE_API_KEY` for Go | `deepseek-v4.1-flash` | Model default |
+
+The Codex commands were checked with Codex CLI 0.180.0 on 2026-12-27.
+A key uses a temporary Codex home. For saved sign-in, the selected
+`CODEX_HOME` must be outside the checkout and contain no global
+`AGENTS.md` or `AGENTS.override.md`. A separate authenticated Codex home
+lets you keep your normal global guidance.
+
+Use `--model <id>` and `--effort <level>` to override the defaults.
+Confirm your CLI and account support the combination. Codex accepts
+`ultra` in addition to the [hosted effort levels](#hosted-openai) when the
+CLI and model support it. OpenCode requires a Go model and checks an
+explicit effort against that model's variants. Scan verification uses
+the scan's model and effort. Local pre-PR runs ignore hosted provider
+settings. Obtain the operator's approval to send the repository's inputs
+to the selected provider.
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. Use the trusted launcher and Node path from the
-same shell, keeping the trusted PATH in effect:
+same shell, keeping the trusted PATH in effect.
 
 ```sh
+# Choose the review command for your configured credential.
 "$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
+"$node_bin" "$reviewer" review --runner claude-code --base origin/main --head HEAD > "$review_dir/review-claude-1.json"
+"$node_bin" "$reviewer" review --runner opencode --base origin/main --head HEAD > "$review_dir/review-opencode-1.json"
+
 "$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
 ```
 
-Check each exit status separately.
+Check the exit status of each command you run.
 
 | Exit | Meaning | Next step |
 | --- | --- | --- |
@@ -794,13 +811,21 @@ Check each exit status separately.
 The command reports missing evidence and common CLI, authentication and
 service failures on stderr without echoing raw provider output.
 Each completed report includes the mode, resolved commit IDs,
-model, effort, round, covered files and findings. A follow-up requires
-the same model, effort, resolved base and merge base. If any change, start a
-new round and reassess earlier findings using the new committed
-evidence. After committing fixes, rerun the applicable mode with
-`--previous "$review_dir/review-1.json"` (or the previous scan report for
-`scan`) and redirect to a new file. Each round rechecks the committed change.
-Repeat local Codex rounds as needed.
+model, effort, round, covered files and findings. Claude Code and OpenCode
+reports identify the runner explicitly. Codex accepts earlier reports
+without a runner field. A follow-up requires the same runner, model,
+effort, resolved base and merge base. If any change, start a new review
+or scan and reassess earlier findings against the new committed evidence.
+After committing fixes, rerun the applicable command with `--previous`
+pointing to its prior report and redirect to a new file. Each round
+rechecks the committed change. For example, after addressing Claude Code
+findings, run the same review against the new `HEAD`.
+
+```sh
+"$node_bin" "$reviewer" review --runner claude-code --base origin/main --head HEAD \
+  --previous "$review_dir/review-claude-1.json" > "$review_dir/review-claude-2.json"
+```
+
 Count only hosted review rounds toward the three-round escalation rule in
 [the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
 Remove the private reports and launcher when finished.
@@ -872,18 +897,29 @@ For exit 4, use the report's base and head commits for all remaining work.
 
 The command supplies the committed patch, selected supporting files,
 applicable base guidance, including the full applicable base
-`AGENTS.md` files, and earlier findings to Codex. Review also sends commit messages and trailers in the selected range.
-The patch can contain removed material. Review these inputs for sensitive data before
-running and use a trusted Codex installation, credential store and
-host configuration.
-The invocation uses a scratch working directory, read-only shell
-sandbox, ephemeral sessions and disabled user config, web search, hooks,
-shell tools and connectors. Host-level Codex policy can still apply.
+`AGENTS.md` files, and earlier findings to the selected runner.
+Review also sends commit messages and trailers in the selected range.
+The patch can contain removed material. Review these inputs for sensitive
+data before running. Use a trusted CLI installation and host
+configuration. The model receives the supplied evidence without repository
+access through shell, file, web or MCP tools.
 
-The commands produce local reports and have no GitHub posting step.
-Keep scan findings private. Required hosted checks still apply and a
-Codex result cannot serve as a hosted scan stand-in. Use the existing
-[stand-in procedure](#the-local-security-scan) for that purpose.
+Codex runs in a scratch working directory with a read-only sandbox,
+ephemeral sessions and user config disabled. Host-level Codex policy can
+still apply. Claude Code and OpenCode use isolated temporary working and
+configuration directories and receive only the selected provider's
+credential. The command checks the CLI version without the key and
+refuses recognized host-managed settings that could override the
+restrictions. On Linux, install `bubblewrap` and `socat` for Claude Code's
+subprocess isolation, as in [the review workflow](../.github/workflows/pr-review.yml).
+Review the CLI documentation for
+[Claude Code's tool restrictions](https://code.claude.com/docs/en/cli-reference)
+and [OpenCode's standalone mode](https://opencode.ai/v2/docs/cli/),
+checked 2026-12-27.
+
+The commands produce private local reports. Required hosted checks still
+apply. Only [the hosted scan stand-in procedure](#the-local-security-scan)
+can produce a result for readiness reporting after qualifying failures.
 
 Codex references checked on 2026-12-27:
 [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
@@ -1513,10 +1549,6 @@ cancelled run shows whether the request was waiting, retrying or stalled.
 
 ### The local security scan
 
-When the hosted scanner uses OpenAI, there is no eligible local stand-in.
-Use [local Codex](#local-pre-pr-review-and-scan-with-codex) for pre-PR
-checks and resolve any hosted failure in Actions.
-
 **Arrived from an older installed block?** Before using these instructions,
 check `kit-manifest.txt` at the kit `ref` recorded in the target's
 default-branch `.github/gh-agent-kit.lock`. If that revision predates
@@ -1525,18 +1557,21 @@ default-branch `.github/gh-agent-kit.lock`. If that revision predates
 at that same revision. Only use a stand-in those rules allow.
 If the manifest lists the procedure but it is missing from the target's
 default branch, or the installation cannot be verified, no stand-in is
-available. Report the gap.
+available. Report the gap. For OpenAI, the target's default branch must
+carry the kit update that adds this path.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
 packages), git 2.41 or later (for `git --attr-source`, which Git 2.41.0's
-release notes introduce, read 2026-12-07), the CLI version the kit pins on the path (Claude
-Code, or OpenCode on the `opencode` runner; `--claude` or `--opencode`
-names another path) and the provider's key in `ANTHROPIC_API_KEY` or
-`OPENCODE_API_KEY` (for a run that stands in for the hosted scan, a key
-the operator supplied, as *When it stands in* below says). `gh` only
-reads (the pull request, the repository's variables, the default branch)
-until the separate `post` step.
+release notes introduce, read 2026-12-07), `gh` and the configured
+provider's key. Anthropic needs `ANTHROPIC_API_KEY` and the pinned Claude
+Code CLI. OpenCode Go needs `OPENCODE_API_KEY` and the pinned CLI for its
+runner. Use `--claude` or `--opencode` to name another path.
+OpenAI needs `OPENAI_API_KEY` and uses the
+[Responses API](#hosted-openai) with the configured model and effort.
+It needs no model CLI. For a stand-in, use the key the operator named
+under *When it stands in* below. `gh` only reads until the separate
+`post` step.
 
 Run the command as the default branch's copy, written outside the
 checkout. A pull request's head can change
@@ -1546,15 +1581,25 @@ is no safer: anyone with write access can push a branch with their own
 copy and open a pull request against it, so the launch never reads the
 base's copy. From the checkout, with `OWNER/REPO` standing for the
 base repository (the one the pull request is opened against, not the
-head's fork) and `main` for its default branch:
+head's fork) and `main` for its default branch. In Bash, substitute the
+repository, default branch, PR number and full current head SHA. Supply
+the operator-designated key only to the final `node` process.
 
 ```sh
+set -o pipefail
 scan=$(mktemp -d)/security-scan-local.mjs &&
   gh api --method GET "repos/OWNER/REPO/contents/.github/scripts/security-scan-local.mjs" \
     -f 'ref=main' --jq .content | base64 -d > "$scan" &&
   test -s "$scan" &&
-  node "$scan" --pr 42
-test -s "$scan" && node "$scan" post --result <the result file it names>
+  node "$scan" --pr 42 --head HEAD_SHA
+```
+
+Only after confirming the completed scan is eligible, post its unedited
+result with the same trusted launcher. Replace `RESULT_FILE` with the
+result path and leave the model key out of the environment:
+
+```sh
+test -s "$scan" && node "$scan" post --result RESULT_FILE
 ```
 
 The launch reads the default branch's copy from GitHub's API and runs none of the
@@ -1581,14 +1626,16 @@ request, and nothing to stand in for its hosted scan. A pull request whose
 base is not the default branch has no stand-in either: the command scans
 it, and the result says it cannot stand in.
 
-The command needs no other file of the kit. It compares itself with the
-default branch's copy and stops (exit 3), saying how to launch it, when it
-is not that copy; `post` does the same with the default branch's tip. That check runs after the file has been read, so it
-cannot undo what another copy has already done, and such a copy need not
-check at all: it only catches launching the checkout's or the base's copy
-by mistake. The default branch is trusted as it stands: the kit does not
-require it to be protected, though protecting it keeps a writer from
-changing the command there without a review.
+The command compares itself with the default branch's copy and stops
+(exit 3), saying how to launch it, when it is not that copy. `post` does
+the same with the default branch's tip. For OpenAI, the command also
+verifies the default-branch commit against GitHub and loads that commit's
+`.github/scripts/openai-runner.mjs` outside the checkout. It records the
+runner's SHA-256 and `post` verifies it against the trusted branch before
+publication. The launcher's self-check catches accidentally launching a
+checkout's or PR base's copy that includes the check. Establish trust
+before launching any code on your machine. The default branch is trusted
+as it stands. Branch protection can require review before changes reach it.
 
 The `gh`, `base64`, `mktemp` and `node` in those lines are the ones your shell
 finds, in the checkout, before the command starts: a relative or
@@ -1632,9 +1679,9 @@ path, and never in the repository (a `node_modules/.bin` or a direnv `bin`
 there) or through a symlink into it; `--claude` or `--opencode` naming a
 file in the repository is refused. `git` and `gh` themselves get that
 filtered `PATH`, for the programs they start (`ssh`, a credential
-helper), and the user's environment without the model's keys (every
-`ANTHROPIC_`, `OPENCODE_` and `CLAUDE_CODE_` variable); the GitHub tokens
-stay, as `gh` and a credential helper for the fetch may need them. Every
+helper), and the user's environment with all `ANTHROPIC_`, `OPENCODE_`,
+`CLAUDE_CODE_`, `OPENAI_` and `CODEX_` variables removed. The GitHub
+tokens stay, as `gh` and a credential helper for the fetch may need them. Every
 `git` the command runs, in the user's repository or its own, runs with
 the hooks folder and the file-system monitor turned off (`-c
 core.hooksPath=` the null device, `-c core.fsmonitor=false`, passed to
@@ -1670,12 +1717,15 @@ outside the repository that holds links to programs inside it stays on
 the model's `PATH`. On OpenCode the requests to its
 model-list server have no time limit, as the workflow's `curl` has none
 (Node's `fetch` would give up after 300 s without an answer); a
-verification run follows when the scan has candidates, and the answers
-are checked and applied as the workflow applies them. A model run that
-fails is handled as the workflow handles it ([When a model run
-fails](#when-a-model-run-fails)), with a copy of the workflow's classifier
-that the tests hold to it: the error names the same class after `cause:`
-and none of the provider's text; on OpenCode a capacity refusal, an
+fresh verification run follows when the scan has candidates, and the answers
+are checked and applied as the workflow applies them. OpenAI uses the
+same scan prompts, schemas and restricted file tools through the Responses
+runner. Verification starts a new conversation. The key goes to the
+Responses runner only. A model run that fails reports a failure class after
+`cause:` and suppresses raw provider output. See [When a model run
+fails](#when-a-model-run-fails). For the
+CLI runners the local command uses a tested copy of the workflow's
+classifier. On OpenCode a capacity refusal, an
 overload or server error, a dropped connection or a rate limit carries the
 run on in the same session with the same waits (60, 120, then 180 s, the
 row starting again after a served step) and, for the passing errors, the
@@ -1774,8 +1824,9 @@ command does not ask it. Reading variables needs collaborator access
 the variables reference on precedence, read 2026-12-07); when they cannot
 be read, the file's values apply and the result cannot stand in.
 `--provider`, `--runner`, `--model`, `--effort` and `--max-turns` override
-them. The command requires the CLI version the base's `security-scan.yml`
-pins and, where the kit holds a checksum for the platform (the pins are
+them. For CLI runners, the command requires the version pinned in the
+base's `security-scan.yml` and, where the kit holds a checksum for the
+platform (the pins are
 linux-x64 builds, so only on linux-x64), the build's SHA-256; another
 version or build needs `--allow-unpinned`.
 
@@ -1796,11 +1847,11 @@ request's base commit
 or one with the same merge base with the head; the base the default
 branch; the repository `origin`'s
 (`--repo` naming another counts as an override); the settings read with
-the variables and not overridden; `KIT_SECURITY_SCAN` on; the pinned CLI,
-and its checksum where one is held; and no managed configuration for the
-runner (Claude Code or OpenCode) on the machine. (A command that is not the
-default branch's copy does not scan at all.) The result lists what made it
-ineligible.
+the variables and not overridden; and `KIT_SECURITY_SCAN` on. CLI runners
+also require the pinned CLI, its checksum where one is held and no
+managed configuration for that runner on the machine. OpenAI requires the
+verified default-branch Responses runner. The result lists the reasons
+it is ineligible.
 
 `post` reads a completed result, checks its fields before any reaches an
 API path, and checks it against the repository and the pull request: the
@@ -1827,9 +1878,10 @@ only that this is not the scan's. It
 posts one comment marked as a local scan, saying whether it is eligible (if
 the hosted scan twice failed to complete on this head) and carrying the
 head and base commits, the SHA-256 of the scanned diff, the kit's lock ref
-and the command's SHA-256, the CLI version and checksum, the model and
-effort, the findings and the structured result. It runs the
-public-content check at the default branch's tip on the comment first
+and the command's SHA-256, the CLI version and checksum or the OpenAI
+runner's SHA-256, the model and effort, the findings and the structured
+result. It runs the public-content check at the default branch's tip on
+the comment first
 (the hosted scan runs the base's, on a runner that holds none of your
 credentials; here it would run on your machine, so never the base's), as
 the hosted scan does for its findings, and posts nothing when the check refuses it or cannot run: the

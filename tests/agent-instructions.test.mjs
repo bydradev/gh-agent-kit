@@ -141,3 +141,7 @@ test("older scan links select the installed rules before launch without excusing
   assert.match(beforeLaunch, /`docs\/setup.md` at that same revision/);
   assert.match(beforeLaunch, /lists the procedure but it is missing .*no stand-in is available/);
 });
+
+test("the pre-PR guide preserves the original Codex link", () => {
+  assert.ok(read("docs/setup.md").includes('<a name="local-pre-pr-review-and-scan-with-codex"></a>'));
+});

@@ -41,8 +41,8 @@ scan runs on your own macOS or Linux checkout.
   rest are posted on the changed lines (marked unverified when it gave no
   verdict), with a record of what was scanned. Known-vulnerable
   dependencies are left to a dependency scanner such as Dependabot
-  ([The security scan](docs/setup.md#the-security-scan)). For Anthropic and OpenCode Go the same scan
-  runs from a local checkout too, and its result can stand in for a hosted
+  ([The security scan](docs/setup.md#the-security-scan)). Anthropic, OpenCode Go
+  and OpenAI can also run the scan locally. Its result can stand in for a hosted
   scan that twice failed to complete, only under the conditions the
   [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
   sets: the failures that qualify, a provider key the operator supplied,
@@ -157,8 +157,8 @@ On Go the model chooses the default effort ([OpenCode CLI](docs/setup.md#opencod
 The update check, issue-link check and runner-shutdown retry use no model.
 
 - **[OpenAI](docs/setup.md#hosted-openai)** uses the Responses API directly.
-  The kit enforces the tool list and turn limit. Local pre-PR review and
-  scan use the Codex CLI with their own model and effort flags.
+  The kit enforces the tool list and turn limit. The local scan used for
+  a hosted stand-in also calls the Responses API directly.
 
 - **OpenCode Go** is OpenCode's monthly model subscription. On Go each
   workflow runs in OpenCode's own CLI unless its runner setting
@@ -228,9 +228,11 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
 - An API key for each selected provider (Anthropic, OpenCode Go or OpenAI), `git` for the install and `gh` for the label
   script.
 - For a local scan eligible for the hosted stand-in procedure: Node, `git` 2.41 or
-  later, `gh`, the pinned Claude Code or OpenCode CLI, and a provider key.
-- For [local pre-PR review and scan with Codex](docs/setup.md#local-pre-pr-review-and-scan-with-codex),
-  use Node, Git and an authenticated Codex CLI.
+  later, `gh` and the operator's key for the configured provider. Anthropic
+  and OpenCode Go also need the pinned CLI for the configured runner.
+- For [local pre-PR review and scan](docs/setup.md#local-pre-pr-review-and-scan),
+  use Node, Git and the authenticated CLI for the selected runner.
+  Review supports Codex, Claude Code and OpenCode. Pre-PR scan uses Codex.
 
 ## Documentation
 

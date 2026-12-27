@@ -32,15 +32,15 @@ of write access, a failed settings job or a moved base.
 
 ## Check the provider
 
-For `KIT_SECURITY_PROVIDER=openai` there is no eligible stand-in.
-Keep the hosted failure visible. The local pre-PR Codex scan cannot
-replace a hosted scan.
+Only this procedure can produce a stand-in. Pre-PR review and scan reports
+cannot replace a hosted scan.
 
 The operator must name the variable or file for this repository's scans.
 A key merely present in the environment does not count. Confirm the scan
 would use that key for the configured provider (`ANTHROPIC_API_KEY` for
-Anthropic, `OPENCODE_API_KEY` for OpenCode Go). If no matching key was
-supplied, say the stand-in is unavailable and stop.
+Anthropic, `OPENCODE_API_KEY` for OpenCode Go, `OPENAI_API_KEY` for
+OpenAI). If no matching key was supplied, say the stand-in is unavailable
+and stop.
 
 Use only the variable set by the operator for the scan command, or the file
 the operator named. Pass the key only into the scan command's environment.
@@ -68,6 +68,11 @@ to `post`.
      test -s "$scan" &&
      node "$scan" --pr 42 --head HEAD_SHA
    ```
+
+   For OpenAI the command loads `.github/scripts/openai-runner.mjs` from
+   the verified default-branch commit and calls the Responses API with
+   the configured model and effort. It records the runner's SHA-256.
+   It needs no Codex CLI, sign-in or `CODEX_API_KEY`.
 
 2. Scan exit 0 means no findings. Exit 2 means completed **with findings**.
    Any other status means incomplete. Only for a completed, eligible scan
