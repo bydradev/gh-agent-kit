@@ -292,12 +292,12 @@ jobs:
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
           # the model step on the claude-code runner. OpenCode's CLI takes
-          # any of Go's endpoints, for the models its pinned release lists
-          # (the run fetches no newer list, so another fails at the model
-          # step). Go's endpoint table is not the whole list: the default
-          # answered on the Anthropic endpoint on 2026-10-25 though the table
-          # names only the OpenAI-style endpoint for it (the kit's setup
-          # guide,
+          # any of Go's endpoints, for the models it lists when it runs (its
+          # release's list, with what OpenCode's Console gives for the key;
+          # another fails at the model step). Go's endpoint table is not the
+          # whole list: the default answered on the Anthropic endpoint on
+          # 2026-10-25 though the table names only the OpenAI-style endpoint
+          # for it (the kit's setup guide,
           # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go).
           # Go's -contributor models train on prompts, so they are refused.
           go_model() {
@@ -837,12 +837,12 @@ jobs:
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
           # the model step on the claude-code runner. OpenCode's CLI takes
-          # any of Go's endpoints, for the models its pinned release lists
-          # (the run fetches no newer list, so another fails at the model
-          # step). Go's endpoint table is not the whole list: the default
-          # answered on the Anthropic endpoint on 2026-10-25 though the table
-          # names only the OpenAI-style endpoint for it (the kit's setup
-          # guide,
+          # any of Go's endpoints, for the models it lists when it runs (its
+          # release's list, with what OpenCode's Console gives for the key;
+          # another fails at the model step). Go's endpoint table is not the
+          # whole list: the default answered on the Anthropic endpoint on
+          # 2026-10-25 though the table names only the OpenAI-style endpoint
+          # for it (the kit's setup guide,
           # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go).
           # Go's -contributor models train on prompts, so they are refused.
           go_model() {
@@ -2167,7 +2167,7 @@ jobs:
       #
       # A set effort level goes in the model id as provider/model#variant,
       # once the pinned CLI's model list shows the model has that variant.
-      # Cost and tokens are OpenCode's own, at Go's prices.
+      # Cost and tokens are OpenCode's own; the cost is 0 within Go's limits.
       - name: Run the review on OpenCode
         if: env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'opencode'
         env:
@@ -2232,7 +2232,9 @@ jobs:
               "${bound[@]}" /opt/agent-kit/opencode "$@"
           }
           # The model's entry and its variants come from the pinned CLI's own
-          # model list on a short-lived server (no newer list is fetched):
+          # model list on a short-lived server (no newer public list is
+          # fetched, but with a key the CLI applies OpenCode's Console's
+          # provider settings to it):
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.

@@ -827,8 +827,9 @@ What to know first (read 2026-10-23 unless a date is given):
 On `opencode-go` the review, the scan and triage run in
 [OpenCode's CLI](https://opencode.ai/docs/cli/) unless their runner setting
 says `claude-code` (see [OpenCode Go](#opencode-go) for why). The kit pins
-OpenCode 2.5.1. The CLI takes any Go model that release's model list
-includes, including the ones Go serves only on its OpenAI-style endpoints
+OpenCode 2.5.1. The CLI takes any Go model it lists when it runs (that
+release's own list, with the Console's changes described below), including
+the ones Go serves only on its OpenAI-style endpoints
 (GLM, Kimi, MiMo, DeepSeek and others in
 [Go's endpoint table](https://opencode.ai/v2/docs/console/go/)); it sends
 DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/responses`,
@@ -844,8 +845,8 @@ a key 2.5.1 also applies the provider settings OpenCode's Console gives for
 it, about a second after it starts
 ([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/provider/opencode.ts),
 read 2026-12-27). So a model's endpoint, and the models listed, can change
-without a pin move. A model that is not listed fails the run, naming the
-setting. The
+without a pin move. A model in neither fails the run with "the pinned
+OpenCode does not list" it, naming the setting. The
 skills, the MCP server, its tools and the checks after the run are the
 same; the workflow holds OpenCode to what the Claude Code run allows (v2
 details read 2026-12-24; earlier OpenCode details read 2026-10-26 unless a
