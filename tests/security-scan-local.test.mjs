@@ -938,6 +938,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ script, phase, env, f
 process.stdout.write("hidden stdout " + env.OPENAI_API_KEY + "\\n");
 process.stderr.write("hidden stderr " + env.OPENAI_API_KEY + "\\n");
 const answer = ${JSON.stringify(answers)}[phase];
+if (answer?.diagnostic) process.stderr.write(answer.diagnostic.replaceAll("@KEY@", env.OPENAI_API_KEY));
 if (answer?.sleep) await new Promise((resolve) => setTimeout(resolve, answer.sleep));
 if (answer?.raw !== undefined) fs.writeFileSync(env.RESULT, answer.raw);
 else if (answer?.output) fs.writeFileSync(env.RESULT, JSON.stringify(answer.output));
@@ -1111,6 +1112,52 @@ test("OpenAI failures and malformed verification stay incomplete and withhold ra
     assert.match(localRun.stderr, reason);
     assert.doesNotMatch(localRun.stdout + localRun.stderr + JSON.stringify(localRun.result), /hidden std|malformed secret answer|openai-fixture-key/);
     assert.deepEqual(companion.calls().map((c) => c.phase), verify ? ["scan", "verify"] : ["scan"]);
+  }
+});
+
+test("OpenAI exit 1 surfaces only exact allow-listed guidance within a bounded diagnostic", (t) => {
+  const modelAccess =
+    "Check that KIT_SECURITY_MODEL names a Responses API model available to the project for OPENAI_API_KEY";
+  const effort =
+    "Choose a KIT_SECURITY_EFFORT value supported by the Responses API model in KIT_SECURITY_MODEL";
+  const capabilities =
+    "Check that the Responses API model in KIT_SECURITY_MODEL supports function calling and strict structured outputs";
+  const suffix = "; cause: other\n";
+  for (const [status, diagnostic, hint, verify] of [
+    [1, "poison @KEY@\n" + modelAccess + suffix, modelAccess],
+    [1, effort + suffix, effort, true],
+    [1, capabilities + suffix, capabilities],
+    [1, modelAccess + suffix + effort + suffix, null],
+    [1, modelAccess + " @KEY@" + suffix, null],
+    [1, "poison".repeat(1400) + "\n" + modelAccess + suffix, null],
+    [11, modelAccess + suffix, null],
+  ]) {
+    const failure = { status, diagnostic, output: result(THREE) };
+    const companion = openAICompanion(
+      t,
+      verify ? { scan: { output: result(THREE) }, verify: failure } : { scan: failure },
+    );
+    const fx = fixture(t, {
+      settings: OPENAI_SETTINGS,
+      baseFiles: { [OPENAI_COMPANION]: companion.code },
+    });
+    const run = localScan(t, fx, { env: OPENAI_TEST_ENV });
+    assert.equal(run.status, local.EXIT.INCOMPLETE);
+    assert.equal(run.result.completed, false);
+    assert.equal(run.result.eligible, false);
+    assert.deepEqual(messagesSaid(run.stderr, "error"), [
+      "the OpenAI " +
+        (verify ? "verify" : "scan") +
+        " run failed (exit status " +
+        status +
+        "); cause: " +
+        (status === 1 ? "other" : "rate limit") +
+        (hint ? ". " + hint : ""),
+    ]);
+    assert.doesNotMatch(
+      run.stdout + run.stderr + JSON.stringify(run.result),
+      /hidden std|poison|openai-fixture-key/,
+    );
   }
 });
 

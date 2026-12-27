@@ -151,9 +151,11 @@ if (binary === "claude") {
     result: diagnostic?.message ?? text,
   });
 } else if (binary === "opencode") {
-  const part = (type, fields) => ({ sessionID: "fixture", messageID: "step", type, ...fields });
+  const part = (type, fields) => ({
+    id: type, sessionID: "fixture", messageID: "step", type, ...fields,
+  });
   const stepEvent = (type, fields) => emit({
-    type: type.replace("-", "_"), sessionID: "fixture", part: part(type, fields),
+    type: type.replace("-", "_"), timestamp: 4, sessionID: "fixture", part: part(type, fields),
   });
   const retries = (position) => {
     for (const { position: at, fields } of scenario.retries ?? []) {
@@ -172,10 +174,17 @@ if (binary === "claude") {
   if (scenario.tool) stepEvent("tool-use");
   if (diagnostic) emit({ type: "error", sessionID: "fixture", error: { message: diagnostic.message } });
   if (scenario.repeatStep) stepEvent("step-start");
-  stepEvent("text", { id: "result", text });
+  stepEvent("text", { id: "result", text: scenario.restart ? "RAW_ABANDONED_ANSWER" : text });
   if (scenario.repeatText) stepEvent("text", { id: "another-result", text });
   retries("text");
-  if (!scenario.omitFinish) stepEvent("step-finish", { reason: scenario.truncate ? "length" : "stop" });
+  if (scenario.restart) {
+    for (const event of scenario.restart) {
+      if (event.type === "text" && event.part.text === undefined) event.part.text = text;
+      emit(event);
+    }
+  } else if (!scenario.omitFinish) {
+    stepEvent("step-finish", { reason: scenario.truncate ? "length" : "stop" });
+  }
   retries("finished");
 } else {
   emit({ type: "thread.started", thread_id: "fixture" });
@@ -219,6 +228,7 @@ if (binary === "claude") {
       truncate,
       omitFinish,
       retries,
+      restart,
     } = options;
     for (const filename of ["invocation.json", "invocations.jsonl", "version-env.json"]) {
       rmSync(join(bin, filename), { force: true });
@@ -239,6 +249,7 @@ if (binary === "claude") {
         truncate,
         omitFinish,
         retries,
+        restart,
         response: response ?? {
           reviewedPaths: ["sample.js"],
           findings: [],
@@ -585,6 +596,83 @@ test("OpenCode accepts recovered retries in the same review step without reporti
     assert.equal(result.status, 3, JSON.stringify(failure));
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_FINAL_ERROR/);
+  }
+});
+
+test("OpenCode discards partial text only when a retry leads to a fresh completed assistant", (t) => {
+  const { run } = fixture(t);
+  const options = {
+    extraArgs: ["--runner", "opencode"],
+    env: { OPENCODE_API_KEY: "fixture" },
+    retries: [{ position: "text" }],
+  };
+  const event = (type, fields) => ({
+    type: type.replace("-", "_"),
+    timestamp: 2004,
+    sessionID: "fixture",
+    part: { id: "fresh-" + type, sessionID: "fixture", messageID: "fresh", type, ...fields },
+  });
+  const start = event("step-start");
+  const answer = event("text");
+  const finish = event("step-finish", { reason: "stop" });
+  const retryFresh = {
+    type: "retry",
+    timestamp: 2004,
+    sessionID: "fixture",
+    messageID: "fresh",
+    attempt: 2,
+    nextRetryAt: 4004,
+    error: { type: "provider.transport", message: "RAW_RETRY_DIAGNOSTIC" },
+  };
+  const complete = [start, answer, finish];
+  for (const restart of [
+    complete,
+    [retryFresh, ...complete],
+    [
+      start,
+      event("text", { text: "a second partial answer" }),
+      retryFresh,
+      event("step-start", { id: "third-start", messageID: "third" }),
+      event("text", { id: "third-text", messageID: "third" }),
+      event("step-finish", { id: "third-finish", messageID: "third", reason: "stop" }),
+    ],
+  ]) {
+    const review = run("review", { ...options, restart });
+    assert.equal(review.status, 0, review.stderr);
+    assert.equal(JSON.parse(review.stdout).verdict, "clean");
+    assert.doesNotMatch(review.stdout + review.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_ABANDONED_ANSWER/);
+  }
+
+  for (const failure of [
+    { retries: [], restart: complete },
+    { tool: true, restart: complete },
+    { restart: [] },
+    { restart: [answer, finish] },
+    { restart: [event("step-start", { messageID: "step" }), ...complete] },
+    { restart: [start, event("text", { messageID: "step" }), answer, finish] },
+    { restart: [start, event("text", { id: "result" }), finish] },
+    { restart: [start, event("text", { sessionID: "other" }), finish] },
+    { restart: [start, { ...answer, sessionID: "other" }, finish] },
+    { restart: [start, { ...answer, timestamp: null }, finish] },
+    { restart: [start, answer, event("text", { id: "" }), finish] },
+    { restart: [start, answer, event("step-start", { messageID: "third" }), finish] },
+    { restart: [start, answer] },
+    { restart: [...complete, finish] },
+    { restart: [...complete, retryFresh] },
+    {
+      restart: [
+        start,
+        { type: "error", sessionID: "fixture", error: { message: "RAW_FINAL_ERROR" } },
+        answer,
+        finish,
+      ],
+    },
+    { restart: [{ ...retryFresh, attempt: 1 }, ...complete] },
+  ]) {
+    const review = run("review", { ...options, ...failure });
+    assert.equal(review.status, 3, JSON.stringify(failure));
+    assert.equal(review.stdout, "");
+    assert.doesNotMatch(review.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_ABANDONED_ANSWER|RAW_FINAL_ERROR/);
   }
 });
 

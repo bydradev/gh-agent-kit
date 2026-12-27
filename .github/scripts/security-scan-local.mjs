@@ -2537,6 +2537,19 @@ const OPENAI_CAUSES = {
   15: "runner shutdown or cancel",
 };
 
+// The verified runner prints fixed guidance and its cause on one line.
+// Only reproduce a known literal, even if stderr contains other text.
+const OPENAI_HINTS = [
+  "Set KIT_SECURITY_MODEL to a valid OpenAI model ID",
+  "Set KIT_SECURITY_EFFORT to low, medium, high, xhigh or max",
+  "Check that KIT_SECURITY_MODEL names a Responses API model available to the project for OPENAI_API_KEY",
+  "Choose a KIT_SECURITY_EFFORT value supported by the Responses API model in KIT_SECURITY_MODEL",
+  "Check that the Responses API model in KIT_SECURITY_MODEL supports function calling and strict structured outputs",
+  "OpenAI rejected a kit schema. Check the kit schema and whether KIT_SECURITY_MODEL supports function calling and strict structured outputs",
+  "Check KIT_SECURITY_MODEL and KIT_SECURITY_EFFORT against the Responses API model's supported settings",
+];
+const OPENAI_DIAGNOSTIC_LIMIT = 4096;
+
 async function runOpenAI({ runner, checkout, temp, input, settings, keys, text, schema, phase }) {
   if (!keys.OPENAI_API_KEY) fail("KIT_SECURITY_PROVIDER is openai but OPENAI_API_KEY is not set");
   const out = path.join(temp, `${phase}-result.json`);
@@ -2545,7 +2558,7 @@ async function runOpenAI({ runner, checkout, temp, input, settings, keys, text, 
   });
   const child = spawn(process.execPath, [runner, phase], {
     cwd: checkout,
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
     env: {
       OPENAI_API_KEY: keys.OPENAI_API_KEY,
       GITHUB_WORKSPACE: checkout,
@@ -2561,15 +2574,43 @@ async function runOpenAI({ runner, checkout, temp, input, settings, keys, text, 
     },
   });
   children.add(child);
+  let diagnostic = Buffer.alloc(0);
+  child.stderr.on("data", (chunk) => {
+    if (diagnostic)
+      diagnostic =
+        diagnostic.length + chunk.length <= OPENAI_DIAGNOSTIC_LIMIT
+          ? Buffer.concat([diagnostic, chunk])
+          : null;
+  });
   const status = await new Promise((resolve) => {
+    let timer;
+    child.stderr.on("error", () => {
+      diagnostic = null;
+    });
     child.once("error", () => resolve(1));
-    child.once("exit", (code, signal) => resolve(exitStatus(code, signal)));
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve(exitStatus(code, signal));
+    });
+    // Do not wait indefinitely for a descendant to close the stderr pipe.
+    child.once("exit", (code, signal) => {
+      timer = setTimeout(() => {
+        diagnostic = null;
+        child.stderr.destroy();
+        resolve(exitStatus(code, signal));
+      }, STDERR_GRACE_MS);
+    });
   });
   children.delete(child);
-  if (status !== 0)
+  if (status !== 0) {
+    const lines =
+      status === 1 && diagnostic ? diagnostic.toString("utf8").split("\n").slice(0, -1) : [];
+    const hints = OPENAI_HINTS.filter((hint) => lines.includes(hint + "; cause: other"));
+    const guidance = hints.length === 1 ? ". " + hints[0] : "";
     fail(
-      `the OpenAI ${phase} run failed (exit status ${status}); cause: ${OPENAI_CAUSES[status] ?? "other"}`,
+      `the OpenAI ${phase} run failed (exit status ${status}); cause: ${OPENAI_CAUSES[status] ?? "other"}${guidance}`,
     );
+  }
   let result;
   try {
     const stat = fs.lstatSync(out);

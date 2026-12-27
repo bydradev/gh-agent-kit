@@ -1157,28 +1157,50 @@ function opencodeMessage(output) {
   let textId;
   let text = "";
   let completed = false;
+  let awaitingFreshMessage = false;
+  let lastRetry = 0;
+  const seenMessages = new Set();
+  const seenParts = new Set();
   for (const line of output.trimEnd().split("\n")) {
     const event = decodeJson(line, "OpenCode emitted invalid JSONL");
     const part = event?.part;
     const retry = event?.type === "retry";
     const messageId = retry ? event.messageID : part?.messageID;
+    const stepStart = event?.type === "step_start" && part?.type === "step-start";
     requireCondition(
       typeof event?.sessionID === "string" &&
         event.sessionID &&
+        Number.isSafeInteger(event.timestamp) &&
+        event.timestamp >= 0 &&
         typeof messageId === "string" &&
         messageId &&
-        (session === undefined || event.sessionID === session) &&
-        (message === undefined || messageId === message),
+        (session === undefined || event.sessionID === session),
       "OpenCode emitted an event outside the review step",
     );
     session = event.sessionID;
-    message = messageId;
-    if (retry) {
-      // v2.5.1 can report a retried attempt before step_start appears.
-      // It emits at most one step_start for this assistant message.
+    if (message === undefined || awaitingFreshMessage) {
       requireCondition(
-        textId === undefined &&
-          !completed &&
+        !seenMessages.has(messageId) && (stepStart || retry),
+        "OpenCode emitted an unexpected event while starting a review attempt",
+      );
+      seenMessages.add(messageId);
+      message = messageId;
+      awaitingFreshMessage = false;
+    }
+    requireCondition(messageId === message, "OpenCode emitted an event outside the review step");
+    if (!retry) {
+      requireCondition(
+        part.sessionID === session &&
+          typeof part.id === "string" &&
+          part.id &&
+          (!seenParts.has(part.id) || (event.type === "text" && part.id === textId)),
+        "OpenCode emitted an invalid or repeated review part",
+      );
+      seenParts.add(part.id);
+    }
+    if (retry) {
+      requireCondition(
+        !completed &&
           hasFields(event, [
             "type",
             "timestamp",
@@ -1188,23 +1210,31 @@ function opencodeMessage(output) {
             "nextRetryAt",
             "error",
           ]) &&
-          Number.isSafeInteger(event.timestamp) &&
-          event.timestamp >= 0 &&
           Number.isSafeInteger(event.attempt) &&
-          event.attempt > 0 &&
+          event.attempt > lastRetry &&
           Number.isSafeInteger(event.nextRetryAt) &&
           event.nextRetryAt >= 0 &&
-          typeof event.error?.type === "string" &&
+          event.error &&
+          !Array.isArray(event.error) &&
+          typeof event.error.type === "string" &&
           typeof event.error.message === "string",
         "OpenCode emitted an invalid or late retry event",
       );
-    } else if (!started && event.type === "step_start" && part?.type === "step-start") {
+      lastRetry = event.attempt;
+      // v2.5.1 keeps the assistant ID when retrying without output.
+      // After text it abandons that assistant and allocates a new ID.
+      if (textId !== undefined) {
+        awaitingFreshMessage = true;
+        started = false;
+        textId = undefined;
+        text = "";
+      }
+    } else if (!started && stepStart) {
       started = true;
     } else if (started) {
       if (
         event.type === "text" &&
         part.type === "text" &&
-        typeof part.id === "string" &&
         typeof part.text === "string" &&
         (textId === undefined || textId === part.id)
       ) {
