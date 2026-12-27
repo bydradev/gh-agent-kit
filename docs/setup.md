@@ -1569,6 +1569,7 @@ Code CLI. OpenCode Go needs `OPENCODE_API_KEY` and the pinned CLI for its
 runner. Use `--claude` or `--opencode` to name another path.
 OpenAI needs `OPENAI_API_KEY` and uses the
 [Responses API](#hosted-openai) with the configured model and effort.
+Its file tools need Node with `path.matchesGlob`. Use Node 24 or later.
 It needs no model CLI. For a stand-in, use the key the operator named
 under *When it stands in* below. `gh` only reads until the separate
 `post` step.
@@ -1732,11 +1733,12 @@ row starting again after a served step) and, for the passing errors, the
 same limit of three; on Claude Code a run that ended in error within its
 first turn on one of those runs once more a minute later. A scan that
 completes after a carry-on or a rerun is like any other; a scan whose model
-run still fails did not complete (exit 3) and cannot stand in. The time
-limit is not applied,
-as the hosted scan this stands in for is the one that ran out of time; on
-OpenCode it still bounds those waits, and a wait that no longer fits stops
-the run with *time budget*.
+run still fails did not complete (exit 3) and cannot stand in. For OpenAI,
+`KIT_SECURITY_TIMEOUT_MINUTES` applies separately to the scan and to
+verification, if needed. Each phase stops with *time budget* at its deadline.
+Local Claude Code and OpenCode have no overall runtime deadline. On
+OpenCode, `KIT_SECURITY_TIMEOUT_MINUTES` still bounds the retry waits. A wait
+that no longer fits stops the run with *time budget*.
 Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the workflow sets,
 needs `bubblewrap` (and `socat`) on Linux, as *Install subprocess
 isolation dependencies* in the workflow says. An interrupt (`SIGINT` or

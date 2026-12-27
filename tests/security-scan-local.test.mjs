@@ -1022,6 +1022,19 @@ test("OpenAI uses the live default branch runner and a fresh verification", (t) 
   assert.equal(changed.posted.length, 0);
 });
 
+test("OpenAI refuses Node without path.matchesGlob before starting its runner", (t) => {
+  const companion = openAICompanion(t, {});
+  const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });
+  const c = localCommand(t, fx, { env: OPENAI_TEST_ENV });
+  const shim = path.join(tempDir(t), "without-matches-glob.mjs");
+  fs.writeFileSync(shim, 'import path from "node:path"; delete path.matchesGlob;\n');
+  const scan = spawnSync(process.execPath, ["--import", shim, ...c.argv], c.options);
+  assert.equal(scan.status, local.EXIT.INCOMPLETE, scan.stderr);
+  assert.match(scan.stderr, /needs Node with path\.matchesGlob; use Node 24 or later/);
+  assert.equal(readJson(c.out).eligible, false);
+  assert.deepEqual(companion.calls(), []);
+});
+
 test("OpenAI requires a live default tip, a regular runner and skill, and a matching key", (t) => {
   const companion = openAICompanion(t, {});
   const fx = fixture(t, { settings: OPENAI_SETTINGS, baseFiles: { [OPENAI_COMPANION]: companion.code } });

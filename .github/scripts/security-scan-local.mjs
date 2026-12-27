@@ -2909,6 +2909,9 @@ export async function scan(
         ineligible.push(`--${flag} overrides ${name}`);
       }
     const { settings, warnings } = checkScanSettings(raw);
+    const openai = settings.provider === "openai";
+    if (openai && typeof path.matchesGlob !== "function")
+      fail("the local OpenAI scan needs Node with path.matchesGlob; use Node 24 or later");
     for (const w of warnings) warn(w);
     if (settings.mode !== "push" && settings.mode !== "open")
       ineligible.push(
@@ -2938,7 +2941,6 @@ export async function scan(
       command_sha256: sha256(self),
       command_is_default_copy: isDefaultCopy,
     };
-    const openai = settings.provider === "openai";
     // Responses requires disjoint canonical paths for its workspace and inputs.
     const workPath = openai ? fs.realpathSync(work) : work;
     const checkout = path.join(workPath, "checkout");

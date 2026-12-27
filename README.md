@@ -230,6 +230,7 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
 - For a local scan eligible for the hosted stand-in procedure: Node, `git` 2.41 or
   later, `gh` and the operator's key for the configured provider. Anthropic
   and OpenCode Go also need the pinned CLI for the configured runner.
+  OpenAI needs Node with `path.matchesGlob`. Use Node 24 or later.
 - For [local pre-PR review and scan](docs/setup.md#local-pre-pr-review-and-scan),
   use Node, Git and the authenticated CLI for the selected runner.
   Review supports Codex, Claude Code and OpenCode. Pre-PR scan uses Codex.
