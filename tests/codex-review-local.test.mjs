@@ -271,6 +271,15 @@ test("incomplete results never emit a clean report or raw CLI diagnostics", (t) 
   }
 });
 
+test("Git errors identify the failing operation without echoing its arguments", (t) => {
+  const { run } = fixture(t);
+  const unknown = "fixture-unknown-ref";
+  const result = run("review", { baseRef: unknown });
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /git rev-parse did not complete/);
+  assert.doesNotMatch(result.stderr, new RegExp(unknown));
+});
+
 test("additional review context comes only from explicitly named committed regular files", (t) => {
   const { repo, run, invocation } = fixture(t);
   writeFileSync(join(repo, "caller.js"), "UNCOMMITTED_CALLER\n");

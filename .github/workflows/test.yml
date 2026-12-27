@@ -44,9 +44,8 @@ jobs:
         run: |
           files=$(grep -v -e '^#' -e '^$' kit-manifest.txt | sed 's/^seed //' | grep -E '\.(mjs|js|ya?ml)$')
           npx --yes prettier@3.9.10 --config .github/prettierrc.json --check $files
-  # The local security scan runs on developers' machines, macOS among them
-  # (BSD tools, no GNU coreutils), so its tests run on macOS too; the rest
-  # run on Linux above. Free on a public repository.
+  # The local scan and Codex runner support macOS, including its filesystem
+  # path and case behavior. The test matrix above also covers Linux.
   local-scan-macos:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -54,8 +53,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the local security scan on macOS
+      - name: Test the local scan and Codex runner on macOS
         run: |
           node --version
           git --version
-          node --test tests/security-scan-local.test.mjs
+          node --test tests/security-scan-local.test.mjs tests/codex-review-local.test.mjs
