@@ -53,10 +53,10 @@ function fixture(t, { scanRuleDirectory = false } = {}) {
   git("add", ".");
   git("commit", "-m", "base");
   const base = git("rev-parse", "HEAD");
-  const commit = (value) => {
+  const commit = (value, message = "update") => {
     writeFileSync(join(repo, "sample.js"), `export const value = ${value};\n`);
     git("add", "sample.js");
-    git("commit", "-m", "update");
+    git("commit", "-m", message);
     return git("rev-parse", "HEAD");
   };
   const head = commit(2);
@@ -83,7 +83,11 @@ emit({ type: "thread.started", thread_id: "fixture" });
 emit({ type: "turn.started" });
 emit({ type: "item.completed", item: { id: "progress", type: "agent_message", phase: "commentary", text: "Reviewing changes" } });
 if (scenario.tool) emit({ type: "item.started", item: { id: "tool", type: "tool_call", tool: "exec" } });
-const text = scenario.malformed ? "not JSON" : JSON.stringify(scenario.response);
+const evidence = JSON.parse(input.split("\\n\\n").at(-1));
+const response = scenario.response;
+response.reviewedCommits ??= evidence.commitMessages.map(({ oid }) => oid);
+response.findings = response.findings.map((finding) => ({ commit: null, ...finding }));
+const text = scenario.malformed ? "not JSON" : JSON.stringify(response);
 emit({ type: "item.completed", item: { id: "result", type: "agent_message", phase: "final_answer", text } });
 emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 `,
@@ -317,4 +321,57 @@ test("an exact base guidance path cannot load a directory's contents", (t) => {
   assert.equal(result.status, 3);
   assert.match(result.stderr, /base guidance is not a regular file/);
   assert.equal(result.stdout, "");
+});
+
+test("review covers message-only changes and can report a finding on a commit", (t) => {
+  const { head, commit, run, invocation } = fixture(t);
+  const revision = commit(3, "Temporary addition");
+  const reverted = commit(2, "Restore sample\n\nFixture-Trailer: COMMITTED_MESSAGE");
+  const response = {
+    reviewedPaths: [],
+    findings: [
+      {
+        commit: reverted,
+        path: null,
+        line: null,
+        severity: "low",
+        title: "Fixture message finding",
+        description: "Fixture evidence.",
+        previousId: null,
+      },
+    ],
+    dispositions: [],
+    limits: [],
+  };
+  const result = run("review", { baseRef: head, revision: reverted, response });
+  assert.equal(result.status, 2, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.coverage.reviewedCommits, [reverted, revision]);
+  assert.equal(report.findings[0].commit, reverted);
+  assert.match(invocation().input, /Fixture-Trailer: COMMITTED_MESSAGE/);
+  const incomplete = run("review", {
+    baseRef: head,
+    revision: reverted,
+    response: { ...response, reviewedCommits: [] },
+  });
+  assert.equal(incomplete.status, 3);
+  assert.match(incomplete.stderr, /every commit message/);
+});
+
+test("missing context diagnostics are bounded and shown as plain text", (t) => {
+  const { run } = fixture(t);
+  const response = {
+    reviewedPaths: [],
+    findings: [],
+    dispositions: [],
+    limits: ["Read caller.js for the missing call site."],
+  };
+  let result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /caller\.js/);
+  response.limits = ["Unsafe \u001b[2J"];
+  result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.doesNotMatch(result.stderr, /Unsafe|\u001b/);
 });

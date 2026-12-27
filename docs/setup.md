@@ -709,7 +709,7 @@ same shell, keeping the trusted PATH in effect:
 
 Both modes exit `0` for a completed run with no findings, `2` for
 findings and `3` when the run could not complete. Read stderr for a
-failure. Each completed report includes the mode, resolved commit IDs,
+failure or the reasons for incomplete coverage. Keep diagnostics private. Each completed report includes the mode, resolved commit IDs,
 model, effort, round, covered files and findings. A follow-up requires
 the same resolved base and merge base. If either has moved, start a
 new round and reassess earlier findings using the new committed
@@ -730,8 +730,8 @@ repository variable overrides do not apply to the local command.
 
 The command supplies the committed patch, selected supporting files,
 applicable base guidance, including the full applicable base
-`AGENTS.md` files, and earlier findings to Codex. The patch can
-contain removed material. Review these inputs for sensitive data before
+`AGENTS.md` files, and earlier findings to Codex. Review also sends commit messages and trailers in the selected range.
+The patch can contain removed material. Review these inputs for sensitive data before
 running and use a trusted Codex installation, credential store and
 host configuration.
 The invocation uses a scratch working directory, read-only shell
