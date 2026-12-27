@@ -679,29 +679,28 @@ used for your install. Prepare the launcher and private report directory
 before moving to the reviewed repository:
 
 ```sh
+kit_commit=$(git --no-replace-objects rev-parse --verify --end-of-options "${kit_ref:?set kit_ref to the verified kit tag or commit}^{commit}") &&
 review_dir=$(mktemp -d) &&
 node_bin=$(command -v node) &&
 test "${node_bin#/}" != "$node_bin" &&
 reviewer="$review_dir/codex-review-local.mjs" &&
-git show "${kit_ref}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
+git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
 test -s "$reviewer"
 ```
 
 On macOS or Linux, use Node, Git 2.45 or later and an authenticated
-Codex CLI. The commands
-were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
+Codex CLI. The commands were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
 with an account that can use GPT-6.2 Sol, or supply `CODEX_API_KEY` to the
 command's environment. The key uses a temporary Codex home. To use
 saved sign-in, the selected `CODEX_HOME` must be outside the checkout
 and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
 authenticated Codex home lets you keep your normal global guidance.
-Each mode runs `gpt-6.2-sol` at
-`xhigh` effort. The operator must authorize sending the repository's
+Each mode runs `gpt-6.2-sol` at `xhigh` effort. The operator must authorize sending the repository's
 committed diff and review instructions to OpenAI for this purpose.
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. Use the trusted launcher and Node path from the
-same shell:
+same shell, keeping the trusted PATH in effect:
 
 ```sh
 "$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
@@ -713,7 +712,8 @@ findings and `3` when the run could not complete. Read stderr for a
 failure. Each completed report includes the mode, resolved commit IDs,
 model, effort, round, covered files and findings. A follow-up requires
 the same resolved base and merge base. If either has moved, start a
-new round and reassess earlier findings using the new committed evidence. After committing fixes, rerun the applicable mode with
+new round and reassess earlier findings using the new committed
+evidence. After committing fixes, rerun the applicable mode with
 `--previous "$review_dir/review-1.json"` (or the previous scan report for
 `scan`) and redirect to a new file. Each round reviews the full committed
 diff and can reassess earlier findings. Repeat local rounds as needed.
