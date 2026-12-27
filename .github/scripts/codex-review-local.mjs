@@ -226,7 +226,7 @@ function baseGuidance(git, mode, base, changedPaths) {
   const scanSkill = ".agents/skills/github-security-scan/SKILL.md";
   const customSkills = mode === "review" ? configuredReviewSkills(git, base) : [];
   const skillRoots = customSkills.map((skill) => `.agents/skills/${skill}`);
-  const filenames = new Set([filename, "AGENTS.md", ...skillRoots]);
+  const filenames = new Set([filename, "AGENTS.md"]);
   if (mode === "scan") filenames.add(scanSkill);
   for (const changedPath of changedPaths) {
     const parts = changedPath.split("/");
@@ -235,9 +235,11 @@ function baseGuidance(git, mode, base, changedPaths) {
       requireCondition(filenames.size <= 128, "too many base rule locations to inspect");
     }
   }
-  const entries = git(["ls-tree", "--full-tree", "-r", "-z", base, "--", ...filenames])
-    .split("\0")
-    .filter(Boolean);
+  const exactEntries = git(["ls-tree", "--full-tree", "-z", base, "--", ...filenames]);
+  const skillEntries = skillRoots.length
+    ? git(["ls-tree", "--full-tree", "-r", "-z", base, "--", ...skillRoots])
+    : "";
+  const entries = (exactEntries + skillEntries).split("\0").filter(Boolean);
   const guidance = [];
   let bytes = 0;
   for (const entry of entries) {

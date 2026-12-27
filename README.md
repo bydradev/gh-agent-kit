@@ -254,7 +254,7 @@ decisions).
 
 ## Layout
 
-[`kit-manifest.txt`](kit-manifest.txt) lists the 20 files `install.sh`
+[`kit-manifest.txt`](kit-manifest.txt) lists the 21 files `install.sh`
 copies, at the same paths the kit uses here. They include the
 [scan stand-in procedure](.github/gh-agent-kit/scan-stand-in.md) and a
 copy of the licence. The installer seeds

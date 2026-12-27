@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
 
-function fixture(t) {
+function fixture(t, { scanRuleDirectory = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "kit-codex-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -30,7 +30,13 @@ function fixture(t) {
   git("config", "core.hooksPath", join(root, "no-hooks"));
   mkdirSync(join(repo, ".github"));
   mkdirSync(join(repo, ".agents/skills/review-guidelines"), { recursive: true });
-  writeFileSync(join(repo, ".github/security-review-instructions.md"), "BASE_SCAN_RULE\n");
+  const scanRules = join(repo, ".github/security-review-instructions.md");
+  if (scanRuleDirectory) {
+    mkdirSync(scanRules);
+    writeFileSync(join(scanRules, "not-guidance.txt"), "NOT_A_GUIDANCE_FILE\n");
+  } else {
+    writeFileSync(scanRules, "BASE_SCAN_RULE\n");
+  }
   writeFileSync(join(repo, ".agents/skills/review-guidelines/SKILL.md"), "BASE_REVIEW_RULE\n");
   mkdirSync(join(repo, ".agents/skills/local-review"), { recursive: true });
   writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), "BASE_CUSTOM_RULE\n");
@@ -303,4 +309,12 @@ test("global instructions are refused and API-key mode uses an empty Codex home"
   assert.notEqual(invocation().codexHome, codexHome);
   assert.equal(invocation().apiKeyPresent, true);
   assert.doesNotMatch(invocation().input, /UNRELATED_INSTRUCTIONS/);
+});
+
+test("an exact base guidance path cannot load a directory's contents", (t) => {
+  const { run } = fixture(t, { scanRuleDirectory: true });
+  const result = run("scan");
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /base guidance is not a regular file/);
+  assert.equal(result.stdout, "");
 });
