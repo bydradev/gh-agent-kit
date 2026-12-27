@@ -520,8 +520,10 @@ before the merge starts nothing.
 Claude Code and OpenCode log cost and token counts. Claude Code runs
 and OpenCode scans show the result subtype and turn count. OpenCode
 review and triage show the step count and why the last step ended.
-Both runners can show errors and an excerpt of the last message,
-subject to the [public-content checks](#public-repository-content).
+Both runners can show errors and an excerpt of the last message.
+The scan applies the base branch's [public-content check](#public-repository-content),
+when present, before printing this text. Review and triage withhold it
+when the check closes the run over a private repository name.
 
 Hosted OpenAI uses the workflow step status and reports failures with
 an annotation and a sanitized diagnostic when available. Its runner
