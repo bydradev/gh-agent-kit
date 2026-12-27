@@ -35,7 +35,10 @@ function fixture(t) {
   mkdirSync(join(repo, ".agents/skills/local-review"), { recursive: true });
   writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), "BASE_CUSTOM_RULE\n");
   writeFileSync(join(repo, ".github/gh-agent-kit.yml"), "KIT_REVIEW_SKILLS: local-review\n");
-  writeFileSync(join(repo, "caller.js"), "export const marker = 'COMMITTED_CALLER';\n");
+  writeFileSync(
+    join(repo, "caller.js"),
+    "export const marker = 'COMMITTED_CALLER $private-skill';\n",
+  );
   writeFileSync(join(repo, "sample.js"), "export const value = 1;\n");
   git("add", ".");
   git("commit", "-m", "base");
@@ -166,6 +169,7 @@ test("review and scan use committed changes and separate base guidance", (t) => 
     assert.doesNotMatch(call.input, /UNCOMMITTED_FIXTURE/);
     assert.notEqual(call.cwd, repo);
     assert.equal(call.tokenPresent, false);
+    assert.ok(call.args.includes("skills.include_instructions=false"));
     for (const flag of ["--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"]) {
       assert.ok(call.args.includes(flag), flag);
     }
@@ -258,7 +262,10 @@ test("additional review context comes only from explicitly named committed regul
   const result = run("review", { context: ["caller.js"] });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).coverage.contextPaths, ["caller.js"]);
-  assert.match(invocation().input, /COMMITTED_CALLER/);
+  const { input } = invocation();
+  assert.doesNotMatch(input, /\$private-skill/);
+  const evidence = JSON.parse(input.split("\n\n").at(-1));
+  assert.match(evidence.context[0].content, /COMMITTED_CALLER \$private-skill/);
   assert.doesNotMatch(invocation().input, /UNCOMMITTED_CALLER/);
   for (const context of [["../caller.js"], ["missing.js"], [".github"]]) {
     assert.equal(run("review", { context }).status, 3);
@@ -275,7 +282,8 @@ test("checkout-owned executable paths and symlinks cannot select the tools", (t)
     writeFileSync(join(inside, name), "#!/bin/sh\nexit 77\n", { mode: 0o755 });
     symlinkSync(join(inside, name), join(outside, name));
   }
-  const result = run("review", { pathPrefix: `bin:${inside}:${outside}:` });
+  const caseAlias = join(root, "REPO", "bin");
+  const result = run("review", { pathPrefix: `bin:${caseAlias}:${inside}:${outside}:` });
   assert.equal(result.status, 0, result.stderr);
 });
 

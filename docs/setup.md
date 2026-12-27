@@ -714,7 +714,8 @@ reviewer needs, such as an unchanged caller, test or configuration
 file. The command reads these files from the reviewed head and lists
 them in the report. If essential context is missing, the run is
 incomplete. Local review reads repository skills named by
-`KIT_REVIEW_SKILLS` in the committed base configuration. Hosted
+`KIT_REVIEW_SKILLS` in the committed base configuration, including
+committed text reference files inside each skill directory. Hosted
 repository variable overrides do not apply to the local command.
 
 The command supplies the committed patch, selected supporting files,
