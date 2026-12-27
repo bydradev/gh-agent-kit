@@ -1853,7 +1853,7 @@ export async function runOpencode({
         } catch {
           // A partial body: try again.
         }
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, 500));
       }
       if (r.status !== 0) {
         if (r.text.trim()) relay(`${r.text}\n`);
