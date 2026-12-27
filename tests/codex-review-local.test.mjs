@@ -578,6 +578,8 @@ test("base Project specifics skill links and explicit skills load committed refe
     join(repo, ".agents/skills/publication-check/references/policy.md"),
     "BASE_PUBLICATION_REFERENCE\n",
   );
+  writeFileSync(join(repo, ".agents/skills/publication-check/references/.gitkeep"), "");
+  writeFileSync(join(repo, ".agents/skills/publication-check/references/placeholder.md"), " \t\n");
   writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
   git("add", ".");
   git("commit", "-m", "Base with scoped guidance");
@@ -598,6 +600,11 @@ test("base Project specifics skill links and explicit skills load committed refe
   assert.match(rules, /BASE_PUBLICATION_SKILL/);
   assert.match(rules, /BASE_PUBLICATION_REFERENCE/);
   assert.doesNotMatch(rules, /HEAD_PUBLICATION_SKILL/);
+  assert.ok(
+    evidence(invocation().input).baseGuidance.every(
+      ({ filename }) => !filename.endsWith("/.gitkeep") && !filename.endsWith("/placeholder.md"),
+    ),
+  );
 
   const explicit = run("scan", {
     baseRef,
@@ -629,6 +636,70 @@ test("a required linked skill missing from the base makes coverage incomplete", 
   });
   assert.equal(result.status, 3, result.stderr);
   assert.match(result.stderr, /required review skill is missing from the base/);
+  assert.equal(result.stdout, "");
+});
+
+test("titled and reference-style base skill links load while Markdown code examples are ignored", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const names = ["inline-rules", "full-reference", "collapsed", "shortcut"];
+  for (const name of names) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "## Project specifics",
+      "",
+      '[Inline](<.agents/skills/inline-rules/SKILL.md#rules> "Link title")',
+      "[Full reference][Review   rules]",
+      "[collapsed][]",
+      "[shortcut]",
+      "",
+      "`[ignored](.agents/skills/ignored-inline/SKILL.md)`",
+      "~~~md",
+      "[ignored](.agents/skills/ignored-fence/SKILL.md)",
+      "[shortcut]: .agents/skills/ignored-definition/SKILL.md",
+      "~~~~",
+      "",
+      "## Other section",
+      "",
+      "[review rules]: .agents/skills/full-reference/SKILL.md 'Reference title'",
+      "[collapsed]: <.agents/skills/collapsed/SKILL.md>",
+      "[shortcut]: .agents/skills/shortcut/SKILL.md",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with several skill link forms");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
+  assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("an empty required base skill makes coverage incomplete", (t) => {
+  const { repo, git, run } = fixture(t);
+  writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), " \t\n");
+  git("add", ".");
+  git("commit", "-m", "Base with an empty selected skill");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "sample.js"), "export const value = 3;\n");
+  git("add", ".");
+  git("commit", "-m", "Change sample");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /base review rule is empty or malformed/);
   assert.equal(result.stdout, "");
 });
 

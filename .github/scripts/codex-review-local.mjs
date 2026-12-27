@@ -252,12 +252,54 @@ function validSkillPath(filename) {
   );
 }
 
+function markdownProse(text) {
+  let fence = "";
+  const unfenced = text
+    .split("\n")
+    .map((line) => {
+      const marker = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/.exec(line);
+      if (fence) {
+        if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = "";
+        return "";
+      }
+      if (!marker || (marker[1][0] === "\x60" && marker[2].includes("\x60"))) return line;
+      fence = marker[1];
+      return "";
+    })
+    .join("\n");
+  // Mask code spans without joining lines or removing adjacent link syntax.
+  return unfenced.replace(
+    /(?<!\x60)(\x60+)(?!\x60)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!\x60)\1(?!\x60)/g,
+    (span) => span.replace(/[^\n]/g, " "),
+  );
+}
+
 function linkedReviewSkills(filename, rules) {
-  const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(rules)?.[1];
+  const references = new Map();
+  const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
+  const prose = markdownProse(rules).replace(
+    /^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^<>\s]+)>|([^\s<>()]+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t\r]*$/gm,
+    (_, label, quoted, bare) => {
+      const id = referenceId(label);
+      if (!references.has(id)) references.set(id, quoted ?? bare);
+      return "";
+    },
+  );
+  const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(prose)?.[1];
   if (!project) return [];
-  const links = project.matchAll(/\]\(<?([^\s<>()#]+\/SKILL\.md)(?:#[^\s<>()]*)?>?\)/g);
-  return [...links].flatMap(([, target]) => {
-    if (!target.split("/").includes(".agents") || /^[a-z][a-z+.-]*:|^\/\//i.test(target)) return [];
+  const links = project.matchAll(
+    /(?<![!\\])\[([^\[\]\n]+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/g,
+  );
+  return [...links].flatMap(([, label, quoted, bare, reference]) => {
+    const target = (quoted ?? bare ?? references.get(referenceId(reference || label)))?.split(
+      "#",
+    )[0];
+    if (
+      !target?.endsWith("/SKILL.md") ||
+      !target.split("/").includes(".agents") ||
+      /^[a-z][a-z+.-]*:|^\/\//i.test(target)
+    )
+      return [];
     const resolved = target.startsWith("/")
       ? path.posix.normalize(target.slice(1))
       : path.posix.join(path.posix.dirname(filename), target);
@@ -278,16 +320,22 @@ function baseGuidance(git, mode, base, explicitSkills) {
   const directories = new Map();
   let guidanceBytes = 0;
 
-  function guidanceEntries(output) {
+  function guidanceEntries(output, skipEmptyAncillary = false) {
     return output
       .split("\0")
       .filter(Boolean)
-      .map((entry) => {
+      .flatMap((entry) => {
         const fields = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)$/.exec(entry);
         requireCondition(fields, "base guidance is not a regular file");
         const [, oid, source] = fields;
         if (!files.has(source)) {
           const content = git(["cat-file", "blob", oid]);
+          if (
+            skipEmptyAncillary &&
+            !content.trim() &&
+            !["SKILL.md", "AGENTS.md"].includes(path.posix.basename(source))
+          )
+            return [];
           requireCondition(!unsupportedText.test(content), "a base review rule is not plain text");
           const rules =
             source === scanSkill
@@ -301,7 +349,7 @@ function baseGuidance(git, mode, base, explicitSkills) {
           );
           files.set(source, { filename: source, text: rules });
         }
-        return files.get(source);
+        return [files.get(source)];
       });
   }
 
@@ -326,6 +374,7 @@ function baseGuidance(git, mode, base, explicitSkills) {
       const root = path.posix.dirname(source);
       const entries = guidanceEntries(
         git(["ls-tree", "--full-tree", "-r", "-z", base, "--", root]),
+        true,
       );
       skillDirectories.set(source, entries);
     }

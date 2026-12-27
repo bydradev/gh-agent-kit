@@ -739,11 +739,16 @@ incomplete. Files added with `--context` are head evidence only.
 Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
-base `AGENTS.md` files under *Project specifics*. For required skills named
-in prose or only in hosted variables, supply each trusted base path with
-`--base-skill .agents/skills/acme-code-review/SKILL.md`. Check the list
-before running. Each selected skill includes its committed text references
-within that directory. Missing required skills block completion.
+base `AGENTS.md` files under *Project specifics*. It recognizes inline links
+with optional titles and full, collapsed or shortcut reference links with
+a destination defined on one line elsewhere in the same file. It ignores
+links inside code spans and top-level fenced code blocks. Register required
+skills expressed in any other form in the committed base
+`KIT_REVIEW_SKILLS` for review, or supply each trusted path with
+`--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.
+Check the list before running. Each selected skill includes its nonempty
+committed text references within that directory. A missing or empty
+required skill blocks completion.
 
 The native review covers committed material. Give the independent
 fresh-eyes reviewer the operator request, issue criteria, proposed PR
