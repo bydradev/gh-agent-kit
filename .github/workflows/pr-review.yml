@@ -299,15 +299,6 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          openai_effort() {
-            local name=$1 value=${2:-$3}
-            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
-              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
-              exit 1
-            fi
-            echo "$name=$value" >> "$GITHUB_ENV"
-            echo "$name=$value"
-          }
           # An OpenCode Go model id, or the default when unset. Claude Code
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
@@ -394,7 +385,7 @@ jobs:
               echo "KIT_REVIEW_PROVIDER=openai" >> "$GITHUB_ENV"
               echo "KIT_REVIEW_PROVIDER=openai"
               openai_model KIT_REVIEW_MODEL "$MODEL"
-              openai_effort KIT_REVIEW_EFFORT "$EFFORT" xhigh ;;
+              EFFORT=${EFFORT:-xhigh} ;;
             *)
               echo "::error::the setting KIT_REVIEW_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_REVIEW_PROVIDER))"
               exit 1 ;;
@@ -413,7 +404,7 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=${value:-(unset, so the CLI default)}"
           }
-          [ "$PROVIDER" = openai ] || effort KIT_REVIEW_EFFORT "$EFFORT"
+          effort KIT_REVIEW_EFFORT "$EFFORT"
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -881,15 +872,6 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          openai_effort() {
-            local name=$1 value=${2:-$3}
-            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
-              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
-              exit 1
-            fi
-            echo "$name=$value" >> "$GITHUB_ENV"
-            echo "$name=$value"
-          }
           # An OpenCode Go model id, or the default when unset. Claude Code
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
@@ -976,7 +958,7 @@ jobs:
               echo "KIT_REVIEW_PROVIDER=openai" >> "$GITHUB_ENV"
               echo "KIT_REVIEW_PROVIDER=openai"
               openai_model KIT_REVIEW_MODEL "$MODEL"
-              openai_effort KIT_REVIEW_EFFORT "$EFFORT" xhigh ;;
+              EFFORT=${EFFORT:-xhigh} ;;
             *)
               echo "::error::the setting KIT_REVIEW_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_REVIEW_PROVIDER))"
               exit 1 ;;
@@ -995,7 +977,7 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=${value:-(unset, so the CLI default)}"
           }
-          [ "$PROVIDER" = openai ] || effort KIT_REVIEW_EFFORT "$EFFORT"
+          effort KIT_REVIEW_EFFORT "$EFFORT"
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -1966,6 +1948,19 @@ jobs:
             exit "$2"
           }
 
+          # OpenAI's runner reports failures with fixed exit codes. Its stderr
+          # can stay behind the scan's log guard without hiding the cause.
+          openai_error_class() {
+            case $1 in
+              10) echo "key or credit" ;;
+              11) echo "rate limit" ;;
+              12) echo "provider overload or server error" ;;
+              13) echo "turn limit" ;;
+              14) echo "time budget" ;;
+              15) echo "runner shutdown or cancel" ;;
+              *) echo "other" ;;
+            esac
+          }
           # model_signal STATUS: ", ended by SIG<name>" when STATUS is 128
           # plus a signal's number (143 is SIGTERM, 137 SIGKILL), as bash
           # gives for a command a signal ended; nothing otherwise.

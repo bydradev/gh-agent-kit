@@ -295,15 +295,6 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          openai_effort() {
-            local name=$1 value=${2:-$3}
-            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
-              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
-              exit 1
-            fi
-            echo "$name=$value" >> "$GITHUB_ENV"
-            echo "$name=$value"
-          }
           # An OpenCode Go model id, or the default when unset, as in
           # pr-review.yml: one Go serves on its Anthropic Messages endpoint,
           # and never a -contributor model, which trains on prompts.
@@ -404,7 +395,7 @@ jobs:
               echo "KIT_SECURITY_PROVIDER=openai" >> "$GITHUB_ENV"
               echo "KIT_SECURITY_PROVIDER=openai"
               openai_model KIT_SECURITY_MODEL "$MODEL"
-              openai_effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
+              effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
             *)
               echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
               exit 1 ;;
@@ -762,15 +753,6 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          openai_effort() {
-            local name=$1 value=${2:-$3}
-            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
-              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
-              exit 1
-            fi
-            echo "$name=$value" >> "$GITHUB_ENV"
-            echo "$name=$value"
-          }
           # An OpenCode Go model id, or the default when unset, as in
           # pr-review.yml: one Go serves on its Anthropic Messages endpoint,
           # and never a -contributor model, which trains on prompts.
@@ -871,7 +853,7 @@ jobs:
               echo "KIT_SECURITY_PROVIDER=openai" >> "$GITHUB_ENV"
               echo "KIT_SECURITY_PROVIDER=openai"
               openai_model KIT_SECURITY_MODEL "$MODEL"
-              openai_effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
+              effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
             *)
               echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
               exit 1 ;;
@@ -1646,6 +1628,19 @@ jobs:
             exit "$2"
           }
 
+          # OpenAI's runner reports failures with fixed exit codes. Its stderr
+          # can stay behind the scan's log guard without hiding the cause.
+          openai_error_class() {
+            case $1 in
+              10) echo "key or credit" ;;
+              11) echo "rate limit" ;;
+              12) echo "provider overload or server error" ;;
+              13) echo "turn limit" ;;
+              14) echo "time budget" ;;
+              15) echo "runner shutdown or cancel" ;;
+              *) echo "other" ;;
+            esac
+          }
           # model_signal STATUS: ", ended by SIG<name>" when STATUS is 128
           # plus a signal's number (143 is SIGTERM, 137 SIGKILL), as bash
           # gives for a command a signal ended; nothing otherwise.
@@ -1672,8 +1667,10 @@ jobs:
       # (elapsed) and since the job's first model step began (total, from
       # the step's started), whether the wrapper is running the model or
       # waiting out a retry of its own, and that wrapper's retries and
-      # their waits in all. On OpenCode (progress_source=opencode, with
-      # the step's progress_events file) it also reads the attempt's JSON
+      # their waits in all. OpenAI reports elapsed and total time; wrapper,
+      # retry and model event fields show unknown. On OpenCode
+      # (progress_source=opencode, with the step's progress_events file)
+      # it also reads the attempt's JSON
       # event stream: the steps the model has finished, the seconds since an
       # event was last written (since_event) and whether one was since the
       # line before (model_progress), and the run's own retry state
@@ -1774,9 +1771,13 @@ jobs:
                 kill -0 $$ 2>/dev/null || exit 0
                 now=$(date +%s)
                 case $progress_source in opencode | claude-code | openai) ;; *) progress_source=unknown ;; esac
-                progress_read
-                wrapper=running
-                [ "$progress_waiting" != 1 ] || wrapper=waiting
+                if [ "$progress_source" = openai ]; then
+                  wrapper=unknown retries=unknown retry_wait=unknown
+                else
+                  progress_read
+                  wrapper=running retries=$progress_count retry_wait="${progress_waited}s"
+                  [ "$progress_waiting" != 1 ] || wrapper=waiting
+                fi
                 total=unknown
                 case ${started:-} in '' | *[!0-9]*) ;; *) total="$((now - started))s" ;; esac
                 turns=unknown since=unknown moved=unknown state=unknown attempt=unknown
@@ -1802,9 +1803,9 @@ jobs:
                   if [ "$state" != unknown ] && [ "$attempt_max" = unknown ]; then attempt_max=0; fi
                   if [ "$attempt" != unknown ] && [ "$attempt" -gt "$attempt_max" ]; then attempt_max=$attempt; fi
                 fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%s cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
                   "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$total" \
-                  "$turns" "$since" "$moved" "$progress_count" "$progress_waited" "$state" "$attempt" "$attempt_max"
+                  "$turns" "$since" "$moved" "$retries" "$retry_wait" "$state" "$attempt" "$attempt_max"
               done
             ) 8>&- &
             reporter=$!
@@ -2446,7 +2447,7 @@ jobs:
           progress_stop
           trap - EXIT
           if [ "$status" -ne 0 ]; then
-            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status"))"
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status")); cause: $(openai_error_class "$status")"
             exit 1
           fi
           if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then
@@ -3043,7 +3044,7 @@ jobs:
           progress_stop
           trap - EXIT
           if [ "$status" -ne 0 ]; then
-            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status"))"
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status")); cause: $(openai_error_class "$status")"
             exit 1
           fi
           if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then

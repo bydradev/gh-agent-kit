@@ -314,6 +314,32 @@ for (const [file, kind, phases] of jobs) {
   }
 }
 
+test("OpenAI scan and verification report fixed causes while holding the runner log", (t) => {
+  for (const [phase, step] of jobs.find(([file]) => file === SCAN_FILE)[2]) {
+    for (const [status, cause] of [
+      [10, "key or credit"],
+      [11, "rate limit"],
+      [12, "provider overload or server error"],
+      [13, "turn limit"],
+      [14, "time budget"],
+      [15, "runner shutdown or cancel"],
+      [7, "other"],
+    ]) {
+      const failed = runOpenAI(t, SCAN_FILE, "SECURITY", phase, step, { status });
+      assert.equal(failed.status, 1, step);
+      assert.ok(
+        failed.stdout.includes(
+          `::error::the OpenAI run failed (exit status ${status}); cause: ${cause}\n`,
+        ),
+        failed.stdout,
+      );
+      oneError(failed.stdout);
+      assert.doesNotMatch(failed.stdout + failed.stderr, /sanitized status/);
+      assert.match(fs.readFileSync(failed.held, "utf8"), /sanitized status/);
+    }
+  }
+});
+
 test("OpenAI triage sweeps use only listing and dispatch, with an explicit sweep prompt", (t) => {
   const allow = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
   const { seen, status } = runOpenAI(
@@ -368,7 +394,7 @@ test("the OpenAI scan's results pass through candidate collection and fresh veri
       answer: {
         ...success,
         structured_output: {
-          verdicts: [{ id: "F1", keep: true, confidence: 0.9, reason: "verified" }],
+          verdicts: [{ id: "F1", keep: true, confidence: 9, reason: "verified" }],
         },
       },
     },
@@ -385,7 +411,7 @@ test("the OpenAI scan's results pass through candidate collection and fresh veri
     {
       ...finding,
       id: "F1",
-      _filter_metadata: { verified: true, confidence: 0.9, justification: "verified" },
+      _filter_metadata: { verified: true, confidence: 9, justification: "verified" },
     },
   ]);
 });

@@ -325,11 +325,7 @@ export function checkScanSettings(raw) {
       fail(
         `the setting KIT_SECURITY_MODEL must be an OpenAI model id such as gpt-6.2-sol, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
       );
-    s.effort = get("KIT_SECURITY_EFFORT") || "xhigh";
-    if (!/^(low|medium|high|xhigh|max|ultra)$/.test(s.effort))
-      fail(
-        `the setting KIT_SECURITY_EFFORT must be low, medium, high, xhigh, max or ultra, not '${s.effort}' (${from("KIT_SECURITY_EFFORT")})`,
-      );
+    s.effort = effort("KIT_SECURITY_EFFORT", "xhigh");
   } else {
     fail(
       `the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '${provider}' (${from("KIT_SECURITY_PROVIDER")})`,

@@ -48,7 +48,13 @@ const MCP_TOOLS = {
   ],
   sweep: ["list_eligible", "dispatch"],
 };
-const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
+const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+const KIT_PREFIX = {
+  review: "KIT_REVIEW",
+  triage: "KIT_TRIAGE",
+  scan: "KIT_SECURITY",
+  verify: "KIT_SECURITY",
+};
 const MCP_COMMON_ENV = [
   "GH_TOKEN_FILE",
   "GITHUB_REPOSITORY",
@@ -83,8 +89,9 @@ const CLOSED = "closed";
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class RunnerError extends Error {
-  constructor(cause = "other") {
+  constructor(cause = "other", hint) {
     super(cause);
+    this.hint = hint;
   }
 }
 
@@ -113,13 +120,14 @@ function integerSetting(value, fallback, max) {
 }
 
 function settings(mode, env) {
-  requireCondition(["review", "triage", "scan", "verify"].includes(mode));
+  requireCondition(Object.hasOwn(KIT_PREFIX, mode));
   const scanning = mode === "scan" || mode === "verify";
-  const prefix = "KIT_" + (scanning ? "SECURITY" : mode.toUpperCase());
+  const prefix = KIT_PREFIX[mode];
   const model = env[prefix + "_MODEL"] || "gpt-6.2-sol";
   const effort = env[prefix + "_EFFORT"] || (mode === "triage" ? "low" : "xhigh");
-  requireCondition(model.length <= 100 && /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(model));
-  requireCondition(EFFORTS.has(effort));
+  if (model.length > 100 || !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(model))
+    throw new RunnerError("other", "model_setting");
+  if (!EFFORTS.has(effort)) throw new RunnerError("other", "effort_setting");
   requireCondition(
     boundedString(env.OPENAI_API_KEY, 4096) && /^[!-~]+$/.test(env.OPENAI_API_KEY),
     KEY_OR_CREDIT,
@@ -523,7 +531,7 @@ async function startMcp(config, cwd, temp, signal, spawnImpl) {
   // MCP may be inside a synchronous gh or git call. Stop its entire group,
   // including on an API deadline or interruption from model_wait.
   const stop = (error = new RunnerError()) => {
-    if (closed) return;
+    if (closed) return true;
     closed = true;
     signal.removeEventListener("abort", abort);
     pending?.reject(error);
@@ -534,9 +542,17 @@ async function startMcp(config, cwd, temp, signal, spawnImpl) {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch (killError) {
-        if (killError.code !== "ESRCH") throw killError;
+        if (killError.code !== "ESRCH") {
+          // Event listeners must not throw a native error or a stack trace.
+          // Try the child alone if terminating the process group failed.
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          return false;
+        }
       }
     }
+    return true;
   };
   const abort = () => stop(signal.reason);
   signal.addEventListener("abort", abort, { once: true });
@@ -651,6 +667,29 @@ function responseCause(status, error) {
   return "other";
 }
 
+// Compare only structured codes and parameter names. Provider prose can
+// contain private repository data and is never included in a diagnostic.
+function responseHint(status, error) {
+  if (status === 404 && error?.code === "model_not_found") return "model_access";
+  if (status !== 400) return undefined;
+  if (error?.code === "invalid_json_schema") return "schema";
+  const unsupported = ["unsupported_value", "unsupported_parameter"].includes(error?.code);
+  const uncodedValidation = error?.code == null && error?.type === "invalid_request_error";
+  if (!unsupported && !uncodedValidation) return undefined;
+  const param = error.param;
+  if (param === "model") return "model_access";
+  if (param === "reasoning" || param === "reasoning.effort") return "effort";
+  if (
+    typeof param === "string" &&
+    /^(?:tools(?:\[\d+\])?(?:$|\.)|tool_choice$|parallel_tool_calls$|text\.format(?:$|\.))/.test(
+      param,
+    )
+  )
+    return "capabilities";
+  if (param == null && unsupported) return "unsupported_setting";
+  return undefined;
+}
+
 async function responseJson(response) {
   requireCondition(response.body);
   const reader = response.body.getReader();
@@ -699,13 +738,19 @@ function directPost(url, { method, headers, body, signal }) {
         rejectUnauthorized: true,
         signal,
       },
-      (response) =>
-        resolve({
-          status: response.statusCode,
-          ok: response.statusCode >= 200 && response.statusCode < 300,
-          headers: new Headers(response.headers),
-          body: Readable.toWeb(response),
-        }),
+      (response) => {
+        try {
+          resolve({
+            status: response.statusCode,
+            ok: response.statusCode >= 200 && response.statusCode < 300,
+            headers: new Headers(response.headers),
+            body: Readable.toWeb(response),
+          });
+        } catch (error) {
+          response.destroy();
+          reject(error);
+        }
+      },
     );
     request.on("error", reject);
     request.end(body);
@@ -758,6 +803,7 @@ async function requestResponses(body, key, signal, fetchImpl) {
         : Date.parse(after) - Date.now();
   return {
     cause,
+    hint: responseHint(response.status, payload?.error),
     retryAfter: Number.isFinite(retryAfter) ? Math.max(1_000, retryAfter) : Infinity,
   };
 }
@@ -924,7 +970,7 @@ export async function runOpenAI(
         await wait(response.retryAfter, undefined, { signal });
         response = await send();
       }
-      requireCondition(response.payload, response.cause);
+      if (!response.payload) throw new RunnerError(response.cause, response.hint);
       const output = response.payload.output;
       const { call, answer } = inspectOutput(output);
       if (call) {
@@ -979,8 +1025,62 @@ export async function runOpenAI(
     if (deadline.aborted) throw new RunnerError(TIME_BUDGET);
     throw error;
   } finally {
-    server?.stop();
+    if (server && !server.stop()) throw new RunnerError();
   }
+}
+
+// The workflow uses these statuses for the fixed public failure class,
+// independently of diagnostics that it can hold for a public-content check.
+const FAILURE_STATUS = new Map([
+  [KEY_OR_CREDIT, 10],
+  [RATE_LIMIT, 11],
+  [SERVER_ERROR, 12],
+  ["turn limit", 13],
+  [TIME_BUDGET, 14],
+  [CANCELED, 15],
+]);
+
+export function openAIFailure(mode, error) {
+  const cause = error instanceof RunnerError ? error.message : "other";
+  if (cause === CLOSED) {
+    return {
+      status: 1,
+      annotation:
+        "::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld",
+    };
+  }
+  const prefix = Object.hasOwn(KIT_PREFIX, mode) ? KIT_PREFIX[mode] : "KIT_*";
+  const model = prefix + "_MODEL";
+  const effort = prefix + "_EFFORT";
+  const capabilities =
+    mode === "scan" || mode === "verify"
+      ? "function calling and strict structured outputs"
+      : "function calling";
+  const hints = {
+    model_setting: "Set " + model + " to a valid OpenAI model ID",
+    effort_setting: "Set " + effort + " to low, medium, high, xhigh or max",
+    model_access:
+      "Check that " +
+      model +
+      " names a Responses API model available to the project for OPENAI_API_KEY",
+    effort: "Choose a " + effort + " value supported by the Responses API model in " + model,
+    capabilities: "Check that the Responses API model in " + model + " supports " + capabilities,
+    schema:
+      "OpenAI rejected a kit schema. Check the kit schema and whether " +
+      model +
+      " supports " +
+      capabilities,
+    unsupported_setting:
+      "Check " + model + " and " + effort + " against the Responses API model's supported settings",
+  };
+  const hint =
+    error instanceof RunnerError && Object.hasOwn(hints, error.hint)
+      ? hints[error.hint]
+      : "OpenAI Responses did not complete";
+  return {
+    status: FAILURE_STATUS.get(cause) ?? 1,
+    annotation: "::error::" + hint + "; cause: " + (FAILURE_STATUS.has(cause) ? cause : "other"),
+  };
 }
 
 async function main() {
@@ -992,13 +1092,9 @@ async function main() {
     requireCondition(process.argv.length === 3);
     await runOpenAI(process.argv[2], process.env, { signal: controller.signal });
   } catch (error) {
-    const cause = error instanceof RunnerError ? error.message : "other";
-    process.stderr.write(
-      cause === CLOSED
-        ? "::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld\n"
-        : "::error::OpenAI Responses did not complete; cause: " + cause + "\n",
-    );
-    process.exitCode = 1;
+    const { annotation, status } = openAIFailure(process.argv[2], error);
+    process.stderr.write(annotation + "\n");
+    process.exitCode = status;
   } finally {
     process.removeListener("SIGINT", interrupt);
     process.removeListener("SIGTERM", interrupt);

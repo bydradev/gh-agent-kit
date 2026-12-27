@@ -1490,14 +1490,16 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
   // The format has constant labels only.
   assert.ok(
     writer.includes(
-      "printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_state=%s cli_attempt=%s cli_attempt_max=%s\\n'",
+      "printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%s cli_state=%s cli_attempt=%s cli_attempt_max=%s\\n'",
     ),
   );
   for (const [step, phase, source] of [
     ["Run the scan", "scan", "claude-code"],
     ["Run the scan on OpenCode", "scan", "opencode"],
+    ["Run the scan on OpenAI", "scan", "openai"],
     ["Verify the candidate findings", "verification", "claude-code"],
     ["Verify the candidate findings on OpenCode", "verification", "opencode"],
+    ["Verify the candidate findings on OpenAI", "verification", "openai"],
   ]) {
     const script = stepScript(FILE, step);
     const source_ = '. "$RUNNER_TEMP/progress-reporter.sh"';
@@ -1523,6 +1525,39 @@ test("security-scan.yml: the reporter is written once and sourced by each model 
     assert.ok(script.includes(`\nprogress_source=${source}\n`), step);
     assert.equal(stepPhase(step), phase);
     assert.ok(text.indexOf("name: Write the progress reporter\n") < text.indexOf(`name: ${step}\n`), step);
+  }
+});
+
+test("security-scan.yml: OpenAI scan and verification progress report only elapsed times", (t) => {
+  const dir = tempDir(t);
+  const temp = path.join(dir, "runner-temp");
+  progressReporter(temp);
+  modelErrorGuard(temp, FILE);
+  fs.writeFileSync(path.join(temp, "openai-runner.mjs"), `
+    import { writeFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    await setTimeout(2000);
+    writeFileSync(process.env.RESULT, '{"type":"result","subtype":"success","is_error":false}');
+  `);
+  const progressLine = /^progress: phase=(scan|verification) source=openai wrapper=unknown elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=unknown retry_wait=unknown cli_state=unknown cli_attempt=unknown cli_attempt_max=unknown$/;
+  for (const step of ["Run the scan on OpenAI", "Verify the candidate findings on OpenAI"]) {
+    const phase = stepPhase(step);
+    const r = runStep(dir, stepScript(FILE, step), {
+      RUNNER_TEMP: temp,
+      HELD: path.join(temp, `${phase}-log`),
+      RESULT: path.join(temp, `${phase}-result.json`),
+      GITHUB_ENV: path.join(temp, "github-env"),
+      PROGRESS_PHASE: phase,
+      AGENT_KIT_PROGRESS_INTERVAL: "1",
+      OPENAI_API_KEY: "fixture-key",
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const lines = r.stdout.match(/^progress: .*$/gm) ?? [];
+    assert.ok(lines.length > 0, r.stdout);
+    for (const line of lines) {
+      assert.match(line, progressLine);
+      assert.equal(fieldsOf(line).phase, phase);
+    }
   }
 });
 

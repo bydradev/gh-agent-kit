@@ -215,7 +215,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for review |
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
-| `KIT_REVIEW_EFFORT` | unset on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` on OpenAI only | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_REVIEW_EFFORT` | unset on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit; a run that reaches it fails |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
@@ -224,7 +224,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_SECURITY_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for scan and verification |
 | `KIT_SECURITY_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_SECURITY_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for scan and verification |
-| `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` on OpenAI only | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_SECURITY_MAX_TURNS` | `80` | 1 to 500 | The turn limit of each of the two runs; a run that reaches it fails |
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
@@ -232,7 +232,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for triage and sweep |
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
-| `KIT_TRIAGE_EFFORT` | unset on Anthropic, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` on OpenAI only | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_TRIAGE_EFFORT` | unset on Anthropic, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
@@ -288,11 +288,13 @@ It does not install the Codex CLI or use a local sign-in. Choose a model
 your project can access that supports reasoning effort, function calls
 and, for scanning, structured output. Model IDs are at most 100 lowercase
 letters and digits with single internal dots, hyphens or underscores.
-The kit checks syntax. The effort list is the union across models.
+The kit checks the ID syntax and accepts the five hosted effort levels above.
 For example, the [GPT-6.2 Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 (checked 2026-12-27) lists `low`, `medium`, `high`, `xhigh` and `max`.
 The API decides whether the selected combination
-is available. A rejected selection fails without changing models. A turn allows a
+is available. A rejected selection fails without changing models. For
+recognized model, effort or capability errors, the runner identifies the
+setting to check without printing the API error text. A turn allows a
 single tool request. Leave room for the final response and for reading
 large files in pages. The runner accepts up to 8 MiB per text file, 16 MiB
 per API request and 2 MiB per API response. A scan that cannot read all
@@ -751,8 +753,9 @@ and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
 authenticated Codex home lets you keep your normal global guidance.
 Both modes default to `gpt-6.2-sol` at `xhigh` effort. Add `--model <id>`
 or `--effort <level>` to either command to override that choice, for
-example `--model gpt-6.2-sol --effort high`. These options use the same
-model ID syntax and effort choices as [hosted OpenAI](#hosted-openai).
+example `--model gpt-6.2-sol --effort high`. The model ID syntax matches
+[hosted OpenAI](#hosted-openai). In addition to the hosted effort levels,
+local commands accept `ultra` when the installed CLI and model support it.
 Confirm your CLI and account support the combination. Scan verification
 uses the same selection. Local runs ignore hosted provider settings.
 The operator must authorize sending the repository's inputs to OpenAI.
@@ -1450,6 +1453,9 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   `cli_attempt_max` is the highest attempt seen at a progress line, so a
   retry that was followed by another event before the line was sampled is
   not seen.
+- On OpenAI, the runner handles retries internally. The reporter shows
+  the phase, source and elapsed times. Retry counts, wait time, wrapper
+  state and model activity are `unknown`.
 - On Claude Code, which shows nothing until its run is over, `turns`,
   `since_event`, `model_progress` and the three `cli_` fields are
   `unknown`. On OpenCode before the event file holds an event, `turns`,

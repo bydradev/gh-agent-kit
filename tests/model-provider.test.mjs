@@ -115,7 +115,7 @@ for (const job of JOBS) {
     assert.equal(openai.env[job.model], "gpt-6.2-sol");
     assert.equal(openai.env[job.effort], job.openaiEffort);
 
-    for (const effort of ["low", "medium", "high", "xhigh", "max", "ultra"]) {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
       const model = "gpt-6.2_sol-2026-12-27";
       const explicit = settings(t, job, { PROVIDER: "openai", RUNNER: "codex", MODEL: model, EFFORT: effort });
       assert.equal(explicit.status, 0, explicit.stdout);
@@ -132,8 +132,9 @@ for (const job of JOBS) {
       [{ PROVIDER: "opencode-go", RUNNER: "codex" }, /which needs .*_PROVIDER set to openai, not 'opencode-go'/],
       [{ PROVIDER: "openai", RUNNER: "claude-code" }, /is claude-code, which cannot use .*_PROVIDER=openai/],
       [{ PROVIDER: "openai", RUNNER: "opencode" }, /is opencode, which needs .*_PROVIDER set to opencode-go/],
-      [{ PROVIDER: "openai", EFFORT: "extreme" }, /must be low, medium, high, xhigh, max or ultra/],
+      [{ PROVIDER: "openai", EFFORT: "extreme" }, /must be low, medium, high, xhigh or max/],
       [{ PROVIDER: "anthropic", EFFORT: "ultra" }, /must be low, medium, high, xhigh or max/],
+      [{ PROVIDER: "openai", EFFORT: "ultra" }, /must be low, medium, high, xhigh or max/],
       ...["gpt/a", "openai:gpt", "-gpt", "gpt-", "gpt..a", "gpt-_a", "GPT", "a".repeat(101)].map(
         (MODEL) => [{ PROVIDER: "openai", MODEL }, /must be an OpenAI model id/],
       ),

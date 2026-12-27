@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runOpenAI } from "../.github/scripts/openai-runner.mjs";
+import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
 
 const reviewNames =
   "inline_comment pr conversation inline reviews checks issue issue_comments comment_body files diff show log range_diff file_issue post_report".split(
@@ -240,7 +240,7 @@ test("scan requires complete input coverage, exact counts and schema", async (t)
         fetchImpl: () => assert.fail("a forced blind completion should not be sent"),
       },
     ),
-    { message: "turn limit" },
+    (error) => error.message === "turn limit" && openAIFailure("scan", error).status === 13,
   );
   const patch = path.join(scan, "diff.patch");
   const paged = [
@@ -327,7 +327,7 @@ function reviewEnv(env) {
   return {
     ...env,
     KIT_REVIEW_MODEL: "gpt-6.2-sol-test",
-    KIT_REVIEW_EFFORT: "ultra",
+    KIT_REVIEW_EFFORT: "max",
     REVIEW_ALLOWED: [
       "Read",
       "Grep",
@@ -423,7 +423,7 @@ test("retries a transient request without replaying a GitHub tool or logging fin
   assert.deepEqual(waits, [5000]);
   const first = JSON.parse(reports[0]);
   assert.match(first.instructions, /OpenAI Responses \(gpt-6.2-sol-test\)/);
-  assert.equal(first.reasoning.effort, "ultra");
+  assert.equal(first.reasoning.effort, "max");
   assert.equal(
     first.tools.some(({ name }) => name.includes("dispatch")),
     false,
@@ -499,10 +499,182 @@ test("stops the MCP process when the run is interrupted", async (t) => {
         { hang: true },
       ),
     }),
-    { message: "runner shutdown or cancel" },
+    (error) =>
+      error.message === "runner shutdown or cancel" && openAIFailure("review", error).status === 15,
   );
   assert.ok(requested);
   if (child.signalCode === null) await new Promise((resolve) => child.once("exit", resolve));
   assert.equal(child.signalCode, "SIGKILL");
   await expectNoResult(env);
+});
+
+test("model access and feature guidance is actionable, redacted and never retried", async (t) => {
+  const { env } = await fixture(t);
+  const privateText = "fixture-sensitive-data\n::warning::untrusted annotation";
+  const cases = [
+    {
+      status: 404,
+      code: "model_not_found",
+      match: /KIT_SECURITY_MODEL.*available.*OPENAI_API_KEY/,
+    },
+    {
+      status: 400,
+      code: "unsupported_value",
+      param: "reasoning.effort",
+      match: /KIT_SECURITY_EFFORT.*KIT_SECURITY_MODEL/,
+    },
+    {
+      status: 400,
+      code: null,
+      param: "reasoning.effort",
+      match: /KIT_SECURITY_EFFORT.*KIT_SECURITY_MODEL/,
+    },
+    {
+      status: 400,
+      code: "unsupported_parameter",
+      param: "tools[0].type",
+      match: /KIT_SECURITY_MODEL.*function calling and strict structured outputs/,
+    },
+    {
+      status: 400,
+      code: "unsupported_value",
+      param: "text.format.type",
+      match: /KIT_SECURITY_MODEL.*strict structured outputs/,
+    },
+    {
+      status: 400,
+      code: "invalid_json_schema",
+      param: "text.format.schema",
+      match: /rejected a kit schema.*KIT_SECURITY_MODEL/,
+    },
+    { status: 400, code: "unsupported_value", match: /KIT_SECURITY_MODEL and KIT_SECURITY_EFFORT/ },
+    {
+      status: 400,
+      code: "arbitrary_provider_code",
+      param: privateText,
+      match: /OpenAI Responses did not complete/,
+    },
+  ];
+  for (const { status, code, param, match } of cases) {
+    let requests = 0;
+    await assert.rejects(
+      runOpenAI(
+        "scan",
+        { ...env, KIT_SECURITY_MODEL: "fixture-private-model" },
+        {
+          fetchImpl: () => {
+            requests++;
+            return Response.json(
+              { error: { code, param, type: "invalid_request_error", message: privateText } },
+              {
+                status,
+                headers: { "retry-after": "1" },
+              },
+            );
+          },
+          wait: () => assert.fail("non-transient model rejection must not be retried"),
+        },
+      ),
+      (error) => {
+        const diagnostic = openAIFailure("scan", error);
+        assert.equal(diagnostic.status, 1);
+        assert.match(diagnostic.annotation, match);
+        assert.match(diagnostic.annotation, /; cause: other$/);
+        assert.doesNotMatch(diagnostic.annotation, /fixture-|\n|::warning/);
+        return true;
+      },
+    );
+    assert.equal(requests, 1);
+    await expectNoResult(env);
+  }
+});
+
+test("rejects ultra before making a request and identifies the hosted effort setting", async (t) => {
+  const { env } = await fixture(t);
+  await assert.rejects(
+    runOpenAI(
+      "triage",
+      { ...env, KIT_TRIAGE_EFFORT: "ultra" },
+      {
+        fetchImpl: () => assert.fail("unsupported effort must not reach OpenAI"),
+        spawnImpl: () => assert.fail("unsupported effort must not start MCP"),
+      },
+    ),
+    (error) => {
+      assert.deepEqual(openAIFailure("triage", error), {
+        status: 1,
+        annotation:
+          "::error::Set KIT_TRIAGE_EFFORT to low, medium, high, xhigh or max; cause: other",
+      });
+      return true;
+    },
+  );
+});
+
+test("maps public workflow failure statuses and suppresses native child exceptions", async (t) => {
+  const { env } = await fixture(t);
+  for (const [status, expected, cause] of [
+    [401, 10, "key or credit"],
+    [429, 11, "rate limit"],
+    [503, 12, "provider overload or server error"],
+  ]) {
+    await assert.rejects(
+      runOpenAI("scan", env, {
+        fetchImpl: () =>
+          Response.json(
+            { error: { message: "sensitive" } },
+            {
+              status,
+              headers: { "retry-after": "3600" },
+            },
+          ),
+        wait: () => assert.fail("wait beyond the retry bound"),
+      }),
+      (error) => {
+        assert.deepEqual(openAIFailure("scan", error), {
+          status: expected,
+          annotation: "::error::OpenAI Responses did not complete; cause: " + cause,
+        });
+        return true;
+      },
+    );
+  }
+  const deadline = new AbortController();
+  const budget = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  try {
+    await assert.rejects(
+      runOpenAI("scan", env, {
+        fetchImpl: () => {
+          deadline.abort(new Error("sensitive timeout data"));
+          throw deadline.signal.reason;
+        },
+      }),
+      (error) => {
+        assert.deepEqual(openAIFailure("scan", error), {
+          status: 14,
+          annotation: "::error::OpenAI Responses did not complete; cause: time budget",
+        });
+        return true;
+      },
+    );
+  } finally {
+    budget.mock.restore();
+  }
+
+  const initialFailure = new Error("private child error at repository path");
+  await assert.rejects(
+    runOpenAI("review", reviewEnv(env), {
+      spawnImpl: () => {
+        throw initialFailure;
+      },
+      fetchImpl: () => assert.fail("OpenAI must not be called with a broken MCP child"),
+    }),
+    (error) => {
+      assert.deepEqual(openAIFailure("review", error), {
+        status: 1,
+        annotation: "::error::OpenAI Responses did not complete; cause: other",
+      });
+      return true;
+    },
+  );
 });
