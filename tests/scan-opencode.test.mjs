@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { FATAL, MARK, PASSING, TYPE_PASSING, annotated, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, endedPromptly, opencodeStub, processGone, readEnv, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, progressReporter, publicContentGuard, runStep, spawnStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -269,6 +269,7 @@ function scanSetup(
       ...r,
       ...recorded(files),
       slept: sleep.slept(),
+      polled: sleep.polled(),
       temp,
       input,
       result: resultJson,
@@ -418,7 +419,14 @@ test("security-scan.yml, Run the scan on OpenCode: the model and effort are chec
     oneError(r.stdout);
     assert.equal(r.calls.length, 0, JSON.stringify(opts));
   }
-  assert.match(scan(t, { models: null }).stdout, /Error: no provider/);
+  for (const [step, candidates] of [
+    ["Run the scan on OpenCode", ""],
+    ["Verify the candidate findings on OpenCode", "1"],
+  ]) {
+    const exited = scan(t, { step, candidates, models: null });
+    assert.match(exited.stdout, /Error: no provider/, step);
+    endedPromptly(exited);
+  }
   const seven = scan(t, { models: null, modelsExit: 7 });
   assert.equal(seven.status, 1, seven.stdout + seven.stderr);
   assert.match(
@@ -1143,6 +1151,13 @@ progress_cli
   const retrying = read();
   assert.equal(retrying.status, 0, retrying.stdout + retrying.stderr);
   assert.match(retrying.stdout, /^0 \d+ \d+\nretry 2$/m);
+  // An attempt that is not a whole number from 0 to 999999 is unknown.
+  for (const attempt of ["3; rm", -1, 1.5, 1000000, 1e300, null]) {
+    write([start(), { type: "retry", sessionID: "ses_1", attempt, error: { message: "at capacity" } }]);
+    const invalid = read();
+    assert.equal(invalid.status, 0, invalid.stdout + invalid.stderr);
+    assert.match(invalid.stdout, /^0 \d+ \d+\nretry unknown$/m, String(attempt));
+  }
   // A later step event means the retry is over.
   write([
     start(),
@@ -1186,6 +1201,58 @@ progress_cli
   const missing = read();
   assert.equal(missing.status, 0, missing.stdout + missing.stderr);
   assert.match(missing.stdout, /^unreadable\nunknown unknown$/m);
+});
+
+test("security-scan.yml: a retry's invalid attempt shows as unknown in the progress lines and leaves the highest seen", (t) => {
+  const dir = tempDir(t);
+  const temp = path.join(dir, "runner-temp");
+  fs.mkdirSync(temp);
+  progressReporter(temp);
+  const attempts = [2, 3, "3; rm", -1, 1.5, 1000000, 1];
+  attempts.forEach((attempt, i) =>
+    fs.writeFileSync(
+      path.join(dir, `state-${i}`),
+      JSON.stringify({ type: "retry", sessionID: "ses_1", attempt, error: { message: "at capacity" } }) + "\n",
+    ),
+  );
+  // Each line's read of the state gets the next one, whatever the timing.
+  const r = runStep(
+    dir,
+    `. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source=opencode
+progress_events="$RUNNER_TEMP/opencode-attempt.jsonl"
+eval "real_$(declare -f progress_cli)"
+progress_cli() {
+  local n
+  n=$(cat served 2>/dev/null || echo 0)
+  [ ! -f "state-$n" ] || cp "state-$n" "$progress_events"
+  echo $((n + 1)) > served
+  real_progress_cli
+}
+progress_start
+for _ in $(seq 1 300); do
+  [ "$(cat served 2>/dev/null || echo 0)" -le ${attempts.length} ] || break
+  sleep 0.1
+done
+progress_stop
+`,
+    { RUNNER_TEMP: temp, PROGRESS_PHASE: "scan", AGENT_KIT_PROGRESS_INTERVAL: "1" },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const seen = (r.stdout.match(/^progress: .*$/gm) ?? []).slice(0, attempts.length).map((line) => {
+    assert.match(line, PROGRESS);
+    const f = fieldsOf(line);
+    return [f.cli_state, f.cli_attempt, f.cli_attempt_max];
+  });
+  assert.deepEqual(seen, [
+    ["retry", "2", "2"],
+    ["retry", "3", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "unknown", "3"],
+    ["retry", "1", "3"],
+  ]);
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the progress lines show a live run's steps and a stalled one's growing gap", (t) => {
@@ -1276,13 +1343,8 @@ test("security-scan.yml, Run the scan on OpenCode: a wrapper retry shows as wait
     runs: [{ events: refused(), exit: 1 }, { events: answerEvents(JSON.stringify(FINDINGS)) }],
     progress: 1,
   });
-  const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
-  const slept = path.join(s.dir, "slept");
-  fs.writeFileSync(
-    path.join(s.dir, "bin", "sleep"),
-    `#!/bin/bash\necho "$1" >> "${slept}"\nif [ "$1" = 60 ]; then exec "${realSleep}" 2.5; fi\nexec "${realSleep}" 0.05\n`,
-    { mode: 0o755 },
-  );
+  // The 60 s wait lasts 2.5 s, so that lines fall in it.
+  sleepStub(s.dir, { 60: 2.5 });
   const r = s.finish(s.run());
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const fields = (r.stdout.match(/^progress: .*$/gm) ?? []).map((line) => {

@@ -1,6 +1,7 @@
 // A stub of OpenCode's CLI for the OpenCode runners' tests. v2's model list
 // comes from GET /api/model on a short-lived `serve`; every run prints its
 // JSON events, one a line, and exits with its status.
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -210,6 +211,13 @@ export function recorded(files) {
   };
 }
 
+// The step gave up on a model-list server that exited, instead of polling
+// for its address all 120 times. Half of that leaves a loaded machine room:
+// a poll can come before the server's process is seen to be gone.
+export function endedPromptly(r) {
+  assert.ok(r.polled.length < 60, `${r.polled.length} polls for a server that had exited`);
+}
+
 export function processGone(pid) {
   if (!pid) return true;
   try {
@@ -223,27 +231,36 @@ export function processGone(pid) {
 const realSleep = spawnSync("bash", ["-c", "command -v sleep"], { encoding: "utf8" }).stdout.trim();
 
 // A sleep for dir/bin, ahead of the real one on PATH: it records the
-// seconds asked for in dir/slept and sleeps a twentieth of a second, so a
-// step's waits are seen without being waited out.
-export function sleepStub(dir) {
+// seconds asked for and sleeps a twentieth of a second, or the seconds
+// `real` gives for them, so a step's waits are seen without being waited
+// out. A model wait only follows a model run, so a sleep before
+// opencodeStub's first `run` (which writes dir/runs) is a poll of the
+// model-list server: it goes to dir/polled, and any later one to dir/slept.
+export function sleepStub(dir, real = {}) {
   const bin = path.join(dir, "bin");
-  const slept = path.join(dir, "slept");
+  const files = { slept: path.join(dir, "slept"), polled: path.join(dir, "polled") };
+  const cases = Object.entries(real).map(([asked, s]) => `${asked}) exec "${realSleep}" ${s} ;;\n`);
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(
     path.join(bin, "sleep"),
-    `#!/bin/bash\necho "$1" >> "${slept}"\nexec "${realSleep}" 0.05\n`,
+    `#!/bin/bash
+if [ -e "${path.join(dir, "runs")}" ]; then echo "$1" >> "${files.slept}"; else echo "$1" >> "${files.polled}"; fi
+case $1 in
+${cases.join("")}*) exec "${realSleep}" 0.05 ;;
+esac
+`,
     { mode: 0o755 },
   );
+  const lines = (file) =>
+    fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
   return {
     path: `${bin}:${process.env.PATH}`,
-    // One-second sleeps are the server's start-up polls, not model waits.
-    slept: () =>
-      fs.existsSync(slept)
-        ? fs
-            .readFileSync(slept, "utf8")
-            .split("\n")
-            .filter((s) => s && s !== "1")
-        : [],
+    // The waits after the first OpenCode run, whatever their length.
+    slept: () => lines(files.slept),
+    // The model-list polls before it.
+    polled: () => lines(files.polled),
+    // Every sleep, for a step whose CLI is not opencodeStub.
+    rawSlept: () => [...lines(files.polled), ...lines(files.slept)],
   };
 }
 
@@ -298,7 +315,7 @@ function listHome(home) {
 // the models on GET /api/model, and `run` prints a run's JSON events and
 // exits with its status. spec: `models` (null fails the listing), `runs`
 // (a list of {events, exit, delay, stderr}; the last again once they run
-// out), or `answers` (each a reply object {status, body, raw, delay} or an
+// out), or `answers` (each a reply object {status, body, delay} or an
 // events object, translated to run events), `version`, `modelsError`, and
 // `log` (a line the server logs first). Every call is recorded in
 // dir/opencode-calls.jsonl with its arguments, environment, working

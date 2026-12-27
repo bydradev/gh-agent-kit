@@ -195,7 +195,7 @@ exit \${exits[$i]}
         : null;
       const args = fs.existsSync(argv) ? fs.readFileSync(argv, "utf8").split("\n") : null;
       const calls = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
-      return { ...r, env, args, calls, slept: sleep.slept() };
+      return { ...r, env, args, calls, slept: sleep.rawSlept() };
     };
 
     test(`${job.file}, ${name}: the effort level reaches the CLI, and none when unset`, (t) => {
