@@ -314,7 +314,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
         const failed = step(name);
         if (failed) return failed;
       }
-      const oc = { OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" };
+      const oc = { AGENT_KIT_OPENCODE_API_KEY: "ok", GH_TOKEN: "job-token" };
       let failed =
         step("Run the scan on OpenCode", { ...oc, ...scanResult, SCHEMA: path.join(temp, "scan-schema.json") }) ??
         step("Collect the scan's candidate findings", scanResult);
@@ -462,7 +462,7 @@ function normalArgs(call) {
 const normalSettings = (s) =>
   JSON.parse(JSON.stringify(s).replace(/Read\(\/\/[^"]*\/\.git\/\*\*\)/, "Read(<checkout>/.git/**)"));
 // The variables a CLI run gets that change what it does.
-const CLI_VARS = /^(ANTHROPIC_|CLAUDE_CODE_|DISABLE_AUTOUPDATER$|ENABLE_TOOL_SEARCH$|OPENCODE_)/;
+const CLI_VARS = /^(AGENT_KIT_OPENCODE_|ANTHROPIC_|CLAUDE_CODE_|DISABLE_AUTOUPDATER$|ENABLE_TOOL_SEARCH$|OPENCODE_)/;
 const cliVars = (env) =>
   Object.fromEntries(
     Object.entries(env)
