@@ -830,6 +830,14 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5-contributor\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: openai\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: openai\nKIT_SECURITY_RUNNER: codex\nKIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\n", vars: {} },
+    ...["1", "2", "3", "4", "500", "501"].map((KIT_SECURITY_MAX_TURNS) => ({
+      file: "KIT_SECURITY_PROVIDER: openai\n",
+      vars: { KIT_SECURITY_MAX_TURNS },
+    })),
+    ...["anthropic", "opencode-go"].map((KIT_SECURITY_PROVIDER) => ({
+      file: "KIT_SECURITY_MAX_TURNS: 1\n",
+      vars: { KIT_SECURITY_PROVIDER },
+    })),
     { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "a".repeat(100), KIT_SECURITY_EFFORT: "max" } },
     { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "a".repeat(101) } },
     { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "gpt--6" } },

@@ -244,11 +244,16 @@ export function checkScanSettings(raw) {
   const get = (name) => raw[name]?.value ?? "";
   const warnings = [];
   const s = {};
-  const number = (name, def, max) => {
+  const number = (name, def, max, min = 1) => {
     const value = get(name) || String(def);
-    if (!/^[1-9][0-9]*$/.test(value) || value.length > 6 || Number(value) > max)
+    if (
+      !/^[1-9][0-9]*$/.test(value) ||
+      value.length > 6 ||
+      Number(value) < min ||
+      Number(value) > max
+    )
       fail(
-        `the setting ${name} must be a whole number from 1 to ${max}, not '${value}' (${from(name)})`,
+        `the setting ${name} must be a whole number from ${min} to ${max}, not '${value}' (${from(name)})`,
       );
     return Number(value);
   };
@@ -331,7 +336,8 @@ export function checkScanSettings(raw) {
       `the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '${provider}' (${from("KIT_SECURITY_PROVIDER")})`,
     );
   }
-  s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500);
+  // OpenAI verification needs three input reads and a final answer.
+  s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500, provider === "openai" ? 4 : 1);
   s.timeoutMinutes = number("KIT_SECURITY_TIMEOUT_MINUTES", 30, 360);
   s.maxFiles = number("KIT_SECURITY_MAX_FILES", 300, 300);
   s.maxLines = number("KIT_SECURITY_MAX_LINES", 20000, 20000);

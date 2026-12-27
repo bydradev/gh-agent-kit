@@ -109,6 +109,30 @@ test("the settings step applies the defaults and refuses values out of range", (
   }
 });
 
+test("the settings step reserves three input reads and a final turn for OpenAI", (t) => {
+  for (const MAX_TURNS of ["1", "2", "3", "501"]) {
+    const run = runner(t).run(settingsScript, {
+      PROVIDER: "openai",
+      MAX_TURNS,
+      FROM_KIT_SECURITY_MAX_TURNS: "variable",
+    });
+    assert.equal(run.status, 1);
+    assert.ok(run.stdout.includes(
+      `::error::the setting KIT_SECURITY_MAX_TURNS must be a whole number from 4 to 500, not '${MAX_TURNS}' (variable)`,
+    ));
+  }
+  for (const [PROVIDER, MAX_TURNS] of [
+    ["openai", "4"],
+    ["openai", "500"],
+    ["anthropic", "1"],
+    ["opencode-go", "1"],
+  ]) {
+    const run = runner(t).run(settingsScript, { PROVIDER, MAX_TURNS });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.env.KIT_SECURITY_MAX_TURNS, MAX_TURNS);
+  }
+});
+
 test("the scan's inputs take .gitattributes from the base, so a head cannot hide a file", (t) => {
   const repo = gitRepo(t);
   const base = repo.commit("app.js", "ok()\n", "base");
