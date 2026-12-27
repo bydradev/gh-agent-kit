@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, endedPromptly, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -226,7 +226,7 @@ function run(
     GH_TOKEN: "job-token",
     PATH: sleep.path,
   });
-  return { ...r, ...recorded(files), slept: sleep.slept(), githubEnv: fs.readFileSync(githubEnv, "utf8"), temp, dir };
+  return { ...r, ...recorded(files), slept: sleep.slept(), polled: sleep.polled(), githubEnv: fs.readFileSync(githubEnv, "utf8"), temp, dir };
 }
 
 test("issue-triage.yml, Run the triage on OpenCode: the run gets the Go model and an isolated configuration", (t) => {
@@ -308,6 +308,7 @@ test("issue-triage.yml, Run the triage on OpenCode: the model must be listed and
   assert.match(unlisted.stdout, /^::error::the setting KIT_TRIAGE_MODEL is 'glm-5\.3-flash', which the pinned OpenCode does not list for OpenCode Go$/m);
   assert.equal(unlisted.env, null);
   const failed = run(t, { modelsExit: 1, models: "Error: no provider\n" });
+  endedPromptly(failed);
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout, /^::error::OpenCode could not list its models \(exit status 1\), so KIT_TRIAGE_MODEL could not be checked$/m);
   oneError(failed.stdout);

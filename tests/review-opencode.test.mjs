@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { PASSING, annotated, cliCarryOnTests, hasLine } from "./helpers/model-errors.mjs";
-import { LOG_LINE, MODELS, OTHER_MODELS, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
+import { LOG_LINE, MODELS, OTHER_MODELS, endedPromptly, opencodeStub, ownEnvNames, processGone, recorded, sleepStub } from "./helpers/opencode.mjs";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
 import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workflow.mjs";
 
@@ -299,6 +299,7 @@ function run(
     ...r,
     ...recorded(files),
     slept: sleep.slept(),
+    polled: sleep.polled(),
     githubEnv: fs.readFileSync(githubEnv, "utf8"),
     timeoutArgs: fs.existsSync(timeoutArgs) ? fs.readFileSync(timeoutArgs, "utf8").split("\n").slice(0, -1) : null,
     temp,
@@ -436,14 +437,25 @@ test("pr-review.yml, Run the review on OpenCode: a capacity refusal's retryAfter
   assert.deepEqual(r.slept, ["90"]);
 });
 
+test("the sleep stub tells a one-second wait after a model run from the model-list polls before it", (t) => {
+  const dir = tempDir(t);
+  const sleep = sleepStub(dir);
+  const r = runStep(dir, "sleep 1\nsleep 0.5\necho 1 > runs\nsleep 1\nsleep 60\n", { PATH: sleep.path });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(sleep.polled(), ["1", "0.5"]);
+  assert.deepEqual(sleep.slept(), ["1", "60"]);
+  assert.deepEqual(sleep.rawSlept(), ["1", "0.5", "1", "60"]);
+});
+
 test("pr-review.yml, Run the review on OpenCode: an effort level is a variant the model offers", (t) => {
   const max = run(t, { effort: "max" });
   assert.equal(max.status, 0, max.stdout + max.stderr);
   assert.deepEqual(max.args, ["run", "--standalone", "--print-logs", "--format", "json", "-m", "opencode-go/deepseek-v4.1-flash#max", "Read the skill."]);
   assert.match(max.stdout, /^variant: max$/m);
 
-  // OpenCode would run a variant the model lacks with none, silently, so
-  // the step refuses it before the run and names the ones there are.
+  // OpenCode 2.5.1 fails a run whose variant the model lacks ("Variant
+  // unavailable", provider.no-route), so the step refuses it before the run
+  // and names the ones there are.
   for (const [opts, message] of [
     [{ effort: "medium" }, /^::error::the setting KIT_REVIEW_EFFORT is 'medium', which OpenCode does not offer for deepseek-v4\.1-flash; it offers high, low, max, or leave it unset$/m],
     [{ effort: "xhigh" }, /KIT_REVIEW_EFFORT is 'xhigh', which OpenCode does not offer/],
@@ -481,6 +493,7 @@ test("pr-review.yml, Run the review on OpenCode: a model the pinned CLI does not
   }
   // A CLI that cannot list its models says so, with what it printed.
   const failed = run(t, { modelsExit: 1, models: "Error: no provider\n" });
+  endedPromptly(failed);
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(
     failed.stdout,

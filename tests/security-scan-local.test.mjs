@@ -1291,6 +1291,42 @@ test("OpenCode's model list waits for OpenCode Go's models", (t) => {
   assert.equal(l.result.completed, true);
 });
 
+test("OpenCode's model list is polled on the workflows' schedule", async (t) => {
+  const dir = tempDir(t);
+  const other = JSON.stringify({ data: [{ id: "other", modelID: "other", providerID: "openai", variants: [] }] });
+  const oc = opencodeServerStub(dir, { modelsResponses: [other] });
+  const work = path.join(dir, "work");
+  fs.mkdirSync(path.join(work, "checkout"), { recursive: true });
+  const polls = [];
+  const settings = { provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "", maxTurns: 80, timeoutMinutes: 30 };
+  await assert.rejects(
+    local.runOpencode({
+      cli: oc.stub,
+      checkout: path.join(work, "checkout"),
+      input: path.join(work, "in"),
+      work,
+      settings,
+      keys: { OPENCODE_API_KEY: "ok" },
+      text: "Scan.",
+      schema: local.SCAN_SCHEMA,
+      started: Math.floor(Date.now() / 1000),
+      pollSleep: async (s) => polls.push(s),
+    }),
+    /which the pinned OpenCode does not list for OpenCode Go/,
+  );
+  for (const [file, step] of [
+    ["pr-review.yml", "Run the review on OpenCode"],
+    ["issue-triage.yml", "Run the triage on OpenCode"],
+    [FILE, "Run the scan on OpenCode"],
+    [FILE, "Verify the candidate findings on OpenCode"],
+  ]) {
+    const loop = stepScript(file, step).match(/for _ in \$\(seq 1 (\d+)\); do\n\s*listed=0\n[\s\S]*?\n\s*sleep ([\d.]+)\n/);
+    assert.ok(loop, step);
+    assert.deepEqual(polls, Array(Number(loop[1])).fill(Number(loop[2])), step);
+  }
+  assert.equal(polls.length, 20);
+});
+
 test("OpenCode's model listing is read whole however long it is", (t) => {
   const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_EFFORT: max\n" });
   // Models listed ahead of the scan's, past what a pipe or a socket pair

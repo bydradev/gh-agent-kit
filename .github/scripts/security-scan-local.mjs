@@ -1767,6 +1767,8 @@ export async function runOpencode({
   schema,
   started,
   sleep = realSleep,
+  // The model-list poll's timer, apart from the model waits' sleep.
+  pollSleep = realSleep,
 }) {
   if (!keys.OPENCODE_API_KEY)
     fail("KIT_SECURITY_RUNNER is opencode but OPENCODE_API_KEY is not set");
@@ -1853,7 +1855,7 @@ export async function runOpencode({
         } catch {
           // A partial body: try again.
         }
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await pollSleep(0.5);
       }
       if (r.status !== 0) {
         if (r.text.trim()) relay(`${r.text}\n`);

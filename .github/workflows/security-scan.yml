@@ -2000,7 +2000,9 @@ jobs:
             ${model_exec:-} env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" /opt/agent-kit/opencode "$@"
           }
           # The model's entry and its variants come from the pinned CLI's own
-          # model list on a short-lived server (no newer list is fetched):
+          # model list on a short-lived server (no newer public list is
+          # fetched, but with a key the CLI applies OpenCode's Console's
+          # provider settings to it):
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.
@@ -2545,7 +2547,9 @@ jobs:
             ${model_exec:-} env "${isolated[@]}" OPENCODE_CONFIG_CONTENT="$config" /opt/agent-kit/opencode "$@"
           }
           # The model's entry and its variants come from the pinned CLI's own
-          # model list on a short-lived server (no newer list is fetched):
+          # model list on a short-lived server (no newer public list is
+          # fetched, but with a key the CLI applies OpenCode's Console's
+          # provider settings to it):
           # v2's `models` command lists ids only, and takes no provider or
           # --verbose. OpenCode v2 rejects a variant the model lacks, so the
           # run checks the model's variants first.
