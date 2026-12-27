@@ -130,7 +130,12 @@ function parseArgs(args, legacy) {
     result.runner ?? (legacy ? "codex" : MODEL_DEFAULTS[mode][DEFAULT_PROVIDER].runner);
   requireCondition(Object.hasOwn(runners, runner), "invalid --runner");
   const defaults = MODEL_DEFAULTS[mode][runners[runner].provider];
-  const { model = defaults.model, effort = defaults.effort } = result;
+  const model = result.model ?? defaults.model;
+  // Hosted Claude review lets a custom model choose its own effort.
+  // The compatibility command preserves its original explicit default.
+  const useModelEffort =
+    !legacy && mode === "review" && runner === "claude-code" && model !== defaults.model;
+  const effort = result.effort ?? (useModelEffort ? null : defaults.effort);
   requireCondition(model.length <= 100 && modelId.test(model), "invalid --model id");
   if (runner === "claude-code") {
     requireCondition(model.startsWith("claude-"), "--model must be an Anthropic Claude model id");
@@ -1404,8 +1409,7 @@ function prepareNativeRun(cli, childPath, scratch, { runner, model, effort, mode
       "json",
       "--model",
       model,
-      "--effort",
-      effort,
+      ...(effort === null ? [] : ["--effort", effort]),
       "--max-turns",
       "1",
     ];

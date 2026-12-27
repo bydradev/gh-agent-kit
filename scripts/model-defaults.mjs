@@ -17,12 +17,3 @@ export const modelDefaults = {
     openai: { ...openAI, effort: "low" },
   },
 };
-
-// Hosted Claude review and triage inherit medium from the pinned CLI with
-// the default models. Leave overrides free to use their own model default.
-// See docs/setup.md, "Models, effort and turn limits".
-export function hostedEffort(phase, provider) {
-  const { effort } = modelDefaults[phase][provider];
-  if (provider === "anthropic" && phase !== "scan" && effort === "medium") return null;
-  return effort;
-}

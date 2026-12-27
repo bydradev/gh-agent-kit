@@ -423,6 +423,43 @@ test("the neutral launcher uses Claude Code and never falls back to credentials 
   }
 });
 
+test("custom Claude review models on the neutral launcher use native effort unless overridden", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const env = { ANTHROPIC_API_KEY: "fixture" };
+  const customModel = "claude-sonnet-5";
+  const previous = join(root, "review.json");
+  for (const [launcher, mode, model, effortFlag, effort] of [
+    [neutralScript, "review", customModel, [], null],
+    [neutralScript, "review", "claude-opus-5-5", [], "medium"],
+    [neutralScript, "review", customModel, ["--effort", "high"], "high"],
+    [neutralScript, "scan", customModel, [], "xhigh"],
+    [script, "review", customModel, [], "medium"],
+  ]) {
+    const result = run(mode, {
+      launcher,
+      env,
+      extraArgs: ["--runner", "claude-code", "--model", model, ...effortFlag],
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).effort, effort);
+    const { args } = invocation();
+    if (effort === null) {
+      assert.equal(args.includes("--effort"), false);
+      writeFileSync(previous, result.stdout);
+    } else {
+      assert.equal(args[args.indexOf("--effort") + 1], effort);
+    }
+  }
+  const mismatch = run("review", {
+    env,
+    extraArgs: ["--runner", "claude-code", "--model", customModel],
+    previous,
+  });
+  assert.equal(mismatch.status, 3, mismatch.stderr);
+  assert.match(mismatch.stderr, /previous report used a different model or effort/);
+  assert.equal(invoked(), false);
+});
+
 test("the legacy script works alone under a different name and exchanges reports with the neutral launcher", (t) => {
   const { run, root, invocation, invoked } = fixture(t);
   const legacy = join(root, "copied-legacy.mjs");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { defaultProvider, hostedEffort, modelDefaults } from "../scripts/model-defaults.mjs";
+import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
 import { modelDefaultUpdates } from "../scripts/sync-model-defaults.mjs";
 import { tempDir } from "./helpers/server.mjs";
 import { runStep, stepScript } from "./helpers/workflow.mjs";
@@ -34,13 +34,20 @@ for (const [phase, file, prefix] of workflows) {
     const script = stepScript(file, `Read the ${phase} settings`);
     const cases = [
       ["", defaultProvider, {}],
-      ...Object.entries(modelDefaults[phase]).flatMap(([provider, { runner }]) => [
+      ...Object.entries(modelDefaults[phase]).flatMap(([provider, { runner, model }]) => [
         [provider, provider, {}],
+        [provider, provider, { MODEL: model }],
         [provider, provider, { RUNNER: runner, MODEL: overrideModels[provider], EFFORT: "high" }],
       ]),
       ["opencode-go", "opencode-go", { RUNNER: "claude-code" }],
+      [
+        "anthropic",
+        "anthropic",
+        { MODEL: overrideModels.anthropic },
+        phase === "scan" ? modelDefaults.scan.anthropic.effort : "",
+      ],
     ];
-    for (const [configuredProvider, provider, overrides] of cases) {
+    for (const [configuredProvider, provider, overrides, customModelEffort] of cases) {
       const defaults = modelDefaults[phase][provider];
       writeFileSync(envFile, "");
       const run = runStep(dir, script, {
@@ -55,7 +62,7 @@ for (const [phase, file, prefix] of workflows) {
         ["PROVIDER", provider],
         ["RUNNER", overrides.RUNNER ?? defaults.runner],
         ["MODEL", overrides.MODEL ?? defaults.model],
-        ["EFFORT", overrides.EFFORT ?? hostedEffort(phase, provider) ?? ""],
+        ["EFFORT", overrides.EFFORT ?? customModelEffort ?? defaults.effort ?? ""],
       ]) {
         assert.ok(lines.includes(`${prefix}_${setting}=${value}`), result);
       }

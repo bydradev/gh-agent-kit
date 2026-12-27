@@ -343,7 +343,7 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-opus-5-5 default_effort=""
+              default_runner=claude-code default_model=claude-opus-5-5 default_effort="medium"
               model_check=model ;;
             opencode-go)
               default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
@@ -404,6 +404,10 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=${value:-(unset, so the CLI default)}"
           }
+          # Let a different Claude model use its own CLI effort when unset.
+          if [ "$provider" = anthropic ] && [ "${MODEL:-$default_model}" != "$default_model" ]; then
+            default_effort=""
+          fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
           # The review job's timeout-minutes; a value outside 1 to 360
@@ -916,7 +920,7 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-opus-5-5 default_effort=""
+              default_runner=claude-code default_model=claude-opus-5-5 default_effort="medium"
               model_check=model ;;
             opencode-go)
               default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
@@ -977,6 +981,10 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=${value:-(unset, so the CLI default)}"
           }
+          # Let a different Claude model use its own CLI effort when unset.
+          if [ "$provider" = anthropic ] && [ "${MODEL:-$default_model}" != "$default_model" ]; then
+            default_effort=""
+          fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
           # The review job's timeout-minutes; a value outside 1 to 360

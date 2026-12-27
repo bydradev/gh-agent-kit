@@ -23,7 +23,7 @@ const JOBS = [
     effort: "KIT_REVIEW_EFFORT",
     claudeDefault: "claude-opus-5-5",
     goDefault: "deepseek-v4.1-flash",
-    claudeEffort: "",
+    claudeEffort: "medium",
     openaiEffort: "xhigh",
   },
   {
@@ -52,7 +52,7 @@ const JOBS = [
     claudeDefault: "claude-sonnet-5-5",
     // The one Go model backtested for triage (2026-10-25).
     goDefault: "deepseek-v4.1-flash",
-    claudeEffort: "",
+    claudeEffort: "medium",
     openaiEffort: "low",
   },
 ];

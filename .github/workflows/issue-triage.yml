@@ -345,7 +345,7 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-sonnet-5-5 default_effort=""
+              default_runner=claude-code default_model=claude-sonnet-5-5 default_effort="medium"
               model_check=model ;;
             opencode-go)
               default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
@@ -392,6 +392,10 @@ jobs:
           echo "KIT_TRIAGE_PROVIDER=$provider" >> "$GITHUB_ENV"
           echo "KIT_TRIAGE_PROVIDER=$provider"
           "$model_check" KIT_TRIAGE_MODEL "$MODEL" "$default_model"
+          # Let a different Claude model use its own CLI effort when unset.
+          if [ "$provider" = anthropic ] && [ "${MODEL:-$default_model}" != "$default_model" ]; then
+            default_effort=""
+          fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
           # The triage job's timeout-minutes; a value outside 1 to 360
@@ -705,7 +709,7 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-sonnet-5-5 default_effort=""
+              default_runner=claude-code default_model=claude-sonnet-5-5 default_effort="medium"
               model_check=model ;;
             opencode-go)
               default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
@@ -752,6 +756,10 @@ jobs:
           echo "KIT_TRIAGE_PROVIDER=$provider" >> "$GITHUB_ENV"
           echo "KIT_TRIAGE_PROVIDER=$provider"
           "$model_check" KIT_TRIAGE_MODEL "$MODEL" "$default_model"
+          # Let a different Claude model use its own CLI effort when unset.
+          if [ "$provider" = anthropic ] && [ "${MODEL:-$default_model}" != "$default_model" ]; then
+            default_effort=""
+          fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
           # The triage job's timeout-minutes; a value outside 1 to 360

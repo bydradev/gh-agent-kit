@@ -216,7 +216,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for review |
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
-| `KIT_REVIEW_EFFORT` | unset on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
@@ -233,9 +233,13 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for triage and sweep |
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
-| `KIT_TRIAGE_EFFORT` | unset on Anthropic, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_TRIAGE_EFFORT` | `medium` on the default Anthropic model, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
+
+For hosted review and triage, a different Claude model uses its CLI
+default unless you also set effort. The security scan keeps its own
+effort setting.
 
 The size limits can only be lowered. The workflows check the change
 against the pull request's own file and line counts, which stop being exact
@@ -792,10 +796,14 @@ above, independently of hosted settings. With locally available refs,
 they run without `gh` or a GitHub connection. If the selected runner or
 credential fails, the run stops with a diagnostic.
 
-Existing scripts can continue to use a trusted standalone
-`codex-review-local.mjs`, which defaults to Codex. To migrate Codex
-commands or resume Codex reports with `review-local.mjs`, add
-`--runner codex` and keep any model and effort overrides. Continue to use
+For Claude review, `review-local.mjs` uses the selected model's CLI
+effort when you override only the model with a different one.
+
+The standalone `codex-review-local.mjs` keeps its Codex default.
+When migrating to `review-local.mjs`, specify `--runner codex` for
+Codex runs. To resume a Claude review that used a different model and
+the legacy default effort, pass `--effort medium`. Keep any other
+explicit model and effort overrides. Continue to use
 [`security-scan-local.mjs`](#the-local-security-scan) for a local run of the
 hosted scan and its stand-in procedure.
 
