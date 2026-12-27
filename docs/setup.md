@@ -517,9 +517,16 @@ before the merge starts nothing.
   not inspect, when the scan itself finished (marked unverified when the
   verification did not).
 
-Each run's log ends with the result: subtype, turns, cost in dollars (the
-review's and the scan's also token counts: input, cache read, cache write,
-output), any errors and the model's last message, so a failed run says why.
+Claude Code and OpenCode log cost and token counts. Claude Code runs
+and OpenCode scans show the result subtype and turn count. OpenCode
+review and triage show the step count and why the last step ended.
+Both runners can show errors and an excerpt of the last message,
+subject to the [public-content checks](#public-repository-content).
+
+Hosted OpenAI uses the workflow step status and reports failures with
+an annotation and a sanitized diagnostic when available. Its runner
+omits result summaries, cost and token counts, raw API errors and the
+model's last message from the log.
 
 While the security scan's model runs, its step also prints a progress line
 a minute, so that a run its time limit cancels still shows how far it got
@@ -1904,10 +1911,14 @@ The workflows also:
   ([Repository review skills](#repository-review-skills)), every
   `AGENTS.md`, the scan's instructions file and the server from the
   base branch, so a pull request cannot change the instructions that
-  review it. A file the base lacks keeps the pull request's copy (on the
-  pull request that first installs the kit, the kit's own skills and
-  server), except an `AGENTS.md` or the instructions file, which is
-  removed. The reviewer runs with `--restricted`, which loads no project
+  review it. The review uses the pull request's copy of a missing skill
+  or server, as it does on first install. Claude Code and OpenCode use
+  the pull request's copy of a missing scan skill. Hosted OpenAI scanning
+  requires `.agents/skills/github-security-scan/SKILL.md` as a regular
+  file on the base branch, including on first install. The [hosted
+  OpenAI runner](#hosted-openai) always comes from the default branch.
+  An `AGENTS.md` or scan instructions file the base lacks is removed.
+  Claude Code reviews run with `--restricted`, which loads no project
   memory, and as a second guard every `CLAUDE.md` and `CLAUDE.local.md` in
   the checkout is removed before the reviewer starts, so no file a `CLAUDE.md` imports is read
   from the head; every symlink is removed too, so a link the head commits
@@ -2003,15 +2014,16 @@ unchecked.
   cannot run, runs past 30 seconds or does not finish withholds every
   finding, with a warning in the run's log. The scan's count still
   includes withheld findings. The scan's log is held to the same check.
-  In the scan's and the verification's summaries, the model's last
-  message and the run's errors (and on an error OpenCode's log)
-  wait in the run steps and are printed by the step after each run once
-  the check passes them; the run's outcome, turns, cost and tokens are
-  printed at once. The excerpt of an answer that fails the schema and the
-  candidates the verification dropped are printed only when the check
-  passes them. Otherwise the log says the text is withheld and, when the
-  check refused it, the kinds. `PRIVATE_REPO_NAMES` reaches only the
-  steps that run the check, never a step that runs a model. Each finding
+  For Claude Code and OpenCode, the scan and verification print the
+  outcome, turns, cost and tokens at once. The summaries' last message
+  and errors, and OpenCode's log on an error, wait for the step after
+  each run to check them. That step also checks the hosted OpenAI
+  runner's diagnostic before printing it. The excerpt of an answer that
+  fails the schema and the candidates the verification dropped are
+  printed only when the check passes them. Otherwise the log says the
+  text is withheld and, when the check refused it, the kinds.
+  `PRIVATE_REPO_NAMES` reaches only the steps that run the check, never a
+  step that runs a model. Each finding
   is checked on its own, and the record names the kinds, a private repository name
   among them: unlike the review, which a pull request's text can steer,
   the scan reads only the pull request's head and diff, which reach it

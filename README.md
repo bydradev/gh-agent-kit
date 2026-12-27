@@ -73,10 +73,14 @@ The review and the scan follow the base branch's copies of their skills,
 the review guidelines and every `AGENTS.md`; the review also follows the
 base's copies of the repository's own review skills listed in
 [`KIT_REVIEW_SKILLS`](docs/setup.md#repository-review-skills) and uses the
-base's MCP server, never the change's copies. A skill or server the base
-lacks comes from the change, as on the pull request that first installs
-the kit. The workflow files are the exception: a pull request runs its
-own copy of them ([The verdict check](docs/setup.md#the-verdict-check)).
+base's MCP server. If the base lacks a review skill or server, the review
+uses the change's copy, as on the pull request that first installs the
+kit. Claude Code and OpenCode can also use a scan skill from the change
+when the base lacks it. Hosted OpenAI scanning requires
+`.agents/skills/github-security-scan/SKILL.md` as a regular file on the base
+branch, including on first install. Every hosted OpenAI job loads its
+runner from the default branch. A pull request runs its own workflow files
+([The verdict check](docs/setup.md#the-verdict-check)).
 
 ## Quick start
 
