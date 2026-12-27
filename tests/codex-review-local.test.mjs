@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
+const neutralScript = fileURLToPath(new URL("../.github/scripts/review-local.mjs", import.meta.url));
 
 const reviewWorkflow = readFileSync(
   new URL("../.github/workflows/pr-review.yml", import.meta.url),
@@ -106,7 +107,7 @@ if (args[0] === "--version") {
 }
 const input = fs.readFileSync(0, "utf8");
 const invocation = JSON.stringify({
-  args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
+  args, input, binary, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
   codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
   env: process.env,
 });
@@ -116,13 +117,17 @@ const emit = (event) => console.log(JSON.stringify(event));
 const evidence = JSON.parse(input.split("\\n\\n").at(-1));
 const verification = Array.isArray(evidence.candidates);
 const diagnostic = verification ? scenario.verifyDiagnostic : scenario.diagnostic;
+if (verification) Object.assign(scenario, scenario.verifyFaults);
 if (diagnostic?.source === "stderr" || scenario.failure) {
   console.error(diagnostic?.message ?? "RAW_CLI_DIAGNOSTIC");
   process.exit(17);
 }
 let response;
 if (verification) {
-  response = { verdicts: (scenario.verify ?? []).map(({ index, ...verdict }) => ({
+  const verdicts = scenario.verifyAll
+    ? evidence.candidates.map((candidate, index) => ({ index, verdict: "keep" }))
+    : scenario.verify ?? [];
+  response = { verdicts: verdicts.map(({ index, ...verdict }) => ({
     id: evidence.candidates[index]?.id,
     reason: "Fixture verification evidence.",
     confidence: 9,
@@ -214,7 +219,11 @@ if (binary === "claude") {
       diagnostic,
       verify,
       verifyDiagnostic,
+      verifyFaults,
+      verifyAll,
       previous,
+      launcher = script,
+      nodeFlags = [],
       revision = head,
       response,
       baseRef = base,
@@ -246,6 +255,8 @@ if (binary === "claude") {
         diagnostic,
         verify,
         verifyDiagnostic,
+        verifyFaults,
+        verifyAll,
         version,
         repeatStep,
         repeatText,
@@ -265,7 +276,8 @@ if (binary === "claude") {
     return spawnSync(
       process.execPath,
       [
-        script,
+        ...nodeFlags,
+        launcher,
         mode,
         "--base",
         baseRef,
@@ -364,6 +376,82 @@ test("help documents the model, effort and follow-up requirements", () => {
   assert.match(result.stdout, /claude-opus-5-5 with medium effort/);
   assert.match(result.stdout, /deepseek-v4\.1-flash with the model's default effort/);
   assert.match(result.stdout, /previous report must match the selected runner, model and effort/);
+});
+
+test("the neutral launcher uses Claude Code and never falls back to credentials for another runner", (t) => {
+  const { run, invocation, invoked, repo, git, commit } = fixture(t);
+  writeFileSync(join(repo, ".github/gh-agent-kit.yml"), [
+    "KIT_REVIEW_SKILLS: local-review",
+    "KIT_REVIEW_PROVIDER: openai",
+    "KIT_SECURITY_PROVIDER: opencode-go",
+    "",
+  ].join("\n"));
+  git("add", ".github/gh-agent-kit.yml");
+  git("commit", "-m", "Set hosted provider overrides");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+  const help = spawnSync(process.execPath, [neutralScript, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node review-local\.mjs.*<review\|scan>/);
+  assert.match(help.stdout, /Default runners: claude-code for review and claude-code for scan/);
+  for (const [mode, effort] of [["review", "medium"], ["scan", "xhigh"]]) {
+    const options = {
+      launcher: neutralScript,
+      baseRef,
+      revision,
+      apiKey: "codex-fixture",
+      env: { OPENCODE_API_KEY: "opencode-fixture" },
+      response: { findings: [], dispositions: [], limits: [] },
+    };
+    const missing = run(mode, options);
+    assert.equal(missing.status, 3, missing.stderr);
+    assert.match(missing.stderr, /Local review: supply ANTHROPIC_API_KEY for Claude Code/);
+    assert.equal(missing.stdout, "");
+    assert.equal(invoked(), false);
+    const result = run(mode, {
+      ...options,
+      env: { ...options.env, ANTHROPIC_API_KEY: "anthropic-fixture" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.runner, "claude-code");
+    assert.equal(report.model, "claude-opus-5-5");
+    assert.equal(report.effort, effort);
+    const call = invocation();
+    assert.equal(call.binary, "claude");
+    assert.equal(call.args[call.args.indexOf("--effort") + 1], effort);
+  }
+});
+
+test("the legacy script works alone under a different name and exchanges reports with the neutral launcher", (t) => {
+  const { run, root, invocation, invoked } = fixture(t);
+  const legacy = join(root, "copied-legacy.mjs");
+  writeFileSync(legacy, readFileSync(script));
+  const neutralDir = join(root, "neutral");
+  mkdirSync(neutralDir);
+  const neutral = join(neutralDir, "review-local.mjs");
+  writeFileSync(neutral, readFileSync(neutralScript));
+  writeFileSync(join(neutralDir, "codex-review-local.mjs"), readFileSync(script));
+  const legacyLink = join(root, "linked-legacy.mjs");
+  symlinkSync(legacy, legacyLink);
+  const first = run("scan", { launcher: legacyLink, nodeFlags: ["--preserve-symlinks-main"] });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(invocation().binary, "codex");
+  assert.equal(Object.hasOwn(JSON.parse(first.stdout), "runner"), false);
+  const previous = join(root, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const defaultRunner = run("scan", { launcher: neutral, previous });
+  assert.equal(defaultRunner.status, 3, defaultRunner.stderr);
+  assert.match(defaultRunner.stderr, /previous report used a different runner/);
+  assert.equal(invoked(), false);
+  const second = run("scan", { launcher: neutral, previous, extraArgs: ["--runner", "codex"] });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(invocation().binary, "codex");
+  assert.equal(JSON.parse(second.stdout).round, 2);
+  writeFileSync(previous, second.stdout);
+  const third = run("scan", { launcher: legacy, previous });
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(JSON.parse(third.stdout).round, 3);
 });
 
 for (const [runner, key, model, effort, overrideModel] of [
@@ -533,11 +621,6 @@ for (const [runner, key, model, effort, overrideModel] of [
       assert.equal(rejected.stdout, "");
       assert.equal(invoked(), false);
     }
-    const rejectedScan = run("scan", { extraArgs, env });
-    assert.equal(rejectedScan.status, 3, rejectedScan.stderr);
-    assert.match(rejectedScan.stderr, /scan requires the codex runner/);
-    assert.equal(invoked(), false);
-
     for (const scenario of [
       { tool: true },
       { malformed: true },
@@ -1463,6 +1546,162 @@ test("missing, ambiguous and unconfident scan verification never emits a complet
   assert.match(failed.stderr, /scan verification could not complete/);
   assert.doesNotMatch(failed.stderr, /RAW_VERIFICATION_DETAIL/);
 });
+
+for (const [runner, key, defaultModel, defaultEffort, overrideModel] of [
+  ["claude-code", "ANTHROPIC_API_KEY", "claude-opus-5-5", "xhigh", "claude-sonnet-5"],
+  ["opencode", "OPENCODE_API_KEY", "deepseek-v4.1-flash", null, "kimi-k2.5"],
+]) {
+  test(`${runner} scans and verifies committed candidates in separate private sessions`, (t) => {
+    const { repo, run, invocations, root, commit } = fixture(t);
+    writeFileSync(join(repo, "sample.js"), "UNCOMMITTED_FIXTURE\n");
+    const options = {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      context: ["caller.js"],
+    };
+    const clean = run("scan", options);
+    assert.equal(clean.status, 0, clean.stderr);
+    assert.equal(invocations().length, 1);
+    assert.equal(JSON.parse(clean.stdout).model, defaultModel);
+    assert.equal(JSON.parse(clean.stdout).effort, defaultEffort);
+
+    const selection = [...options.extraArgs, "--model", overrideModel, "--effort", "high"];
+    const outcome = run("scan", {
+      ...options,
+      extraArgs: selection,
+      response: candidateResponse([candidate, { ...candidate, title: "Excluded candidate" }]),
+      verify: [{ index: 0, verdict: "keep" }, { index: 1, verdict: "exclude" }],
+    });
+    assert.equal(outcome.status, 2, outcome.stderr);
+    const calls = invocations();
+    assert.equal(calls.length, 2);
+    assert.notEqual(calls[0].env.HOME, calls[1].env.HOME);
+    assert.notEqual(calls[0].env.XDG_DATA_HOME, calls[1].env.XDG_DATA_HOME);
+    assert.deepEqual(calls[0].args, calls[1].args);
+    assert.equal(
+      calls[1].args[calls[1].args.indexOf("--model") + 1],
+      runner === "claude-code" ? overrideModel : `opencode-go/${overrideModel}#high`,
+    );
+    if (runner === "claude-code") {
+      assert.ok(calls[1].args.includes("--no-session-persistence"));
+      assert.equal(calls[1].args[calls[1].args.indexOf("--effort") + 1], "high");
+    }
+    for (const { input, cwd, env } of calls) {
+      assert.equal(existsSync(cwd), false);
+      assert.equal(existsSync(env.HOME), false);
+      assert.match(input, /BASE_SCAN_RULE/);
+      assert.match(input, /BASE_SCAN_EXCLUSION/);
+      assert.match(input, /COMMITTED_CALLER/);
+      assert.doesNotMatch(input, /UNCOMMITTED_FIXTURE|\$candidate-data/);
+      assert.equal(env.GH_TOKEN, undefined);
+      assert.equal(env.ANTHROPIC_API_KEY, runner === "claude-code" ? "fixture" : undefined);
+      assert.equal(env.AGENT_KIT_OPENCODE_API_KEY, runner === "opencode" ? "fixture" : undefined);
+    }
+    const scanEvidence = JSON.parse(calls[0].input.split("\n\n").at(-1));
+    const { candidates, ...verificationEvidence } = JSON.parse(calls[1].input.split("\n\n").at(-1));
+    assert.deepEqual(verificationEvidence, scanEvidence);
+    const instruction = calls[1].input.split("\n\n").at(-2);
+    const schema = JSON.parse(instruction.split("without code fences: ")[1]);
+    assert.deepEqual(schema.required, ["verdicts"]);
+    assert.deepEqual(schema.properties.verdicts.items.required, ["id", "verdict", "confidence", "reason"]);
+    const report = JSON.parse(outcome.stdout);
+    assert.deepEqual(report.findings, [candidates[0]]);
+    assert.deepEqual(report.excludedFindings.map(({ finding }) => finding), [candidates[1]]);
+    assert.equal(report.model, overrideModel);
+    assert.equal(report.effort, "high");
+
+    const previous = join(root, "scan.json");
+    writeFileSync(previous, outcome.stdout);
+    const revision = commit(3);
+    const id = report.findings[0].id;
+    const next = run("scan", {
+      ...options,
+      launcher: script,
+      extraArgs: selection,
+      previous,
+      revision,
+      response: candidateResponse(
+        [{ ...candidate, previousId: id }],
+        [{ id, status: "remaining", reason: "Prior fixture finding still appears." }],
+      ),
+      verify: [{ index: 0, verdict: "exclude", reason: "Fixture mitigation evidence." }],
+    });
+    assert.equal(next.status, 0, next.stderr);
+    const followUp = JSON.parse(next.stdout);
+    assert.equal(followUp.previousHead, report.head);
+    assert.equal(followUp.head, revision);
+    assert.equal(followUp.round, 2);
+    assert.deepEqual(followUp.findings, []);
+    assert.equal(followUp.excludedFindings[0].finding.id, id);
+    assert.deepEqual(followUp.dispositions, [
+      { id, status: "refuted", reason: "Fixture mitigation evidence." },
+    ]);
+  });
+
+  test(`${runner} withholds the scan report if candidate verification fails`, (t) => {
+    const { run, invocations } = fixture(t);
+    const options = {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      response: candidateResponse(),
+    };
+    for (const failure of [
+      { verify: [] },
+      { verify: [{ index: 0, verdict: "keep" }, { index: 0, verdict: "exclude" }] },
+      { verify: [{ index: 0, verdict: "keep", confidence: 7 }] },
+      { verify: [{ index: 0, verdict: "incomplete", reason: "RAW_VERIFICATION_DETAIL" }] },
+      { verifyFaults: { tool: true }, verifyAll: true },
+      { verifyFaults: { truncate: true }, verifyAll: true },
+      { verifyFaults: { malformed: true }, verifyAll: true },
+      { verifyDiagnostic: { source: "jsonl", message: "Unauthorized RAW_VERIFICATION_DETAIL" } },
+    ]) {
+      const result = run("scan", { ...options, ...failure });
+      assert.equal(result.status, 3, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /scan verification/);
+      assert.doesNotMatch(result.stderr, /RAW_VERIFICATION_DETAIL/);
+      const calls = invocations();
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every(({ env }) => !existsSync(env.HOME)));
+    }
+  });
+
+  test(`${runner} budgets verifier schema and splits candidates on a partial scan`, (t) => {
+    const { repo, git, run, invocations } = fixture(t);
+    writeFileSync(join(repo, "sample.js"), "F".repeat(196 * 1024) + "\n");
+    writeFileSync(join(repo, "binary.dat"), Buffer.from([0, 1, 2]));
+    git("add", "sample.js", "binary.dat");
+    git("commit", "-m", "Expand patch and add unsupported binary");
+    const findings = Array.from({ length: 18 }, (_, index) => ({
+      ...candidate,
+      title: `Candidate fixture ${index}`,
+      description: "$".repeat(2000),
+    }));
+    const result = run("scan", {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      revision: git("rev-parse", "HEAD"),
+      response: candidateResponse(findings),
+      verifyAll: true,
+    });
+    assert.equal(result.status, 4, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict, "partial");
+    assert.deepEqual(report.coverage.unreviewedPaths, [{ path: "binary.dat", reason: "binary" }]);
+    assert.equal(report.findings.length, findings.length);
+    const [scan, ...checks] = invocations();
+    assert.ok(checks.length > 1, "candidate batches must fit independently");
+    assert.ok([scan, ...checks].every(({ input }) => Buffer.byteLength(input) <= 256 * 1024));
+    assert.equal(new Set([scan, ...checks].map(({ env }) => env.HOME)).size, checks.length + 1);
+    assert.deepEqual(
+      checks.flatMap(({ input }) => JSON.parse(input.split("\n\n").at(-1)).candidates),
+      report.findings,
+    );
+  });
+}
 
 test("Codex CLI failures provide actionable categories without raw stderr or JSONL", (t) => {
   const { run } = fixture(t);

@@ -14,6 +14,20 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Local pre-PR review and scan with three runners (2026-12-28)
+
+[#245](https://github.com/bydradev/gh-agent-kit/issues/245) adds
+[`review-local.mjs`](setup.md#local-pre-pr-review-and-scan) for review and
+scan with Claude Code, OpenCode Go or Codex. It defaults to Claude Code.
+The standalone `codex-review-local.mjs` still defaults to Codex.
+Both support private repeat rounds with committed evidence.
+
+The kit generates its local and hosted provider defaults from
+[`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). The
+[local copy of the hosted scan](setup.md#the-local-security-scan) keeps
+its prepared checkout, GitHub settings and trust checks. Publishing a
+stand-in requires a PR and the procedure's manual checks.
+
 ### Local review and hosted scan stand-ins across providers (2026-12-27)
 
 [#243](https://github.com/bydradev/gh-agent-kit/issues/243) adds Claude

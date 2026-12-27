@@ -12,8 +12,8 @@ setting turns a workflow on, it runs only a short settings check.
 
 The kit was extracted from a working pilot and ships as tagged releases.
 Its workflows run on GitHub-hosted Ubuntu runners; [How it runs](#how-it-runs)
-says which program and which model each workflow uses. The local security
-scan runs on your own macOS or Linux checkout.
+says which program and which model each workflow uses. The local review
+and scan commands run on macOS or Linux.
 
 ## What you get
 
@@ -47,6 +47,10 @@ scan runs on your own macOS or Linux checkout.
   [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
   sets: the failures that qualify, a provider key the operator supplied,
   and a result the command marks eligible.
+- **Local pre-PR review and scan.** Run either check on committed changes
+  with Claude Code, OpenCode Go or Codex. Fix findings in private repeat
+  rounds and batch fixes before pushing to reduce hosted workflow runs.
+  [Local pre-PR guide](docs/setup.md#local-pre-pr-review-and-scan)
 - **An update notice.** A weekly check opens one issue when the kit's
   latest release has changed files your repository installed from it, or
   when your `AGENTS.md` lacks the release's *Work tracking* block, and
@@ -232,8 +236,8 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
   and OpenCode Go also need the pinned CLI for the configured runner.
   OpenAI needs Node with `path.matchesGlob`. Use Node 24 or later.
 - For [local pre-PR review and scan](docs/setup.md#local-pre-pr-review-and-scan),
-  use Node, Git and the authenticated CLI for the selected runner.
-  Review supports Codex, Claude Code and OpenCode. Pre-PR scan uses Codex.
+  use Node, Git 2.45 or later and the authenticated CLI for the selected
+  runner. Claude Code is the default. Both checks run without `gh`.
 
 ## Documentation
 
@@ -261,7 +265,7 @@ decisions).
 
 ## Layout
 
-[`kit-manifest.txt`](kit-manifest.txt) lists the 22 files `install.sh`
+[`kit-manifest.txt`](kit-manifest.txt) lists the 23 files `install.sh`
 copies, at the same paths the kit uses here. They include the
 [scan stand-in procedure](.github/gh-agent-kit/scan-stand-in.md) and a
 copy of the licence. The installer seeds

@@ -746,32 +746,34 @@ tab.
 
 ## Local pre-PR review and scan
 
-Run a trusted copy of `.github/scripts/codex-review-local.mjs` from
-outside the repository under review. Start in a trusted kit checkout
-with a trusted PATH and set `kit_ref` to the verified kit tag or commit
-used for your install. Prepare the launcher and private report directory
-before moving to the reviewed repository:
+Use `.github/scripts/review-local.mjs` with its sibling
+`.github/scripts/codex-review-local.mjs`. Extract both from the same
+verified kit commit into one fresh private directory outside the
+repository under review. Start in a trusted kit checkout with a trusted
+PATH and set `kit_ref` to the verified tag or commit used for your install.
 
 ```sh
 kit_commit=$(git --no-replace-objects rev-parse --verify --end-of-options "${kit_ref:?set kit_ref to the verified kit tag or commit}^{commit}") &&
 review_dir=$(mktemp -d) &&
 node_bin=$(command -v node) &&
 test "${node_bin#/}" != "$node_bin" &&
-reviewer="$review_dir/codex-review-local.mjs" &&
-git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
-test -s "$reviewer"
+reviewer="$review_dir/review-local.mjs" &&
+git --no-replace-objects show "${kit_commit}:.github/scripts/review-local.mjs" > "$reviewer" &&
+git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.mjs" > "$review_dir/codex-review-local.mjs" &&
+test -s "$reviewer" &&
+test -s "$review_dir/codex-review-local.mjs"
 ```
 
-On macOS or Linux, use Node, Git 2.45 or later and the selected CLI
-on the trusted PATH. The installed file keeps its original name.
-Use `review --runner` to choose one of these runners. The pre-PR `scan`
-subcommand uses Codex.
+On macOS or Linux, use Node, Git 2.45 or later and the selected CLI on
+the trusted PATH. Both `review` and `scan` accept `--runner`. Before
+running a check, obtain the operator's approval to send its inputs to the
+selected provider for this repository and purpose.
 
-| Runner | CLI and credential | Default model | Default effort |
-| --- | --- | --- | --- |
-| `codex` (default) | Codex CLI, saved sign-in or `CODEX_API_KEY` | `gpt-6.2-sol` | `xhigh` |
-| `claude-code` | Claude Code 2.1.352 and `ANTHROPIC_API_KEY` | `claude-opus-5-5` | `medium` |
-| `opencode` | OpenCode 2.5.1 and `OPENCODE_API_KEY` for Go | `deepseek-v4.1-flash` | Model default |
+| Runner | CLI and credential | Default model | Review effort | Scan effort |
+| --- | --- | --- | --- | --- |
+| `claude-code` (default) | Claude Code 2.1.352 and `ANTHROPIC_API_KEY` | `claude-opus-5-5` | `medium` | `xhigh` |
+| `opencode` | OpenCode 2.5.1 and `OPENCODE_API_KEY` for Go | `deepseek-v4.1-flash` | Model default | Model default |
+| `codex` | Codex CLI, saved sign-in or `CODEX_API_KEY` | `gpt-6.2-sol` | `xhigh` | `xhigh` |
 
 The Codex commands were checked with Codex CLI 0.180.0 on 2026-12-27.
 A key uses a temporary Codex home. For saved sign-in, the selected
@@ -784,9 +786,18 @@ Confirm your CLI and account support the combination. Codex accepts
 `ultra` in addition to the [hosted effort levels](#hosted-openai) when the
 CLI and model support it. OpenCode requires a Go model and checks an
 explicit effort against that model's variants. Scan verification uses
-the scan's model and effort. Local pre-PR runs ignore hosted provider
-settings. Obtain the operator's approval to send the repository's inputs
-to the selected provider.
+the same runner, model and effort as the scan. Local pre-PR runs resolve
+provider, model and effort from the command-line flags and defaults
+above, independently of hosted settings. With locally available refs,
+they run without `gh` or a GitHub connection. If the selected runner or
+credential fails, the run stops with a diagnostic.
+
+Existing scripts can continue to use a trusted standalone
+`codex-review-local.mjs`, which defaults to Codex. To migrate Codex
+commands or resume Codex reports with `review-local.mjs`, add
+`--runner codex` and keep any model and effort overrides. Continue to use
+[`security-scan-local.mjs`](#the-local-security-scan) for a local run of the
+hosted scan and its stand-in procedure.
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. The launcher requires full Git history to cover the
@@ -795,11 +806,8 @@ before running either mode. Use the trusted launcher and Node path from
 the same shell, keeping the trusted PATH in effect.
 
 ```sh
-# Choose the review command for your configured credential.
+# Use Claude Code for both checks.
 "$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
-"$node_bin" "$reviewer" review --runner claude-code --base origin/main --head HEAD > "$review_dir/review-claude-1.json"
-"$node_bin" "$reviewer" review --runner opencode --base origin/main --head HEAD > "$review_dir/review-opencode-1.json"
-
 "$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
 ```
 
@@ -822,16 +830,17 @@ effort, resolved base and merge base. If any change, start a new review
 or scan and reassess earlier findings against the new committed evidence.
 After committing fixes, rerun the applicable command with `--previous`
 pointing to its prior report and redirect to a new file. Each round
-rechecks the committed change. For example, after addressing Claude Code
-findings, run the same review against the new `HEAD`.
+rechecks the committed change. For example, run the review again against
+the new `HEAD`.
 
 ```sh
-"$node_bin" "$reviewer" review --runner claude-code --base origin/main --head HEAD \
-  --previous "$review_dir/review-claude-1.json" > "$review_dir/review-claude-2.json"
+"$node_bin" "$reviewer" review --base origin/main --head HEAD \
+  --previous "$review_dir/review-1.json" > "$review_dir/review-2.json"
 ```
 
-Count only hosted review rounds toward the three-round escalation rule in
-[the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
+Iterate locally and batch fixes before pushing to reduce hosted workflow
+runs. Count only hosted review rounds toward the three-round escalation
+rule in [the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
 Remove the private reports and launcher when finished.
 
 Add `--context <repo-relative-path>` for each supporting file the
@@ -862,9 +871,10 @@ opening the PR. Run the repository's publication checks separately,
 including any checks of intermediate commits. A final patch omits lines
 added in one commit and removed in a later one.
 
-When the scan finds candidates, a separate Codex session checks them
-against the same committed evidence. Inspect the retained findings and
-the reasons for exclusions. Incomplete verification blocks the scan.
+When the scan finds candidates, the selected runner starts a fresh
+verification session with the same committed evidence. Inspect the
+retained findings and the reasons for exclusions. Incomplete verification
+blocks the scan.
 
 #### Supplemental coverage
 
@@ -1564,6 +1574,14 @@ default branch, or the installation cannot be verified, no stand-in is
 available. Report the gap. For OpenAI, the target's default branch must
 carry the kit update that adds this path.
 
+The [local pre-PR scan](#local-pre-pr-review-and-scan) sends bounded
+committed evidence to the chosen runner and supports repeat rounds with
+private reports. Use `security-scan-local.mjs` to reproduce the hosted
+scan with the repository's GitHub settings and the workflow's scanner
+in a prepared checkout. It also runs without a PR number. Each command
+embeds defaults generated from the same source so its trusted launcher
+needs no additional defaults file.
+
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
 packages), git 2.41 or later (for `git --attr-source`, which Git 2.41.0's
@@ -1599,8 +1617,12 @@ scan=$(mktemp -d)/security-scan-local.mjs &&
   node "$scan" --pr 42 --head HEAD_SHA
 ```
 
-Only after confirming the completed scan is eligible, post its unedited
-result with the same trusted launcher. Replace `RESULT_FILE` with the
+To scan without a pull request, omit `--pr` and supply the base branch
+and head with `--base main --head HEAD`. This produces a local result.
+
+For a pull request, post the unedited result with the same trusted
+launcher only after confirming it is eligible and satisfying the manual
+checks under *When it stands in* below. Replace `RESULT_FILE` with the
 result path and leave the model key out of the environment:
 
 ```sh
@@ -1905,8 +1927,9 @@ scan's record comment, and leaves the `security-scan` check red.
 procedure](../.github/gh-agent-kit/scan-stand-in.md) from the target's
 default branch. Check each attempt against its own scan job annotations.
 Follow the procedure's operator and provider requirements, trusted launch,
-posting and reporting steps. An eligible result alone does not prove that
-two qualifying attempts failed.
+posting and reporting steps. Before invoking `post`, manually verify both
+qualifying failures against the current head and confirm the operator
+named the key for the configured provider.
 The exception affects readiness reporting only. It never clears a check.
 
 ### Other guards
@@ -2379,6 +2402,13 @@ pins back, and Dependabot proposes any newer one again. The kit's own
 Dependabot keeps each release's pins current.
 
 ## The pinned CLI
+
+The provider, model and effort defaults come from
+[`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). After editing
+it, run `node scripts/sync-model-defaults.mjs` and
+`node --test tests/model-defaults.test.mjs`, then include the regenerated
+workflows and launchers in the same PR. Hosted workflows and the local
+copy of the hosted scan still apply the repository's settings at run time.
 
 When updating either Claude Code or OpenCode, change its native pre-PR
 version pin in `.github/scripts/codex-review-local.mjs` and the version in

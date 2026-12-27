@@ -98,17 +98,21 @@ for workflow in pr-review security-scan issue-triage; do
   check contains "$t/.github/workflows/$workflow.yml" 'secrets.OPENAI_API_KEY'
 done
 
-it "a fresh install ships the shared local review entry point and records it in the lock"
-check cmp -s "$kit/.github/scripts/codex-review-local.mjs" "$t/.github/scripts/codex-review-local.mjs"
-check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/codex-review-local.mjs",'
-(cd "$t" && node .github/scripts/codex-review-local.mjs --help) > "$work/review-help" 2>&1
-check contains "$work/review-help" 'codex-review-local.mjs'
-check contains "$work/review-help" '--model'
-check contains "$work/review-help" '--effort'
-for runner in codex claude-code opencode; do
-  check contains "$work/review-help" "$runner"
+it "both installed pre-PR commands work when extracted to a trusted directory"
+mkdir "$work/launch"
+for entry in codex-review-local.mjs review-local.mjs; do
+  file=".github/scripts/$entry"
+  check cmp -s "$kit/$file" "$t/$file"
+  check contains "$t/.github/gh-agent-kit.lock" "\"$file\","
+  cp "$t/$file" "$work/launch/$entry"
+  # The legacy command must still run on its own, before the new file exists.
+  (cd "$t" && node "$work/launch/$entry" --help) > "$work/review-help" 2>&1
+  (cd "$t" && node "$file" --help) > "$work/installed-help" 2>&1
+  check cmp -s "$work/review-help" "$work/installed-help"
+  for word in "$entry" review scan --model --effort --runner codex claude-code opencode; do
+    check contains "$work/review-help" "$word"
+  done
 done
-check contains "$work/review-help" '--runner'
 
 it "a fresh install puts the local security scan where the setup guide names it, runnable with node"
 check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
