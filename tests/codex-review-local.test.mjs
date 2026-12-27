@@ -641,7 +641,16 @@ test("a required linked skill missing from the base makes coverage incomplete", 
 
 test("titled and reference-style base skill links load while Markdown code examples are ignored", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  const names = ["inline-rules", "full-reference", "collapsed", "shortcut"];
+  const names = [
+    "inline-rules",
+    "full-reference",
+    "collapsed",
+    "shortcut",
+    "publication",
+    "privacy",
+    "plain-policy",
+    "decorated-policy",
+  ];
   for (const name of names) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
@@ -649,14 +658,21 @@ test("titled and reference-style base skill links load while Markdown code examp
   writeFileSync(
     join(repo, "AGENTS.md"),
     [
+      "[`publication`]: .agents/skills/publication/SKILL.md",
+      "",
       "## Project specifics",
       "",
       '[Inline](<.agents/skills/inline-rules/SKILL.md#rules> "Link title")',
       "[Full reference][Review   rules]",
       "[collapsed][]",
       "[shortcut]",
+      "[`publication`][]",
+      "[`privacy`][]",
+      "[Plain policy][Policy]",
+      "[Decorated policy][Policy `checks`]",
       "",
       "`[ignored](.agents/skills/ignored-inline/SKILL.md)`",
+      "`[ignored reference][]`",
       "~~~md",
       "[ignored](.agents/skills/ignored-fence/SKILL.md)",
       "[shortcut]: .agents/skills/ignored-definition/SKILL.md",
@@ -667,6 +683,10 @@ test("titled and reference-style base skill links load while Markdown code examp
       "[review rules]: .agents/skills/full-reference/SKILL.md 'Reference title'",
       "[collapsed]: <.agents/skills/collapsed/SKILL.md>",
       "[shortcut]: .agents/skills/shortcut/SKILL.md",
+      "[`privacy`]: .agents/skills/privacy/SKILL.md",
+      "[Policy]: .agents/skills/plain-policy/SKILL.md",
+      "[Policy `checks`]: .agents/skills/decorated-policy/SKILL.md",
+      "[ignored reference]: .agents/skills/ignored-reference/SKILL.md",
       "",
     ].join("\n"),
   );

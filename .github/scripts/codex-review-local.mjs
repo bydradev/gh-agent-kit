@@ -252,9 +252,9 @@ function validSkillPath(filename) {
   );
 }
 
-function markdownProse(text) {
+function withoutMarkdownFences(text) {
   let fence = "";
-  const unfenced = text
+  return text
     .split("\n")
     .map((line) => {
       const marker = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/.exec(line);
@@ -267,33 +267,37 @@ function markdownProse(text) {
       return "";
     })
     .join("\n");
-  // Mask code spans without joining lines or removing adjacent link syntax.
-  return unfenced.replace(
-    /(?<!\x60)(\x60+)(?!\x60)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!\x60)\1(?!\x60)/g,
-    (span) => span.replace(/[^\n]/g, " "),
-  );
 }
 
 function linkedReviewSkills(filename, rules) {
+  const unfenced = withoutMarkdownFences(rules);
+  // Keep offsets into the unmasked text so reference labels retain their code spans.
+  const masked = unfenced.replace(
+    /(?<!\x60)(\x60+)(?!\x60)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!\x60)\1(?!\x60)/g,
+    (span) => span.replace(/[^\n]/g, " "),
+  );
   const references = new Map();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
-  const prose = markdownProse(rules).replace(
+  const prose = masked.replace(
     /^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^<>\s]+)>|([^\s<>()]+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t\r]*$/gm,
-    (_, label, quoted, bare) => {
-      const id = referenceId(label);
+    (definition, label, quoted, bare, offset) => {
+      const start = offset + definition.indexOf("[") + 1;
+      const id = referenceId(unfenced.slice(start, start + label.length));
       if (!references.has(id)) references.set(id, quoted ?? bare);
-      return "";
+      return " ".repeat(definition.length);
     },
   );
-  const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(prose)?.[1];
+  const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/dm.exec(prose);
   if (!project) return [];
-  const links = project.matchAll(
-    /(?<![!\\])\[([^\[\]\n]+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/g,
+  const projectStart = project.indices[1][0];
+  const links = project[1].matchAll(
+    /(?<![!\\])\[([^\[\]\n]+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/dg,
   );
-  return [...links].flatMap(([, label, quoted, bare, reference]) => {
-    const target = (quoted ?? bare ?? references.get(referenceId(reference || label)))?.split(
-      "#",
-    )[0];
+  return [...links].flatMap((link) => {
+    const [, , quoted, bare, reference] = link;
+    const [start, end] = link.indices[reference ? 4 : 1];
+    const label = unfenced.slice(projectStart + start, projectStart + end);
+    const target = (quoted ?? bare ?? references.get(referenceId(label)))?.split("#")[0];
     if (
       !target?.endsWith("/SKILL.md") ||
       !target.split("/").includes(".agents") ||
