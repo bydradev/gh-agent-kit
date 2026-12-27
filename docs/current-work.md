@@ -33,6 +33,32 @@ git log; a real unavailable-model v2 error event classified as `other`; and
 a v2 capacity-refusal error event from a local endpoint classified as
 `capacity refusal` with a 1 s pause.
 
+### Reading a stalled scan's progress lines (2026-12-27)
+
+[#135](https://github.com/bydradev/gh-agent-kit/issues/135) (stop a stalled
+scan pass and start it once more) is still open: its stall limit needs
+progress lines from scans that reached their time limit. For each, read the
+last `progress:` line in the cancelled step's log (`docs/setup.md`, *The
+security scan*) and count the runs of each kind, with their `total`, before
+choosing a limit. With OpenCode v2 the lines come from the run's event file,
+`opencode-attempt.jsonl` in the runner's temp directory, not from a server:
+
+- `model_progress=no` with a `since_event` of many minutes and a steady
+  `turns` is a run that stopped writing events; `model_progress=yes` with
+  rising `turns` is a slow run. `since_event` moves only when OpenCode
+  writes an event, so a gap shorter than one model step is not a stall.
+- `cli_state=retry` is OpenCode's own retry of a model request. 2.5.1
+  retries a request up to 10 times and numbers them from 2, so
+  `cli_attempt` reaches 11, not 1.19.3's 5; retries while the machine has
+  no network path to the provider are not held to that count, for up to an
+  hour ([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/model-retry.ts),
+  and a run against a local endpoint that always answered 503, on
+  2026-12-27). The count starts again with each model step.
+  `cli_attempt_max=0` does not rule out a retry between two lines.
+- v1's "server did not answer" case is gone: values that turn `unknown`
+  after earlier lines had them mean the event file could not be read.
+- `retries` and `retry_wait` are the workflow's own retries.
+
 ### Hosted scan timeouts (2026-12-12)
 
 The [stand-in procedure](../.github/gh-agent-kit/scan-stand-in.md) now
