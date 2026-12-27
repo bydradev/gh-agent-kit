@@ -652,6 +652,11 @@ function responseCause(status, error) {
     "insufficient_quota",
     "billing_hard_limit_reached",
     "billing_not_active",
+    "credit_balance_exhausted",
+    "api_key_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
     "invalid_api_key",
   ];
   if (
@@ -794,6 +799,8 @@ async function requestResponses(body, key, signal, fetchImpl) {
     return { payload };
   }
   const cause = responseCause(response.status, payload?.error);
+  const hint = responseHint(response.status, payload?.error);
+  if (response.headers.get("x-should-retry") === "false") return { cause, hint };
   const after = response.headers.get("retry-after");
   const retryAfter =
     after === null
@@ -803,7 +810,7 @@ async function requestResponses(body, key, signal, fetchImpl) {
         : Date.parse(after) - Date.now();
   return {
     cause,
-    hint: responseHint(response.status, payload?.error),
+    hint,
     retryAfter: Number.isFinite(retryAfter) ? Math.max(1_000, retryAfter) : Infinity,
   };
 }
@@ -963,6 +970,7 @@ export async function runOpenAI(
       if (
         !retried &&
         [SERVER_ERROR, RATE_LIMIT].includes(response.cause) &&
+        response.retryAfter !== undefined &&
         response.retryAfter <= 60_000 &&
         response.retryAfter < stopAt - performance.now()
       ) {
@@ -1042,13 +1050,8 @@ const FAILURE_STATUS = new Map([
 
 export function openAIFailure(mode, error) {
   const cause = error instanceof RunnerError ? error.message : "other";
-  if (cause === CLOSED) {
-    return {
-      status: 1,
-      annotation:
-        "::error::A text the run was to post held a private repository name, so it posted nothing more, and its last message and log are withheld",
-    };
-  }
+  // The wrapper reports a closed state without a provider failure class.
+  if (cause === CLOSED) return { status: 1 };
   const prefix = Object.hasOwn(KIT_PREFIX, mode) ? KIT_PREFIX[mode] : "KIT_*";
   const model = prefix + "_MODEL";
   const effort = prefix + "_EFFORT";
@@ -1079,7 +1082,7 @@ export function openAIFailure(mode, error) {
       : "OpenAI Responses did not complete";
   return {
     status: FAILURE_STATUS.get(cause) ?? 1,
-    annotation: "::error::" + hint + "; cause: " + (FAILURE_STATUS.has(cause) ? cause : "other"),
+    diagnostic: hint + "; cause: " + (FAILURE_STATUS.has(cause) ? cause : "other"),
   };
 }
 
@@ -1092,8 +1095,8 @@ async function main() {
     requireCondition(process.argv.length === 3);
     await runOpenAI(process.argv[2], process.env, { signal: controller.signal });
   } catch (error) {
-    const { annotation, status } = openAIFailure(process.argv[2], error);
-    process.stderr.write(annotation + "\n");
+    const { diagnostic, status } = openAIFailure(process.argv[2], error);
+    if (diagnostic) process.stderr.write(diagnostic + "\n");
     process.exitCode = status;
   } finally {
     process.removeListener("SIGINT", interrupt);

@@ -217,7 +217,7 @@ function runOpenAI(
     import fs from "node:fs";
     fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: process.argv.slice(2), env: process.env }));
     ${answer === null ? "" : `fs.writeFileSync(process.env.RESULT, ${JSON.stringify(JSON.stringify(answer))});`}
-    console.log("sanitized status");
+    ${closed ? "" : 'console.error("sanitized status");'}
     process.exit(${status});
   `,
   );
@@ -295,9 +295,12 @@ for (const [file, kind, phases] of jobs) {
         );
         if (kind === "REVIEW")
           assert.match(ok.seen.env.PROMPT, /\*Reviewer\* line to OpenAI Responses \(model\.1\)/);
-        const closed = runOpenAI(t, file, kind, phase, step, { closed: true });
+        const closed = runOpenAI(t, file, kind, phase, step, { closed: true, status: 10 });
         assert.equal(closed.status, 1);
         assert.match(closed.stdout, /held a private repository name/);
+        assert.doesNotMatch(closed.stdout, /cause:|the OpenAI run failed/);
+        assert.equal(closed.stderr, "");
+        oneError(closed.stdout);
       }
       const missingKey = runOpenAI(t, file, kind, phase, step, { env: { OPENAI_API_KEY: "" } });
       assert.equal(missingKey.status, 1);
@@ -314,8 +317,12 @@ for (const [file, kind, phases] of jobs) {
   }
 }
 
-test("OpenAI scan and verification report fixed causes while holding the runner log", (t) => {
-  for (const [phase, step] of jobs.find(([file]) => file === SCAN_FILE)[2]) {
+test("OpenAI wrappers report one annotation with a fixed cause", (t) => {
+  const phases = jobs.flatMap(([file, kind, entries]) =>
+    entries.map(([phase, step]) => ({ file, kind, phase, step })),
+  );
+  phases.push({ ...phases.find(({ phase }) => phase === "triage"), env: { MCP_MODE: "sweep" } });
+  for (const { file, kind, phase, step, env } of phases) {
     for (const [status, cause] of [
       [10, "key or credit"],
       [11, "rate limit"],
@@ -325,7 +332,7 @@ test("OpenAI scan and verification report fixed causes while holding the runner 
       [15, "runner shutdown or cancel"],
       [7, "other"],
     ]) {
-      const failed = runOpenAI(t, SCAN_FILE, "SECURITY", phase, step, { status });
+      const failed = runOpenAI(t, file, kind, phase, step, { status, env });
       assert.equal(failed.status, 1, step);
       assert.ok(
         failed.stdout.includes(
@@ -333,9 +340,13 @@ test("OpenAI scan and verification report fixed causes while holding the runner 
         ),
         failed.stdout,
       );
-      oneError(failed.stdout);
-      assert.doesNotMatch(failed.stdout + failed.stderr, /sanitized status/);
-      assert.match(fs.readFileSync(failed.held, "utf8"), /sanitized status/);
+      oneError(failed.stdout + failed.stderr);
+      if (kind === "SECURITY") {
+        assert.doesNotMatch(failed.stdout + failed.stderr, /sanitized status/);
+        assert.match(fs.readFileSync(failed.held, "utf8"), /sanitized status/);
+      } else {
+        assert.equal(failed.stderr, "sanitized status\n");
+      }
     }
   }
 });

@@ -2711,7 +2711,7 @@ jobs:
             exit 1
           fi
           if [ "$status" -ne 0 ]; then
-            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status"))"
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status")); cause: $(openai_error_class "$status")"
             exit 1
           fi
           if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then

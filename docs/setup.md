@@ -289,10 +289,10 @@ your project can access that supports reasoning effort, function calls
 and, for scanning, structured output. Model IDs are at most 100 lowercase
 letters and digits with single internal dots, hyphens or underscores.
 The kit checks the ID syntax and accepts the five hosted effort levels above.
-For example, the [GPT-6.2 Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
-(checked 2026-12-27) lists `low`, `medium`, `high`, `xhigh` and `max`.
-The API decides whether the selected combination
-is available. A rejected selection fails without changing models. For
+OpenAI's [deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist)
+(checked 2026-12-27) lists those levels for [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+on the Responses API. Availability depends on the model and project.
+A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
 setting to check without printing the API error text. A turn allows a
 single tool request. Leave room for the final response and for reading
@@ -529,8 +529,12 @@ a minute, so that a run its time limit cancels still shows how far it got
 
 On OpenAI the kit retries a transient Responses request at most once
 per run, within the time budget. It resends the same input and tool
-results without repeating completed tool calls. Invalid credentials,
-unsupported settings, refusals and malformed results fail the run.
+results without repeating completed tool calls. It respects
+`x-should-retry: false` and treats exhausted credit or spending limits
+as a billing failure, even on HTTP 429. See OpenAI's
+[error codes](https://developers.openai.com/api/docs/guides/error-codes)
+(checked 2026-12-27). Invalid credentials, unsupported settings, refusals
+and malformed results fail the run.
 Reaching the turn limit with a tool call outstanding also fails it.
 The runner reports the error class without logging raw API responses.
 
@@ -547,7 +551,7 @@ the MCP server closed on a private repository name.
 | --- | --- |
 | capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
 | provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout (408 included) |
-| rate limit | a rate limit (429) whose message does not say plainly that an allowance is used up, a quota's words included |
+| rate limit | a rate limit (429) without evidence of an exhausted allowance. OpenAI uses the structured error code and type. |
 | key or credit | a refused key (401, 403), no credit (402), a used-up balance or usage allowance (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |

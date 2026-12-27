@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
 
 const reviewNames =
@@ -282,13 +283,6 @@ test("rejects redirects, refusals, incomplete responses and unauthorized calls",
       "other",
     ],
     [
-      Response.json(
-        { error: { code: "insufficient_quota", message: "fixture private data" } },
-        { status: 429 },
-      ),
-      "key or credit",
-    ],
-    [
       Response.json({ error: { message: "fixture private data" } }, { status: 401 }),
       "key or credit",
     ],
@@ -471,7 +465,11 @@ test("rejects duplicate calls, untrusted MCP configuration and closed state", as
       },
       spawnImpl: stubMcp(t, reviewNames, undefined, { closed: true }),
     }),
-    { message: "closed" },
+    (error) => {
+      assert.equal(error.message, "closed");
+      assert.deepEqual(openAIFailure("review", error), { status: 1 });
+      return true;
+    },
   );
   assert.equal(calls, 1);
   await expectNoResult(env);
@@ -578,9 +576,9 @@ test("model access and feature guidance is actionable, redacted and never retrie
       (error) => {
         const diagnostic = openAIFailure("scan", error);
         assert.equal(diagnostic.status, 1);
-        assert.match(diagnostic.annotation, match);
-        assert.match(diagnostic.annotation, /; cause: other$/);
-        assert.doesNotMatch(diagnostic.annotation, /fixture-|\n|::warning/);
+        assert.match(diagnostic.diagnostic, match);
+        assert.match(diagnostic.diagnostic, /; cause: other$/);
+        assert.doesNotMatch(diagnostic.diagnostic, /fixture-|\n|::/);
         return true;
       },
     );
@@ -603,12 +601,84 @@ test("rejects ultra before making a request and identifies the hosted effort set
     (error) => {
       assert.deepEqual(openAIFailure("triage", error), {
         status: 1,
-        annotation:
-          "::error::Set KIT_TRIAGE_EFFORT to low, medium, high, xhigh or max; cause: other",
+        diagnostic: "Set KIT_TRIAGE_EFFORT to low, medium, high, xhigh or max; cause: other",
       });
       return true;
     },
   );
+});
+
+test("the CLI sends plain, actionable diagnostics to stderr", async (t) => {
+  const { env } = await fixture(t);
+  const runner = new URL("../.github/scripts/openai-runner.mjs", import.meta.url);
+  const completed = spawnSync(process.execPath, [fileURLToPath(runner), "triage"], {
+    encoding: "utf8",
+    env: { ...env, KIT_TRIAGE_EFFORT: "ultra" },
+  });
+  assert.equal(completed.status, 1, completed.stderr);
+  assert.equal(completed.stdout, "");
+  assert.equal(
+    completed.stderr,
+    "Set KIT_TRIAGE_EFFORT to low, medium, high, xhigh or max; cause: other\n",
+  );
+});
+
+test("hard quota codes on HTTP 429 report key or credit without retrying", async (t) => {
+  const { env } = await fixture(t);
+  for (const error of [
+    { code: "insufficient_quota" },
+    { type: "billing_hard_limit_reached" },
+    { code: "billing_not_active" },
+    { code: "credit_balance_exhausted" },
+    { code: "api_key_spend_limit_exceeded" },
+    { code: "project_spend_limit_exceeded" },
+    { code: "organization_spend_limit_exceeded" },
+    { code: "organization_usage_limit_exceeded" },
+  ]) {
+    let requests = 0;
+    await assert.rejects(
+      runOpenAI("scan", env, {
+        fetchImpl: () => {
+          requests++;
+          return Response.json({ error }, { status: 429, headers: { "retry-after": "1" } });
+        },
+        wait: () => assert.fail("hard quota failures must not be retried"),
+      }),
+      (failure) => openAIFailure("scan", failure).status === 10,
+      JSON.stringify(error),
+    );
+    assert.equal(requests, 1);
+    await expectNoResult(env);
+  }
+});
+
+test("unknown quota codes and temporary HTTP errors respect the no-retry header and retry bound", async (t) => {
+  const { env } = await fixture(t);
+  for (const [httpStatus, code, status] of [
+    [429, "token_quota_exceeded", 11],
+    [429, "project_spend_limit_exceeded_fixture", 11],
+    [503, "server_error", 12],
+  ]) {
+    for (const skipRetry of [true, false]) {
+      const requests = [];
+      const delays = [];
+      await assert.rejects(
+        runOpenAI("scan", env, {
+          fetchImpl: (url, { body }) => {
+            requests.push(body);
+            const headers = { "retry-after": "1" };
+            if (skipRetry) headers["x-should-retry"] = "false";
+            return Response.json({ error: { code } }, { status: httpStatus, headers });
+          },
+          wait: async (delay) => delays.push(delay),
+        }),
+        (error) => openAIFailure("scan", error).status === status,
+      );
+      assert.deepEqual(delays, skipRetry ? [] : [1_000]);
+      assert.deepEqual(requests, skipRetry ? [requests[0]] : [requests[0], requests[0]]);
+    }
+  }
+  await expectNoResult(env);
 });
 
 test("maps public workflow failure statuses and suppresses native child exceptions", async (t) => {
@@ -633,7 +703,7 @@ test("maps public workflow failure statuses and suppresses native child exceptio
       (error) => {
         assert.deepEqual(openAIFailure("scan", error), {
           status: expected,
-          annotation: "::error::OpenAI Responses did not complete; cause: " + cause,
+          diagnostic: "OpenAI Responses did not complete; cause: " + cause,
         });
         return true;
       },
@@ -652,7 +722,7 @@ test("maps public workflow failure statuses and suppresses native child exceptio
       (error) => {
         assert.deepEqual(openAIFailure("scan", error), {
           status: 14,
-          annotation: "::error::OpenAI Responses did not complete; cause: time budget",
+          diagnostic: "OpenAI Responses did not complete; cause: time budget",
         });
         return true;
       },
@@ -672,7 +742,7 @@ test("maps public workflow failure statuses and suppresses native child exceptio
     (error) => {
       assert.deepEqual(openAIFailure("review", error), {
         status: 1,
-        annotation: "::error::OpenAI Responses did not complete; cause: other",
+        diagnostic: "OpenAI Responses did not complete; cause: other",
       });
       return true;
     },
