@@ -832,15 +832,20 @@ includes, including the ones Go serves only on its OpenAI-style endpoints
 (GLM, Kimi, MiMo, DeepSeek and others in
 [Go's endpoint table](https://opencode.ai/v2/docs/console/go/)); it sends
 DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/responses`,
-the Responses API (2.5.1's requests with a Go key, recorded on 2026-12-27;
-the key matters, as 2.5.1 replaces the entry in its bundled model list with
-one that names the Responses API about a second after it starts).
+the Responses API (on 2026-12-27, with a Go key: the base URL and package
+2.5.1's `/api/model` gave, and the path of its requests to a local
+endpoint).
 v2's `opencode models` lists model ids only; the kit checks the model and
 its effort variants through `GET /api/model` on a short-lived
 `opencode serve` in the isolated home, polling until OpenCode Go's models
-appear (20 tries half a second apart, about 10 seconds). The run does not fetch a newer
-model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), so a model Go added after the
-pinned release fails the run, naming the setting, until the pin moves. The
+appear (20 tries half a second apart, about 10 seconds). The run does not
+fetch a newer public model list (`OPENCODE_DISABLE_MODELS_FETCH=1`), but with
+a key 2.5.1 also applies the provider settings OpenCode's Console gives for
+it, about a second after it starts
+([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/provider/opencode.ts),
+read 2026-12-27). So a model's endpoint, and the models listed, can change
+without a pin move. A model that is not listed fails the run, naming the
+setting. The
 skills, the MCP server, its tools and the checks after the run are the
 same; the workflow holds OpenCode to what the Claude Code run allows (v2
 details read 2026-12-24; earlier OpenCode details read 2026-10-26 unless a
