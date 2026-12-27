@@ -109,6 +109,30 @@ test("the settings step applies the defaults and refuses values out of range", (
   }
 });
 
+test("the settings step reserves three input reads and a final turn for OpenAI", (t) => {
+  for (const MAX_TURNS of ["1", "2", "3", "501"]) {
+    const run = runner(t).run(settingsScript, {
+      PROVIDER: "openai",
+      MAX_TURNS,
+      FROM_KIT_SECURITY_MAX_TURNS: "variable",
+    });
+    assert.equal(run.status, 1);
+    assert.ok(run.stdout.includes(
+      `::error::the setting KIT_SECURITY_MAX_TURNS must be a whole number from 4 to 500, not '${MAX_TURNS}' (variable)`,
+    ));
+  }
+  for (const [PROVIDER, MAX_TURNS] of [
+    ["openai", "4"],
+    ["openai", "500"],
+    ["anthropic", "1"],
+    ["opencode-go", "1"],
+  ]) {
+    const run = runner(t).run(settingsScript, { PROVIDER, MAX_TURNS });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.env.KIT_SECURITY_MAX_TURNS, MAX_TURNS);
+  }
+});
+
 test("the scan's inputs take .gitattributes from the base, so a head cannot hide a file", (t) => {
   const repo = gitRepo(t);
   const base = repo.commit("app.js", "ok()\n", "base");
@@ -226,6 +250,42 @@ test("the scan's rules come from the base, and no CLAUDE.md is left to load", (t
 // Git applies the working tree's .gitattributes on checkout, and that is
 // the head's: without the base's, a head could re-encode the base's rules
 // so the scanner reads none of them.
+test("the OpenAI scan requires a regular base skill and restores it over the head copy", (t) => {
+  const skill = ".agents/skills/github-security-scan/SKILL.md";
+  const trusted = rulesRepo(t);
+  const run = (repo, runner) =>
+    runStep(repo.dir, rulesScript, { BASE: "main", GH_TOKEN: "x", KIT_SECURITY_RUNNER: runner });
+  const good = run(trusted, "codex");
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.equal(fs.readFileSync(path.join(trusted.dir, skill), "utf8"), "base scan skill\n");
+
+  for (const mode of ["missing", "symlink", "directory"]) {
+    const repo = gitRepo(t);
+    repo.commit("AGENTS.md", "base rules\n", "rules");
+    if (mode === "symlink") {
+      fs.mkdirSync(path.dirname(path.join(repo.dir, skill)), { recursive: true });
+      fs.symlinkSync("other.md", path.join(repo.dir, skill));
+      repo.git("add", skill);
+      repo.git("commit", "-qm", "symlink skill");
+    } else if (mode === "directory") {
+      repo.commit(`${skill}/other.md`, "not a skill\n", "directory at skill path");
+    }
+    repo.git("remote", "add", "origin", repo.dir);
+    repo.git("checkout", "-qb", "feature");
+    if (mode !== "missing") repo.git("rm", "-qr", skill);
+    repo.commit(skill, "head skill\n", "head skill");
+    const rejected = run(repo, "codex");
+    assert.equal(rejected.status, 1, mode);
+    assert.match(rejected.stdout, /OpenAI scan requires .* as a regular file on the base branch/);
+    oneError(rejected.stdout, mode);
+    if (mode === "missing") {
+      const firstInstall = run(repo, "claude-code");
+      assert.equal(firstInstall.status, 0, firstInstall.stdout + firstInstall.stderr);
+      assert.equal(fs.readFileSync(path.join(repo.dir, skill), "utf8"), "head skill\n");
+    }
+  }
+});
+
 test("a head's .gitattributes cannot re-encode or convert the restored rules", (t) => {
   const repo = rulesRepo(t);
   repo.commit(

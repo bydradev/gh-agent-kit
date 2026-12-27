@@ -68,11 +68,11 @@ test("issue-triage.yml: the runner follows the provider unless set, and opencode
   assert.equal(chat.env.KIT_TRIAGE_MODEL, "glm-5.3-flash");
 
   for (const [env, message] of [
-    [{ RUNNER: "codex" }, /KIT_TRIAGE_RUNNER must be claude-code, opencode or unset, not 'codex' \(unset\)/],
+    [{ RUNNER: "codex" }, /KIT_TRIAGE_RUNNER is codex, which needs KIT_TRIAGE_PROVIDER set to openai, not 'unset'/],
     // The error names where the value came from.
     [
       { RUNNER: "codex", FROM_KIT_TRIAGE_RUNNER: ".github/gh-agent-kit.yml line 3" },
-      /not 'codex' \(\.github\/gh-agent-kit\.yml line 3\)/,
+      /not 'unset' \(\.github\/gh-agent-kit\.yml line 3; KIT_TRIAGE_PROVIDER: unset\)/,
     ],
     [{ RUNNER: "opencode" }, /KIT_TRIAGE_RUNNER is opencode, which needs KIT_TRIAGE_PROVIDER set to opencode-go, not 'unset'/],
     [{ PROVIDER: "anthropic", RUNNER: "opencode" }, /needs KIT_TRIAGE_PROVIDER set to opencode-go, not 'anthropic'/],
@@ -128,9 +128,9 @@ function stepIf(name) {
 test("issue-triage.yml: each runner installs and runs only its own CLI", () => {
   // Every step reads the value the settings job checked, so an unknown
   // runner never reaches the triage job.
-  const notOpencode = "env.KIT_TRIAGE_RUNNER != 'opencode' && steps.gate.outputs.skip != 'true'";
-  assert.equal(stepIf("Install subprocess isolation dependencies"), notOpencode);
-  assert.equal(stepIf("Install Claude Code"), notOpencode);
+  const claudeCode = "env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'";
+  assert.equal(stepIf("Install subprocess isolation dependencies"), claudeCode);
+  assert.equal(stepIf("Install Claude Code"), claudeCode);
   assert.equal(stepIf("Install OpenCode"), "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'");
   assert.equal(stepIf("Run the triage"), "env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'");
   assert.equal(stepIf("Run the triage on OpenCode"), "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'");

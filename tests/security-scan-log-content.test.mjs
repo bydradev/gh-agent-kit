@@ -24,8 +24,10 @@ const HOME_PATH = at("/ho", "me/dra/notes.txt");
 const RUN_STEPS = [
   "Run the scan",
   "Run the scan on OpenCode",
+  "Run the scan on OpenAI",
   "Verify the candidate findings",
   "Verify the candidate findings on OpenCode",
+  "Verify the candidate findings on OpenAI",
 ];
 
 // A step's lines from its name to the next step, and its index.
@@ -118,24 +120,26 @@ test("the check is found before any model runs, and the secret reaches no step t
   assert.ok(step("Use the base branch's scan rules").start < find);
   assert.ok(find < step("Move .git out of the checkout for OpenCode").start);
   for (const name of RUN_STEPS) assert.ok(find < step(name).start, name);
-  // Each print step follows its runs, with an if that holds when either ran.
+  // Each print step follows its runs, with an if that holds when any ran.
   const ifOf = (name) => step(name).block.match(/\n {8}if: (.*)\n/)[1];
-  assert.ok(step("Run the scan on OpenCode").start < step("Print the scan run's log").start);
+  for (const provider of ["OpenCode", "OpenAI"]) {
+    assert.ok(step(`Run the scan on ${provider}`).start < step("Print the scan run's log").start);
+    assert.ok(
+      step(`Verify the candidate findings on ${provider}`).start <
+        step("Print the verification run's log").start,
+    );
+  }
   assert.ok(
     step("Print the scan run's log").start < step("Collect the scan's candidate findings").start,
-  );
-  assert.ok(
-    step("Verify the candidate findings on OpenCode").start <
-      step("Print the verification run's log").start,
   );
   assert.ok(step("Print the verification run's log").start < step("Apply the verification").start);
   assert.equal(
     ifOf("Print the scan run's log"),
-    "${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}",
+    "${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped' || steps.scan_openai.outcome != 'skipped') }}",
   );
   assert.equal(
     ifOf("Print the verification run's log"),
-    "${{ always() && env.RUN != 'false' && (steps.verify.outcome != 'skipped' || steps.verify_opencode.outcome != 'skipped') }}",
+    "${{ always() && env.RUN != 'false' && (steps.verify.outcome != 'skipped' || steps.verify_opencode.outcome != 'skipped' || steps.verify_openai.outcome != 'skipped') }}",
   );
   // The secret only where the check runs, and no model runs there.
   const names = [...WORKFLOW.matchAll(/^(?: {6}- | {8})name: (.*)$/gm)].map((m) => m[1]);

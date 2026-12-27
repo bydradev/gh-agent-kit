@@ -3,8 +3,8 @@
 GitHub Issues as the backlog for coding agents, with AI triage, pull
 request review and security scanning in GitHub Actions.
 
-The kit is six GitHub Actions workflows, an MCP server, five skills, the
-local security scan command, issue forms, a label script and the *Work
+The kit includes six GitHub Actions workflows, an MCP server, five skills,
+the OpenAI runner, local commands, issue forms, a label script and the *Work
 tracking* rules for your `AGENTS.md`.
 `install.sh` copies them into your repository as plain files, pinned to a
 commit of this one, so you review them like any other change. Until a
@@ -41,7 +41,7 @@ scan runs on your own macOS or Linux checkout.
   rest are posted on the changed lines (marked unverified when it gave no
   verdict), with a record of what was scanned. Known-vulnerable
   dependencies are left to a dependency scanner such as Dependabot
-  ([The security scan](docs/setup.md#the-security-scan)). The same scan
+  ([The security scan](docs/setup.md#the-security-scan)). For Anthropic and OpenCode Go the same scan
   runs from a local checkout too, and its result can stand in for a hosted
   scan that twice failed to complete, only under the conditions the
   [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
@@ -73,10 +73,14 @@ The review and the scan follow the base branch's copies of their skills,
 the review guidelines and every `AGENTS.md`; the review also follows the
 base's copies of the repository's own review skills listed in
 [`KIT_REVIEW_SKILLS`](docs/setup.md#repository-review-skills) and uses the
-base's MCP server, never the change's copies. A skill or server the base
-lacks comes from the change, as on the pull request that first installs
-the kit. The workflow files are the exception: a pull request runs its
-own copy of them ([The verdict check](docs/setup.md#the-verdict-check)).
+base's MCP server. If the base lacks a review skill or server, the review
+uses the change's copy, as on the pull request that first installs the
+kit. Claude Code and OpenCode can also use a scan skill from the change
+when the base lacks it. Hosted OpenAI scanning requires
+`.agents/skills/github-security-scan/SKILL.md` as a regular file on the base
+branch, including on first install. Every hosted OpenAI job loads its
+runner from the default branch. A pull request runs its own workflow files
+([The verdict check](docs/setup.md#the-verdict-check)).
 
 ## Quick start
 
@@ -106,7 +110,9 @@ own copy of them ([The verdict check](docs/setup.md#the-verdict-check)).
 
 2. From your repository, create the labels with
    `.github/scripts/sync-labels.sh owner/repo`.
-3. Add the `ANTHROPIC_API_KEY` repository secret. A workflow on
+3. Set the provider and repository secret for each model workflow.
+   The default uses `ANTHROPIC_API_KEY`. For [OpenAI](docs/setup.md#hosted-openai),
+   choose `openai` and add `OPENAI_API_KEY`. A workflow on
    [OpenCode Go](docs/setup.md#opencode-go) needs the `OPENCODE_API_KEY`
    secret instead, and its provider setting (`KIT_REVIEW_PROVIDER`,
    `KIT_SECURITY_PROVIDER` or `KIT_TRIAGE_PROVIDER`) set to `opencode-go`;
@@ -138,21 +144,21 @@ own copy of them ([The verdict check](docs/setup.md#the-verdict-check)).
 
 ## How it runs
 
-Three of the workflows use a model, run by one of two programs (the
-runner) on one of two hosts (the provider):
+Choose a provider independently for each model workflow. These are
+the default runners, models and reasoning effort for each provider.
 
-| Workflow | Runner (program) | Provider (model host) | Default model | Default effort |
+| Provider | Runner | PR review | Security scan | Issue triage |
 | --- | --- | --- | --- | --- |
-| `pr-review` | Claude Code CLI; OpenCode's CLI on Go | Anthropic API, or OpenCode Go | `claude-opus-5-5`; `deepseek-v4.1-flash` on Go | `medium`, Claude Code's default |
-| `security-scan` | Claude Code CLI; OpenCode's CLI on Go | Anthropic API, or OpenCode Go | `claude-opus-5-5`; `deepseek-v4.1-flash` on Go | `xhigh` |
-| `issue-triage` | Claude Code CLI; OpenCode's CLI on Go | Anthropic API, or OpenCode Go | `claude-sonnet-5-5`; `deepseek-v4.1-flash` on Go | `medium`, Claude Code's default |
-| `kit-update-check` | none: `git` and `gh` only | none | none | none |
-| `pr-issue-link` | none: `gh` and `awk` only | none | none | none |
-| `rerun-on-runner-shutdown` | none: `gh` only | none | none | none |
+| `anthropic` (default) | Claude Code | `claude-opus-5-5`, medium | `claude-opus-5-5`, xhigh | `claude-sonnet-5-5`, medium |
+| `opencode-go` | OpenCode CLI | `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | `deepseek-v4.1-flash` |
+| `openai` | `codex` (Responses API) | `gpt-6.2-sol`, xhigh | `gpt-6.2-sol`, xhigh | `gpt-6.2-sol`, low |
 
-The effort column is for the Anthropic API. On Go the kit sets no default
-level and OpenCode's CLI sends none, so the model's own default applies:
-`high` for DeepSeek V4.1 Flash ([OpenCode CLI](docs/setup.md#opencode-cli)).
+On Go the model chooses the default effort ([OpenCode CLI](docs/setup.md#opencode-cli)).
+The update check, issue-link check and runner-shutdown retry use no model.
+
+- **[OpenAI](docs/setup.md#hosted-openai)** uses the Responses API directly.
+  The kit enforces the tool list and turn limit. Local pre-PR review and
+  scan use the Codex CLI with their own model and effort flags.
 
 - **OpenCode Go** is OpenCode's monthly model subscription. On Go each
   workflow runs in OpenCode's own CLI unless its runner setting
@@ -162,8 +168,7 @@ level and OpenCode's CLI sends none, so the model's own default applies:
   time at 30 minutes, while OpenCode's CLI finished the same review in
   about 7 minutes and scanned the pull request in 87 seconds to Claude
   Code's 3 minutes 41 ([OpenCode Go](docs/setup.md#opencode-go)).
-- **Codex** runs no workflow. Like any coding agent, it can follow the
-  implementation skill. Codex and OpenCode read skills from
+- **Local agents** can follow the implementation skill. Codex and OpenCode read skills from
   `.agents/skills`, and Claude Code from `.claude/skills`, where
   `install.sh` links each kit skill
   ([Codex](https://learn.chatgpt.com/docs/build-skills),
@@ -220,10 +225,9 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
   skill the target's `AGENTS.md` names, if any.
 - Issues and pull requests from collaborators with write access: the
   workflows refuse events from anyone else.
-- An Anthropic API key with credit (or an OpenCode Go key for the review,
-  the scan and triage), `git` for the install and `gh` for the label
+- An API key for each selected provider (Anthropic, OpenCode Go or OpenAI), `git` for the install and `gh` for the label
   script.
-- For the local security scan, on your own machine: Node, `git` 2.41 or
+- For a local scan eligible for the hosted stand-in procedure: Node, `git` 2.41 or
   later, `gh`, the pinned Claude Code or OpenCode CLI, and a provider key.
 - For [local pre-PR review and scan with Codex](docs/setup.md#local-pre-pr-review-and-scan-with-codex),
   use Node, Git and an authenticated Codex CLI.
@@ -254,7 +258,7 @@ decisions).
 
 ## Layout
 
-[`kit-manifest.txt`](kit-manifest.txt) lists the 21 files `install.sh`
+[`kit-manifest.txt`](kit-manifest.txt) lists the 22 files `install.sh`
 copies, at the same paths the kit uses here. They include the
 [scan stand-in procedure](.github/gh-agent-kit/scan-stand-in.md) and a
 copy of the licence. The installer seeds

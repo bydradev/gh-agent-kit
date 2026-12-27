@@ -4,6 +4,8 @@
 // GitHub writes. It needs Node, git 2.41 or later, and the CLI the kit pins
 // (Claude Code, or OpenCode on the opencode runner); gh only to read a pull
 // request, the repository's variables or its default branch, and to post.
+// OpenAI hosted scans have no local stand-in. For pre-PR review with Codex,
+// see "Local pre-PR review and scan with Codex" in the kit's setup guide.
 //
 // Run it as the default branch's copy, written outside the checkout: a
 // head can change the copy in the checkout, and any writer can change the
@@ -242,11 +244,16 @@ export function checkScanSettings(raw) {
   const get = (name) => raw[name]?.value ?? "";
   const warnings = [];
   const s = {};
-  const number = (name, def, max) => {
+  const number = (name, def, max, min = 1) => {
     const value = get(name) || String(def);
-    if (!/^[1-9][0-9]*$/.test(value) || value.length > 6 || Number(value) > max)
+    if (
+      !/^[1-9][0-9]*$/.test(value) ||
+      value.length > 6 ||
+      Number(value) < min ||
+      Number(value) > max
+    )
       fail(
-        `the setting ${name} must be a whole number from 1 to ${max}, not '${value}' (${from(name)})`,
+        `the setting ${name} must be a whole number from ${min} to ${max}, not '${value}' (${from(name)})`,
       );
     return Number(value);
   };
@@ -262,9 +269,15 @@ export function checkScanSettings(raw) {
   const runner = get("KIT_SECURITY_RUNNER");
   switch (runner) {
     case "":
-      s.runner = provider === "opencode-go" ? "opencode" : "claude-code";
+      s.runner = "claude-code";
+      if (provider === "opencode-go") s.runner = "opencode";
+      if (provider === "openai") s.runner = "codex";
       break;
     case "claude-code":
+      if (provider === "openai")
+        fail(
+          `the setting KIT_SECURITY_RUNNER is claude-code, which cannot use KIT_SECURITY_PROVIDER=openai; use codex or leave the runner unset (${from("KIT_SECURITY_RUNNER")}; KIT_SECURITY_PROVIDER: ${from("KIT_SECURITY_PROVIDER")})`,
+        );
       s.runner = "claude-code";
       if (provider === "opencode-go")
         warnings.push(
@@ -278,9 +291,16 @@ export function checkScanSettings(raw) {
         );
       s.runner = "opencode";
       break;
+    case "codex":
+      if (provider !== "openai")
+        fail(
+          `the setting KIT_SECURITY_RUNNER is codex, which needs KIT_SECURITY_PROVIDER set to openai, not '${provider || "unset"}' (${from("KIT_SECURITY_RUNNER")}; KIT_SECURITY_PROVIDER: ${from("KIT_SECURITY_PROVIDER")})`,
+        );
+      s.runner = "codex";
+      break;
     default:
       fail(
-        `the setting KIT_SECURITY_RUNNER must be claude-code, opencode or unset, not '${runner}' (${from("KIT_SECURITY_RUNNER")})`,
+        `the setting KIT_SECURITY_RUNNER must be claude-code, opencode, codex or unset, not '${runner}' (${from("KIT_SECURITY_RUNNER")})`,
       );
   }
   if (provider === "" || provider === "anthropic") {
@@ -303,12 +323,21 @@ export function checkScanSettings(raw) {
         `the setting KIT_SECURITY_MODEL names a Go Contributor model, which trains on prompts (opencode.ai/docs/go); choose another, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
       );
     s.effort = effort("KIT_SECURITY_EFFORT", "");
+  } else if (provider === "openai") {
+    s.provider = "openai";
+    s.model = get("KIT_SECURITY_MODEL") || "gpt-6.2-sol";
+    if (s.model.length > 100 || !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(s.model))
+      fail(
+        `the setting KIT_SECURITY_MODEL must be an OpenAI model id such as gpt-6.2-sol, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
+      );
+    s.effort = effort("KIT_SECURITY_EFFORT", "xhigh");
   } else {
     fail(
-      `the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go or unset, not '${provider}' (${from("KIT_SECURITY_PROVIDER")})`,
+      `the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '${provider}' (${from("KIT_SECURITY_PROVIDER")})`,
     );
   }
-  s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500);
+  // OpenAI verification needs three input reads and a final answer.
+  s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500, provider === "openai" ? 4 : 1);
   s.timeoutMinutes = number("KIT_SECURITY_TIMEOUT_MINUTES", 30, 360);
   s.maxFiles = number("KIT_SECURITY_MAX_FILES", 300, 300);
   s.maxLines = number("KIT_SECURITY_MAX_LINES", 20000, 20000);
@@ -2722,6 +2751,7 @@ export async function scan(
     const { vars, why } = info ? readVariables(repo, info.ownerType) : { vars: null, why: infoWhy };
     if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
     const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
+    const configuredProvider = raw.KIT_SECURITY_PROVIDER.value;
     const overrides = {
       provider: "KIT_SECURITY_PROVIDER",
       runner: "KIT_SECURITY_RUNNER",
@@ -2735,6 +2765,10 @@ export async function scan(
         ineligible.push(`--${flag} overrides ${name}`);
       }
     const { settings, warnings } = checkScanSettings(raw);
+    if (configuredProvider === "openai" || settings.provider === "openai")
+      fail(
+        "OpenAI hosted scans have no local stand-in. For a pre-PR scan, use codex-review-local.mjs scan",
+      );
     for (const w of warnings) warn(w);
     if (settings.mode !== "push" && settings.mode !== "open")
       ineligible.push(

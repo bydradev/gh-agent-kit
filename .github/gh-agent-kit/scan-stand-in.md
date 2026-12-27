@@ -32,6 +32,10 @@ of write access, a failed settings job or a moved base.
 
 ## Check the provider
 
+For `KIT_SECURITY_PROVIDER=openai` there is no eligible stand-in.
+Keep the hosted failure visible. The local pre-PR Codex scan cannot
+replace a hosted scan.
+
 The operator must name the variable or file for this repository's scans.
 A key merely present in the environment does not count. Confirm the scan
 would use that key for the configured provider (`ANTHROPIC_API_KEY` for
