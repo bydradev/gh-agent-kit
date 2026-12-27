@@ -260,7 +260,7 @@ test("incomplete results never emit a clean report or raw CLI diagnostics", (t) 
         reviewedPaths: ["sample.js"],
         findings: [],
         dispositions: [],
-        limits: ["Incomplete"],
+        limits: [{ reason: "other", path: null }],
       },
     },
   ]) {
@@ -364,13 +364,18 @@ test("missing context diagnostics are bounded and shown as plain text", (t) => {
     reviewedPaths: [],
     findings: [],
     dispositions: [],
-    limits: ["Read caller.js for the missing call site."],
+    limits: [{ reason: "caller", path: "caller.js" }],
   };
   let result = run("review", { response });
   assert.equal(result.status, 3);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /caller\.js/);
-  response.limits = ["Unsafe \u001b[2J"];
+  response.limits = [{ reason: "configuration", path: "not-present.yml" }];
+  result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /Missing configuration/);
+  assert.doesNotMatch(result.stderr, /not-present/);
+  response.limits = [{ reason: "caller", path: "Unsafe \u001b[2J" }];
   result = run("review", { response });
   assert.equal(result.status, 3);
   assert.doesNotMatch(result.stderr, /Unsafe|\u001b/);

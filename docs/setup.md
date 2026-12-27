@@ -695,8 +695,8 @@ command's environment. The key uses a temporary Codex home. To use
 saved sign-in, the selected `CODEX_HOME` must be outside the checkout
 and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
 authenticated Codex home lets you keep your normal global guidance.
-Each mode runs `gpt-6.2-sol` at `xhigh` effort. The operator must authorize sending the repository's
-committed diff and review instructions to OpenAI for this purpose.
+Each mode runs `gpt-6.2-sol` at `xhigh` effort. The operator must authorize sending
+the repository's review inputs to OpenAI for this purpose.
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. Use the trusted launcher and Node path from the
@@ -709,7 +709,8 @@ same shell, keeping the trusted PATH in effect:
 
 Both modes exit `0` for a completed run with no findings, `2` for
 findings and `3` when the run could not complete. Read stderr for a
-failure or the reasons for incomplete coverage. Keep diagnostics private. Each completed report includes the mode, resolved commit IDs,
+failure or the reasons for incomplete coverage. The diagnostic
+identifies missing evidence by type and by committed file when known. Each completed report includes the mode, resolved commit IDs,
 model, effort, round, covered files and findings. A follow-up requires
 the same resolved base and merge base. If either has moved, start a
 new round and reassess earlier findings using the new committed
