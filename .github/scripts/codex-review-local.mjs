@@ -5,8 +5,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const MODEL = "gpt-6.2-sol";
-const EFFORT = "xhigh";
+const DEFAULT_MODEL = "gpt-6.2-sol";
+const DEFAULT_EFFORT = "xhigh";
+const modelId = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const VERSION = 1;
 const MAX_INPUT = 256 * 1024;
 const MAX_OUTPUT = 2 * 1024 * 1024;
@@ -33,7 +35,10 @@ const findingId = /^[a-f0-9]{64}$/;
 const unsupportedText =
   /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const usage =
-  "Usage: node codex-review-local.mjs <review|scan> --base <ref> --head <ref> [--context <path>]... [--base-skill <path>]... [--previous <report.json>]\n" +
+  "Usage: node codex-review-local.mjs <review|scan> --base <ref> --head <ref> [--context <path>]... [--base-skill <path>]... [--previous <report.json>] [--model <id>] [--effort <level>]\n" +
+  `Model defaults to ${DEFAULT_MODEL}. Use a lower-case alphanumeric id up to 100 characters with optional single internal dots, hyphens or underscores.\n` +
+  `Effort defaults to ${DEFAULT_EFFORT}. Allowed values are ${efforts.join(", ")}.\n` +
+  "A previous report must match the selected model and effort.\n" +
   "Exit 0 for a clean committed diff, 2 for findings, 3 for an incomplete run, or 4 for a partial report requiring supplemental review.\n";
 
 class Incomplete extends Error {}
@@ -50,7 +55,15 @@ function parseArgs(args) {
     const option = options[index];
     const value = options[index + 1];
     requireCondition(
-      ["--base", "--head", "--context", "--base-skill", "--previous"].includes(option) &&
+      [
+        "--base",
+        "--head",
+        "--context",
+        "--base-skill",
+        "--previous",
+        "--model",
+        "--effort",
+      ].includes(option) &&
         value &&
         !value.startsWith("-"),
       "invalid option or missing value",
@@ -66,7 +79,10 @@ function parseArgs(args) {
     result[name] = value;
   }
   requireCondition(result.base && result.head, "--base and --head are required");
-  return result;
+  const { model = DEFAULT_MODEL, effort = DEFAULT_EFFORT } = result;
+  requireCondition(model.length <= 100 && modelId.test(model), "invalid --model id");
+  requireCondition(efforts.includes(effort), "invalid --effort level");
+  return { ...result, model, effort };
 }
 
 function decode(bytes, label) {
@@ -752,7 +768,7 @@ function validPreviousCoverage(coverage, verdict, findings) {
   );
 }
 
-function previousReport(filename, mode) {
+function previousReport(filename, mode, selection) {
   if (!filename) return null;
   // A pipe or growing file must not stall the runner or bypass its input limit.
   const descriptor = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
@@ -803,8 +819,6 @@ function previousReport(filename, mode) {
       [previous.base, previous.head, previous.mergeBase].every(
         (oid) => typeof oid === "string" && objectId.test(oid),
       ) &&
-      previous.model === MODEL &&
-      previous.effort === EFFORT &&
       Number.isSafeInteger(previous.round) &&
       previous.round >= 1 &&
       previous.round < Number.MAX_SAFE_INTEGER &&
@@ -849,6 +863,10 @@ function previousReport(filename, mode) {
           !previous.coverage.partitions[entry.partition - 1].paths.includes(entry.path),
       ),
     "previous report is not a completed report for this mode",
+  );
+  requireCondition(
+    previous.model === selection.model && previous.effort === selection.effort,
+    "previous report used a different model or effort; use the original settings or start a new round and reassess prior findings separately",
   );
   return previous;
 }
@@ -986,7 +1004,7 @@ function codexHome(roots, scratch) {
   return home;
 }
 
-function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema) {
+function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { model, effort }) {
   const disabled = [
     "shell_tool",
     "unified_exec",
@@ -1005,9 +1023,9 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema) {
   const args = [
     "exec",
     "--model",
-    MODEL,
+    model,
     "--effort",
-    EFFORT,
+    effort,
     "--sandbox",
     "read-only",
     "--skip-git-repo-check",
@@ -1440,7 +1458,10 @@ async function main() {
     context: contextPaths,
     "base-skill": explicitSkills,
     previous: previousFile,
+    model,
+    effort,
   } = parseArgs(args);
+  const selection = { model, effort };
   const roots = checkoutRoots();
   const { executable, childPath } = trustedTools(roots);
   const gitExe = executable("git");
@@ -1450,7 +1471,7 @@ async function main() {
   const mergeBase = git(["merge-base", "--all", base, head]).trim();
   requireCondition(objectId.test(mergeBase), "the commits do not have a single merge base");
   const commits = { base, head, mergeBase };
-  const previous = previousReport(previousFile, mode);
+  const previous = previousReport(previousFile, mode, selection);
   requireCondition(
     !previous || (previous.base === base && previous.mergeBase === mergeBase),
     "previous report used a different base or merge base; start a new round and reassess prior findings separately",
@@ -1538,7 +1559,7 @@ async function main() {
         );
         fs.writeFileSync(outputSchema, JSON.stringify(responseSchema));
         const output = decode(
-          await invokeCodex(codexExe, childPath, home, prompt, scratch, outputSchema),
+          await invokeCodex(codexExe, childPath, home, prompt, scratch, outputSchema, selection),
           "Codex output",
         );
         return modelMessage(output);
@@ -1597,8 +1618,7 @@ async function main() {
     schemaVersion: VERSION,
     mode,
     ...commits,
-    model: MODEL,
-    effort: EFFORT,
+    ...selection,
     round: (previous?.round ?? 0) + 1,
     previousHead: previous?.head ?? null,
     verdict: partial ? "partial" : findings.length ? "findings" : "clean",

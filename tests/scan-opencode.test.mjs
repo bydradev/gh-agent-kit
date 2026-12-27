@@ -58,7 +58,7 @@ test("security-scan.yml: the runner follows the provider unless set, and opencod
   assert.doesNotMatch(claude.stdout, /::warning::/);
 
   for (const [env, message] of [
-    [{ RUNNER: "codex" }, /KIT_SECURITY_RUNNER must be claude-code, opencode or unset, not 'codex' \(unset\)/],
+    [{ RUNNER: "codex" }, /KIT_SECURITY_RUNNER is codex, which needs KIT_SECURITY_PROVIDER set to openai, not 'unset'/],
     [{ RUNNER: "opencode" }, /KIT_SECURITY_RUNNER is opencode, which needs KIT_SECURITY_PROVIDER set to opencode-go, not 'unset'/],
     [{ PROVIDER: "anthropic", RUNNER: "opencode" }, /needs KIT_SECURITY_PROVIDER set to opencode-go, not 'anthropic'/],
     // The runner is checked first, so a Go model id does not read as a
@@ -102,11 +102,11 @@ function stepIf(name) {
 }
 
 test("security-scan.yml: each runner installs and runs only its own CLI, and .git comes back", () => {
-  const notOpencode = "env.RUN != 'false' && env.KIT_SECURITY_RUNNER != 'opencode'";
+  const claudeCode = "env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'claude-code'";
   const opencode = "env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'opencode'";
   const candidates = " && env.CANDIDATES != '' && env.CANDIDATES != '0'";
-  assert.equal(stepIf("Install subprocess isolation dependencies"), notOpencode);
-  assert.equal(stepIf("Install Claude Code"), notOpencode);
+  assert.equal(stepIf("Install subprocess isolation dependencies"), claudeCode);
+  assert.equal(stepIf("Install Claude Code"), claudeCode);
   assert.equal(stepIf("Remove the checkout's OpenCode configuration"), opencode);
   assert.equal(stepIf("Install OpenCode"), opencode);
   assert.equal(stepIf("Move .git out of the checkout for OpenCode"), opencode);
@@ -118,7 +118,7 @@ test("security-scan.yml: each runner installs and runs only its own CLI, and .gi
   // The summary runs after either runner's scan.
   assert.equal(
     stepIf("Summarise the scan's findings"),
-    "${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}",
+    "${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped' || steps.scan_openai.outcome != 'skipped') }}",
   );
 
   // In order: the inputs are written from .git, the configuration goes

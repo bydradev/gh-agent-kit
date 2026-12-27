@@ -4,7 +4,8 @@ name: issue-triage
 # KIT_TRIAGE_PROVIDER=opencode-go, on an OpenCode Go model and the key in
 # OPENCODE_API_KEY), following the github-issue-triage skill, through
 # Claude Code or, on Go unless KIT_TRIAGE_RUNNER says claude-code,
-# OpenCode's CLI. It is off until KIT_ISSUE_TRIAGE, a repository variable
+# OpenCode's CLI. KIT_TRIAGE_PROVIDER=openai runs on the Responses API
+# with OPENAI_API_KEY. It is off until KIT_ISSUE_TRIAGE, a repository variable
 # or a line of .github/gh-agent-kit.yml (the settings job below), is "on",
 # like the other workflows' switches; "off" (or unset) leaves it off, the
 # weekly sweep included, and any other value fails the run.
@@ -276,6 +277,25 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
+          # A model id for the OpenAI API. The API checks model availability.
+          openai_model() {
+            local name=$1 value=${2:-gpt-6.2-sol}
+            if ! [[ "$value" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || [ "${#value}" -gt 100 ]; then
+              echo "::error::the setting $name must be an OpenAI model id such as gpt-6.2-sol, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
+          openai_effort() {
+            local name=$1 value=${2:-$3}
+            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
+              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
           # An OpenCode Go model id, or the default when unset. Claude Code
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
@@ -317,8 +337,8 @@ jobs:
             echo "$name=${value:-(unset, so the CLI default)}"
           }
           # The program that runs the skill. Unset, it follows the provider:
-          # OpenCode's CLI on OpenCode Go and Claude Code on the Anthropic
-          # API (OpenCode's CLI runs only on Go here). Claude Code can run on
+          # the Responses API on OpenAI, OpenCode's CLI on OpenCode Go,
+          # and Claude Code on the Anthropic API. Claude Code can run on
           # Go through Go's Anthropic endpoint, but it thinks far longer
           # there: 10k to 34k tokens a turn and a review past the time limit,
           # against under 2k a step on average and 7 minutes in OpenCode's
@@ -331,9 +351,16 @@ jobs:
           # against the pinned CLI's model list.
           case "$RUNNER" in
             '')
-              runner=claude-code
-              [ "$PROVIDER" != opencode-go ] || runner=opencode ;;
+              case "$PROVIDER" in
+                openai) runner=codex ;;
+                opencode-go) runner=opencode ;;
+                *) runner=claude-code ;;
+              esac ;;
             claude-code)
+              if [ "$PROVIDER" = openai ]; then
+                echo "::error::the setting KIT_TRIAGE_RUNNER is claude-code, which cannot use KIT_TRIAGE_PROVIDER=openai; use codex or leave the runner unset ($(from KIT_TRIAGE_RUNNER); KIT_TRIAGE_PROVIDER: $(from KIT_TRIAGE_PROVIDER))"
+                exit 1
+              fi
               runner=claude-code
               if [ "$PROVIDER" = opencode-go ]; then
                 echo "::warning::the setting KIT_TRIAGE_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI; the kit recommends leaving it unset ($(from KIT_TRIAGE_RUNNER))"
@@ -344,8 +371,14 @@ jobs:
                 exit 1
               fi
               runner=opencode ;;
+            codex)
+              if [ "$PROVIDER" != openai ]; then
+                echo "::error::the setting KIT_TRIAGE_RUNNER is codex, which needs KIT_TRIAGE_PROVIDER set to openai, not '${PROVIDER:-unset}' ($(from KIT_TRIAGE_RUNNER); KIT_TRIAGE_PROVIDER: $(from KIT_TRIAGE_PROVIDER))"
+                exit 1
+              fi
+              runner=codex ;;
             *)
-              echo "::error::the setting KIT_TRIAGE_RUNNER must be claude-code, opencode or unset, not '$RUNNER' ($(from KIT_TRIAGE_RUNNER))"
+              echo "::error::the setting KIT_TRIAGE_RUNNER must be claude-code, opencode, codex or unset, not '$RUNNER' ($(from KIT_TRIAGE_RUNNER))"
               exit 1 ;;
           esac
           echo "KIT_TRIAGE_RUNNER=$runner" >> "$GITHUB_ENV"
@@ -359,11 +392,16 @@ jobs:
               echo "KIT_TRIAGE_PROVIDER=opencode-go" >> "$GITHUB_ENV"
               echo "KIT_TRIAGE_PROVIDER=opencode-go"
               go_model KIT_TRIAGE_MODEL "$MODEL" deepseek-v4.1-flash ;;
+            openai)
+              echo "KIT_TRIAGE_PROVIDER=openai" >> "$GITHUB_ENV"
+              echo "KIT_TRIAGE_PROVIDER=openai"
+              openai_model KIT_TRIAGE_MODEL "$MODEL"
+              openai_effort KIT_TRIAGE_EFFORT "$EFFORT" low ;;
             *)
-              echo "::error::the setting KIT_TRIAGE_PROVIDER must be anthropic, opencode-go or unset, not '$PROVIDER' ($(from KIT_TRIAGE_PROVIDER))"
+              echo "::error::the setting KIT_TRIAGE_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_TRIAGE_PROVIDER))"
               exit 1 ;;
           esac
-          effort KIT_TRIAGE_EFFORT "$EFFORT"
+          [ "$PROVIDER" = openai ] || effort KIT_TRIAGE_EFFORT "$EFFORT"
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -608,6 +646,25 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
+          # A model id for the OpenAI API. The API checks model availability.
+          openai_model() {
+            local name=$1 value=${2:-gpt-6.2-sol}
+            if ! [[ "$value" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || [ "${#value}" -gt 100 ]; then
+              echo "::error::the setting $name must be an OpenAI model id such as gpt-6.2-sol, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
+          openai_effort() {
+            local name=$1 value=${2:-$3}
+            if ! [[ "$value" =~ ^(low|medium|high|xhigh|max|ultra)$ ]]; then
+              echo "::error::the setting $name must be low, medium, high, xhigh, max or ultra, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
           # An OpenCode Go model id, or the default when unset. Claude Code
           # speaks only the Anthropic Messages API, so the id must be one Go
           # serves on its anthropic/v1/messages endpoint; another fails at
@@ -649,8 +706,8 @@ jobs:
             echo "$name=${value:-(unset, so the CLI default)}"
           }
           # The program that runs the skill. Unset, it follows the provider:
-          # OpenCode's CLI on OpenCode Go and Claude Code on the Anthropic
-          # API (OpenCode's CLI runs only on Go here). Claude Code can run on
+          # the Responses API on OpenAI, OpenCode's CLI on OpenCode Go,
+          # and Claude Code on the Anthropic API. Claude Code can run on
           # Go through Go's Anthropic endpoint, but it thinks far longer
           # there: 10k to 34k tokens a turn and a review past the time limit,
           # against under 2k a step on average and 7 minutes in OpenCode's
@@ -663,9 +720,16 @@ jobs:
           # against the pinned CLI's model list.
           case "$RUNNER" in
             '')
-              runner=claude-code
-              [ "$PROVIDER" != opencode-go ] || runner=opencode ;;
+              case "$PROVIDER" in
+                openai) runner=codex ;;
+                opencode-go) runner=opencode ;;
+                *) runner=claude-code ;;
+              esac ;;
             claude-code)
+              if [ "$PROVIDER" = openai ]; then
+                echo "::error::the setting KIT_TRIAGE_RUNNER is claude-code, which cannot use KIT_TRIAGE_PROVIDER=openai; use codex or leave the runner unset ($(from KIT_TRIAGE_RUNNER); KIT_TRIAGE_PROVIDER: $(from KIT_TRIAGE_PROVIDER))"
+                exit 1
+              fi
               runner=claude-code
               if [ "$PROVIDER" = opencode-go ]; then
                 echo "::warning::the setting KIT_TRIAGE_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI; the kit recommends leaving it unset ($(from KIT_TRIAGE_RUNNER))"
@@ -676,8 +740,14 @@ jobs:
                 exit 1
               fi
               runner=opencode ;;
+            codex)
+              if [ "$PROVIDER" != openai ]; then
+                echo "::error::the setting KIT_TRIAGE_RUNNER is codex, which needs KIT_TRIAGE_PROVIDER set to openai, not '${PROVIDER:-unset}' ($(from KIT_TRIAGE_RUNNER); KIT_TRIAGE_PROVIDER: $(from KIT_TRIAGE_PROVIDER))"
+                exit 1
+              fi
+              runner=codex ;;
             *)
-              echo "::error::the setting KIT_TRIAGE_RUNNER must be claude-code, opencode or unset, not '$RUNNER' ($(from KIT_TRIAGE_RUNNER))"
+              echo "::error::the setting KIT_TRIAGE_RUNNER must be claude-code, opencode, codex or unset, not '$RUNNER' ($(from KIT_TRIAGE_RUNNER))"
               exit 1 ;;
           esac
           echo "KIT_TRIAGE_RUNNER=$runner" >> "$GITHUB_ENV"
@@ -691,11 +761,16 @@ jobs:
               echo "KIT_TRIAGE_PROVIDER=opencode-go" >> "$GITHUB_ENV"
               echo "KIT_TRIAGE_PROVIDER=opencode-go"
               go_model KIT_TRIAGE_MODEL "$MODEL" deepseek-v4.1-flash ;;
+            openai)
+              echo "KIT_TRIAGE_PROVIDER=openai" >> "$GITHUB_ENV"
+              echo "KIT_TRIAGE_PROVIDER=openai"
+              openai_model KIT_TRIAGE_MODEL "$MODEL"
+              openai_effort KIT_TRIAGE_EFFORT "$EFFORT" low ;;
             *)
-              echo "::error::the setting KIT_TRIAGE_PROVIDER must be anthropic, opencode-go or unset, not '$PROVIDER' ($(from KIT_TRIAGE_PROVIDER))"
+              echo "::error::the setting KIT_TRIAGE_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_TRIAGE_PROVIDER))"
               exit 1 ;;
           esac
-          effort KIT_TRIAGE_EFFORT "$EFFORT"
+          [ "$PROVIDER" = openai ] || effort KIT_TRIAGE_EFFORT "$EFFORT"
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -1332,7 +1407,7 @@ jobs:
       # allowed_non_write_users path (v1.0.256), including its Ubuntu 24.04
       # AppArmor relaxation.
       - name: Install subprocess isolation dependencies
-        if: env.KIT_TRIAGE_RUNNER != 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
         run: |
           # The image ships apt sources the kit does not use, and one failing
           # (a 403 from packages.microsoft.com on 2026-10-22) fails the
@@ -1378,7 +1453,7 @@ jobs:
       # server. Move the pin as that step says, in the three workflows
       # together.
       - name: Install Claude Code
-        if: env.KIT_TRIAGE_RUNNER != 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
         env:
           VERSION: 2.1.352
           SHA256: 8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa
@@ -1449,6 +1524,49 @@ jobs:
             rm -f -- "$link"
             echo "removed a symlink: ${link//[$'\r\n']/ }"
           done
+      # Load executable code from the repository's default branch. Resolve
+      # that branch once, then walk its immutable Git trees to require a
+      # regular blob at the exact path, including real parent directories.
+      # The checkout supplies no part of this script, even on first install.
+      - name: Install the default branch's OpenAI runner
+        if: env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          missing_runner() {
+            echo "::error::could not load .github/scripts/openai-runner.mjs as a regular file from the default branch"
+            exit 1
+          }
+          repo="repos/$GITHUB_REPOSITORY"
+          branch=$(gh api "$repo" --jq .default_branch) || missing_runner
+          [ -n "$branch" ] && [ "$branch" != null ] || missing_runner
+          ref=$(jq -nr --arg branch "$branch" '$branch | split("/") | map(@uri) | join("/")')
+          commit=$(gh api "$repo/git/ref/heads/$ref" | jq -er --arg ref "refs/heads/$branch" '
+            select(.ref == $ref and .object.type == "commit")
+            | .object.sha | select(test("^[0-9a-f]{40}$"))') || missing_runner
+          tree=$(gh api "$repo/git/commits/$commit" | jq -er --arg commit "$commit" '
+            select(.sha == $commit) | .tree.sha | select(test("^[0-9a-f]{40}$"))') || missing_runner
+          tree_entry() {
+            gh api "$repo/git/trees/$1" | jq -er --arg sha "$1" --arg path "$2" --arg type "$3" '
+              select(.sha == $sha and .truncated == false)
+              | [.tree[] | select(.path == $path)]
+              | select(length == 1) | .[0]
+              | select(.type == $type
+                and (if $type == "tree" then .mode == "040000" else .mode == "100644" or .mode == "100755" end))
+              | .sha | select(test("^[0-9a-f]{40}$"))'
+          }
+          tree=$(tree_entry "$tree" .github tree) || missing_runner
+          tree=$(tree_entry "$tree" scripts tree) || missing_runner
+          blob=$(tree_entry "$tree" openai-runner.mjs blob) || missing_runner
+          umask 077
+          runner=$(mktemp "$RUNNER_TEMP/openai-runner.XXXXXX")
+          trap 'rm -f -- "$runner"' EXIT
+          gh api "$repo/git/blobs/$blob" | jq -er --arg blob "$blob" '
+            select(.sha == $blob and .encoding == "base64" and .size > 0) | .content' \
+            | base64 --decode > "$runner" || missing_runner
+          [ "$(git hash-object --stdin < "$runner")" = "$blob" ] || missing_runner
+          mv -- "$runner" "$RUNNER_TEMP/openai-runner.mjs"
       # The model runs no shell command and no gh command of its own:
       # every read and every write are MCP tools of the server above.
       # --restricted drops the code-running tools and ignores the user,
@@ -1930,6 +2048,41 @@ jobs:
           fi
           if [ "$(jq -r '.steps' <<<"$summary")" -ge "$KIT_TRIAGE_MAX_TURNS" ]; then
             echo "::error::OpenCode's run reached the turn limit (KIT_TRIAGE_MAX_TURNS=$KIT_TRIAGE_MAX_TURNS); cause: turn limit"
+            exit 1
+          fi
+      - name: Run the triage on OpenAI
+        if: env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue || 'sweep' }} ${{ github.event.action || 'dispatch' }}"
+          RESULT: ${{ runner.temp }}/openai-result.json
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::KIT_TRIAGE_PROVIDER is openai but the OPENAI_API_KEY secret is not set"
+            exit 1
+          fi
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
+          unset GH_TOKEN GITHUB_TOKEN
+          rm -f -- "$RESULT"
+          export TRIAGE_ALLOWED="$ALLOWED"
+          # The sweep has only list and dispatch tools. Give it its task
+          # directly, without adding workspace reads to those permissions.
+          if [ "$MCP_MODE" = sweep ]; then
+            export PROMPT="Call the agent-kit list_eligible tool and use its dispatch tool to queue each returned issue number once. Skip issues the tool reports were not dispatched. Post nothing. End with one summary line per issue dispatched."
+          fi
+          status=0
+          model_wait node "$RUNNER_TEMP/openai-runner.mjs" triage || status=$?
+          if [ "$(state_closed "$RUNNER_TEMP/agent-kit-state.json")" = true ]; then
+            echo "::error::A text the run was to post held a private repository name, so it posted nothing more"
+            exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status"))"
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then
+            echo "::error::the OpenAI run produced no successful result"
             exit 1
           fi
       # Back where actions/checkout's post step cleans its configuration,

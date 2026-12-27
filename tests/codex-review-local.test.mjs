@@ -140,6 +140,7 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
       baseSkills = [],
       pathPrefix = "",
       apiKey = "",
+      extraArgs = [],
     } = options;
     rmSync(join(bin, "invocations.jsonl"), { force: true });
     writeFileSync(
@@ -172,6 +173,7 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
         ...context.flatMap((filename) => ["--context", filename]),
         ...baseSkills.flatMap((filename) => ["--base-skill", filename]),
         ...(previous ? ["--previous", previous] : []),
+        ...extraArgs,
       ],
       {
         cwd: repo,
@@ -220,6 +222,8 @@ test("review and scan use committed changes and separate base guidance", (t) => 
     assert.equal(report.head, head);
     assert.equal(report.mergeBase, base);
     assert.equal(report.verdict, "clean");
+    assert.equal(report.model, "gpt-6.2-sol");
+    assert.equal(report.effort, "xhigh");
     assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
     const call = invocation();
     assert.match(call.input, new RegExp(rule));
@@ -241,6 +245,84 @@ test("review and scan use committed changes and separate base guidance", (t) => 
       ["--web-search", "disabled"],
     ]) {
       assert.equal(call.args[call.args.indexOf(flag) + 1], value, flag);
+    }
+  }
+});
+
+test("help documents the model, effort and follow-up requirements", () => {
+  const result = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--model <id>.*--effort <level>/);
+  assert.match(result.stdout, /Model defaults to gpt-6\.2-sol/);
+  assert.match(result.stdout, /Effort defaults to xhigh/);
+  assert.match(result.stdout, /previous report must match the selected model and effort/);
+});
+
+test("a review can override either setting independently or both together", (t) => {
+  const { run, invocation } = fixture(t);
+  for (const [extraArgs, model, effort] of [
+    [["--model", "a".repeat(100)], "a".repeat(100), "xhigh"],
+    [["--effort", "low"], "gpt-6.2-sol", "low"],
+    [["--model", "gpt-6.2_fixture", "--effort", "max"], "gpt-6.2_fixture", "max"],
+  ]) {
+    const result = run("review", { extraArgs });
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.model, model);
+    assert.equal(report.effort, effort);
+    const { args } = invocation();
+    assert.equal(args[args.indexOf("--model") + 1], model);
+    assert.equal(args[args.indexOf("--effort") + 1], effort);
+  }
+});
+
+test("invalid model and effort arguments fail before calling Codex", (t) => {
+  const { run, invocations } = fixture(t);
+  for (const mode of ["review", "scan"]) {
+    for (const extraArgs of [
+      ["--model"],
+      ["--model", ""],
+      ["--model", "--help"],
+      ["--model", "UPPERCASE"],
+      ["--model", "prefix..suffix"],
+      ["--model", "trailing-"],
+      ["--model", "other/provider"],
+      ["--model", "line\nbreak"],
+      ["--model", "a".repeat(101)],
+      ["--model", "one", "--model", "two"],
+      ["--effort"],
+      ["--effort", "unsupported"],
+      ["--effort", "high", "--effort", "max"],
+    ]) {
+      const result = run(mode, { extraArgs });
+      assert.equal(result.status, 3, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.throws(invocations, { code: "ENOENT" });
+    }
+  }
+});
+
+test("follow-ups require the original model and effort for each mode", (t) => {
+  const { root, run, invocations } = fixture(t);
+  const extraArgs = ["--model", "fixture-model", "--effort", "medium"];
+  const previous = join(root, "previous.json");
+  for (const mode of ["review", "scan"]) {
+    const first = run(mode, { extraArgs });
+    assert.equal(first.status, 0, first.stderr);
+    writeFileSync(previous, first.stdout);
+    const matched = run(mode, { previous, extraArgs });
+    assert.equal(matched.status, 0, matched.stderr);
+    assert.equal(JSON.parse(matched.stdout).round, 2);
+    for (const mismatched of [
+      [],
+      ["--model", "fixture-other", "--effort", "medium"],
+      ["--model", "fixture-model", "--effort", "max"],
+    ]) {
+      const rejected = run(mode, { previous, extraArgs: mismatched });
+      assert.equal(rejected.status, 3, rejected.stderr);
+      assert.equal(rejected.stdout, "");
+      assert.match(rejected.stderr, /previous report used a different model or effort/);
+      assert.throws(invocations, { code: "ENOENT" });
     }
   }
 });
@@ -770,6 +852,7 @@ test("scan verifies candidates in a fresh session and records excluded evidence"
 
   const second = { ...candidate, title: "Second fixture candidate" };
   const result = run("scan", {
+    extraArgs: ["--model", "fixture-model", "--effort", "ultra"],
     response: candidateResponse([candidate, second]),
     verify: [
       { index: 1, verdict: "exclude", reason: "Fixture mitigation evidence." },
@@ -779,7 +862,14 @@ test("scan verifies candidates in a fresh session and records excluded evidence"
   assert.equal(result.status, 2, result.stderr);
   const report = JSON.parse(result.stdout);
   const call = invocation();
-  assert.equal(invocations().length, 2);
+  const calls = invocations();
+  assert.equal(calls.length, 2);
+  assert.equal(report.model, "fixture-model");
+  assert.equal(report.effort, "ultra");
+  for (const { args } of calls) {
+    assert.equal(args[args.indexOf("--model") + 1], report.model);
+    assert.equal(args[args.indexOf("--effort") + 1], report.effort);
+  }
   assert.ok(call.args.includes("--ephemeral"));
   assert.ok(!call.args.includes("resume"));
   assert.match(call.input, /BASE_SCAN_RULE/);

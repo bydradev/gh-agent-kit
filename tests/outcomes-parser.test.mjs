@@ -135,6 +135,15 @@ test("a reviewer named on a bare line, without Reviewer:, is read", () => {
   assert.equal(parseReport("## Review R1: No blocking findings\n\nNo reviewer here.\n").runner, null);
 });
 
+test("OpenAI Responses is read from a Reviewer line or a bare line", () => {
+  const identity = "OpenAI Responses (gpt-6.2-sol)";
+  for (const line of [`- **Reviewer:** ${identity}`, identity]) {
+    const report = parseReport(`## Review R1: No blocking findings\n\n${line}\n`);
+    assert.equal(report.reviewer, identity);
+    assert.equal(report.runner, "OpenAI Responses");
+  }
+});
+
 test("an addendum is recognised as one", () => {
   const r = parseReport("## Review R2 addendum: No blocking findings\n\n- **Reviewer:** OpenCode (m)\n\nNo content change since R2.\n");
   assert.equal(r.round, 2);

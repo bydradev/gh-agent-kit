@@ -65,18 +65,18 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { closingRefs, parseReport, parseScanRecord, SEVERITIES, STATUSES, triageKind } from "./outcomes-report.mjs";
+import { closingRefs, MODEL_RUNNERS, parseReport, parseScanRecord, SEVERITIES, STATUSES, triageKind } from "./outcomes-report.mjs";
 
 export const BOT = "github-actions[bot]";
 export const WORKFLOWS = ["pr-review", "security-scan", "issue-triage"];
 // Model-free workflows, measured only for the runners their jobs take: a
 // settings job folded into the main job shows as one job a run, not two.
 export const RUNNER_WORKFLOWS = ["pr-issue-link"];
-// The steps that run a model, by workflow; "on OpenCode" names OpenCode's
-// runner, the others Claude Code. The last form is the scan of kit
+// The model steps name OpenCode or OpenAI when those runners are used.
+// The other forms run Claude Code. The last form is the scan of kit
 // releases before 2026-10-23, which ran Anthropic's security-review action.
 export const MODEL_STEP =
-  /^((Run the review|Run the scan|Verify the candidate findings|Run the triage)( on OpenCode)?|Run anthropics\/claude-code-security-review@[0-9a-f]+)$/;
+  /^((Run the review|Run the scan|Verify the candidate findings|Run the triage)( on (OpenCode|OpenAI))?|Run anthropics\/claude-code-security-review@[0-9a-f]+)$/;
 const API = "https://api.github.com";
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
@@ -434,7 +434,11 @@ export function classifyJob(job, annotations) {
       ranSteps,
     };
   }
-  const runner = ran.some((s) => / on OpenCode$/.test(s.name)) ? "OpenCode" : "Claude Code";
+  const runner = ran.some((s) => s.name.endsWith(" on OpenAI"))
+    ? "OpenAI Responses"
+    : ran.some((s) => s.name.endsWith(" on OpenCode"))
+      ? "OpenCode"
+      : "Claude Code";
   return {
     kind: "model",
     runner,
@@ -909,7 +913,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push("");
   L.push("## Model jobs");
   L.push(
-    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or its OpenCode form, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. \"Not started\" counts main jobs that ended before their model step: skipped by design, or failed, timed out or cancelled first; \"unrecognised\" counts main jobs with none of those steps.",
+    "A model job is a job of pr-review, security-scan or issue-triage in which a model step started (Run the review, Run the scan, Verify the candidate findings, Run the triage, or their OpenCode or OpenAI forms, and the security-review action the scan ran before 2026-10-23); one per run attempt. The runner is read from the step that ran. \"Not started\" counts main jobs that ended before their model step: skipped by design, or failed, timed out or cancelled first; \"unrecognised\" counts main jobs with none of those steps.",
   );
   const mj = t.modelJobs;
   L.push(
@@ -970,7 +974,7 @@ export function formatReport(result, { perRepo = false } = {}) {
   L.push("| --- | --- | --- | --- | --- | --- |");
   for (const wf of WORKFLOWS) {
     const j = t.jobs[wf] ?? blank;
-    for (const runner of ["Claude Code", "OpenCode"]) {
+    for (const runner of MODEL_RUNNERS) {
       const g = (o) => j.byRunner[`${runner}|${o}`] ?? 0;
       const row = [g("failure"), g("timed out"), g("superseded"), g("cancelled (by hand or other)") + g("cancelled (unclassified)")];
       if (row.some(Boolean)) L.push(`| ${wf} | ${runner} | ${row.map(num).join(" | ")} |`);

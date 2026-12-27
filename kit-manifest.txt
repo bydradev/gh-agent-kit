@@ -8,6 +8,7 @@
 .github/workflows/pr-issue-link.yml
 .github/workflows/rerun-on-runner-shutdown.yml
 .github/scripts/mcp-server.mjs
+.github/scripts/openai-runner.mjs
 .github/scripts/security-scan-local.mjs
 .github/scripts/codex-review-local.mjs
 .github/scripts/sync-labels.sh

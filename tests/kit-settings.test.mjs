@@ -376,8 +376,8 @@ test("a value out of range names where it came from", (t) => {
     [
       "security-scan.yml",
       "Read the scan settings",
-      { PROVIDER: "openai", FROM_KIT_SECURITY_PROVIDER: "the repository variable" },
-      /the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go or unset, not 'openai' \(the repository variable\)/,
+      { PROVIDER: "unknown", FROM_KIT_SECURITY_PROVIDER: "the repository variable" },
+      /the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not 'unknown' \(the repository variable\)/,
     ],
     [
       "issue-triage.yml",

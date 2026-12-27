@@ -506,6 +506,55 @@ test("model jobs: outcomes, time limit versus superseded, runner, failing step a
   );
 });
 
+test("OpenAI Responses jobs, verification steps and reports count under their runner", () => {
+  const result = aggregate({
+    window: windowOf("2026-10-21", "2026-12-04"),
+    repos: [{
+      repo: REPO,
+      pulls: [{ number: 1, created_at: T(0) }],
+      closedPulls: [],
+      issues: [],
+      comments: [comment(1, report(1, HEAD1, "OpenAI Responses"), T(10))],
+      runs: {
+        "pr-review": [{
+          created_at: T(0),
+          jobs: [job(1, "pr-review", "failure", [
+            step("Run the review on OpenCode", "skipped", null, null),
+            step("Run the review on OpenAI", "failure", T(1), T(2)),
+          ])],
+        }],
+        "security-scan": [{
+          created_at: T(0),
+          jobs: [job(2, "security-scan", "failure", [
+            step("Run the scan on OpenAI", "success", T(1), T(2)),
+            step("Verify the candidate findings on OpenAI", "failure", T(2), T(3)),
+          ])],
+        }],
+        "issue-triage": [{
+          created_at: T(0),
+          jobs: [job(3, "triage", "success", [
+            step("Run the triage on OpenAI", "success", T(1), T(2)),
+          ])],
+        }],
+      },
+    }],
+  });
+  const { jobs, modelJobs, reviewers, unrecognised } = result.total;
+  assert.deepEqual(reviewers, { "OpenAI Responses": 1 });
+  assert.deepEqual(unrecognised, {});
+  assert.equal(modelJobs.failed, 2);
+  assert.equal(modelJobs.denominator, 3);
+  assert.deepEqual(jobs["pr-review"].byRunner, { "OpenAI Responses|failure": 1 });
+  assert.deepEqual(jobs["security-scan"].byRunner, { "OpenAI Responses|failure": 1 });
+  assert.deepEqual(jobs["security-scan"].byStep, { "failure|Verify the candidate findings on OpenAI": 1 });
+  assert.equal(jobs["security-scan"].stepDurations["Run the scan on OpenAI|failed or timed out"].n, 1);
+  assert.equal(jobs["security-scan"].stepDurations["Verify the candidate findings on OpenAI|failed or timed out"].n, 1);
+  assert.equal(jobs["issue-triage"].stepDurations["Run the triage on OpenAI|succeeded"].n, 1);
+  const output = formatReport(result);
+  assert.match(output, /^\| security-scan \| OpenAI Responses \| 1 \| 0 \| 0 \| 0 \|$/m);
+  assert.match(output, /Reports by runner .*OpenAI Responses 1\./);
+});
+
 test("settings jobs are counted by workflow, runner and rounded minutes", async () => {
   const { result } = await run();
   const one = {

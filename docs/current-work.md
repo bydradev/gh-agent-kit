@@ -14,6 +14,13 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Hosted OpenAI and local model settings (2026-12-27)
+
+[#240](https://github.com/bydradev/gh-agent-kit/issues/240) adds opt-in
+[OpenAI Responses API runs](setup.md#hosted-openai) for review, scan and
+triage. Local Codex review and scan also accept model and effort flags.
+Existing installations keep their provider settings.
+
 ### Local Codex review and scan (2026-12-27)
 
 [#237](https://github.com/bydradev/gh-agent-kit/issues/237) adds an
