@@ -756,3 +756,144 @@ test("Codex CLI failures provide actionable categories without raw stderr or JSO
     );
   }
 });
+
+test("partial coverage records limits naming omitted changed paths only", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  writeFileSync(join(repo, "large.js"), "// " + "a".repeat(280_000) + "\n");
+  git("add", "large.js");
+  git("commit", "-m", "Add an oversized dependency");
+  const revision = git("rev-parse", "HEAD");
+  const limit = { reason: "caller", path: "large.js" };
+  const response = { ...autoCoverage, limits: [limit] };
+  const partial = run("review", { revision, response });
+  assert.equal(partial.status, 4, partial.stderr);
+  assert.deepEqual(JSON.parse(partial.stdout).limits, [{ ...limit, partition: 1 }]);
+  assert.deepEqual(evidence(invocation().input).omittedChangedPaths, ["large.js"]);
+
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, partial.stdout);
+  const followUp = run("review", { revision, previous, response });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  assert.equal(JSON.parse(followUp.stdout).round, 2);
+
+  for (const path of ["caller.js", "sample.js", null]) {
+    const failure = run("review", {
+      revision,
+      response: { ...response, limits: [{ ...limit, path }] },
+    });
+    assert.equal(failure.status, 3);
+    assert.equal(failure.stdout, "");
+  }
+  const malformed = run("review", { revision, response: { ...response, reviewedPaths: [] } });
+  assert.equal(malformed.status, 3);
+  assert.equal(malformed.stdout, "");
+});
+
+test("scoped base guidance applies when a prior finding path drops out of the diff", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  writeFileSync(join(repo, "src/AGENTS.md"), "SCOPED_PRIOR_FINDING_GUIDANCE\n");
+  git("add", ".");
+  git("commit", "-m", "Add trusted scoped guidance");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/extra.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Add changed file");
+  const first = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: {
+      ...autoCoverage,
+      findings: [
+        {
+          path: "src/extra.js",
+          line: 1,
+          severity: "low",
+          title: "Fixture finding",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  git("rm", "src/extra.js");
+  git("commit", "-m", "Remove changed file");
+  const revision = git("rev-parse", "HEAD");
+  const followUp = run("review", {
+    baseRef,
+    revision,
+    previous,
+    response: autoCoverage,
+    disposition: true,
+  });
+  assert.equal(followUp.status, 0, followUp.stderr);
+  assert.match(invocation().input, /SCOPED_PRIOR_FINDING_GUIDANCE/);
+  assert.deepEqual(evidence(invocation().input).priorPathsNoLongerChanged, ["src/extra.js"]);
+  const forged = JSON.parse(first.stdout);
+  const invalidPath = "/absolute/extra.js";
+  forged.findings[0].path = invalidPath;
+  forged.coverage.changedPaths = [invalidPath];
+  forged.coverage.reviewedPaths = [invalidPath];
+  forged.coverage.partitions[0].paths = [invalidPath];
+  writeFileSync(previous, JSON.stringify(forged));
+  const rejected = run("review", { baseRef, revision, previous, response: autoCoverage });
+  assert.equal(rejected.status, 3);
+  assert.match(rejected.stderr, /previous report/);
+});
+
+test("Git patch sections and hunk ranges use LF boundaries", (t) => {
+  const { repo, git, run } = fixture(t);
+  writeFileSync(join(repo, "sample.js"), "// inline\rdiff --git fixture\u2028@@ -99 +99 @@\n");
+  git("add", ".");
+  git("commit", "-m", "Add text resembling diff headers");
+  const revision = git("rev-parse", "HEAD");
+  const valid = run("review", { revision, response: autoCoverage });
+  assert.equal(valid.status, 0, valid.stderr);
+  const forged = run("review", {
+    revision,
+    response: {
+      ...autoCoverage,
+      findings: [
+        {
+          path: "sample.js",
+          line: 99,
+          severity: "low",
+          title: "Outside the patch",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(forged.status, 3);
+  assert.match(forged.stderr, /outside the reviewed changes/);
+});
+
+test("reports and previous reports can exceed the per-prompt byte limit", (t) => {
+  const { repo, run } = fixture(t);
+  const first = run("review", {
+    response: {
+      ...autoCoverage,
+      findings: Array.from({ length: 50 }, (_, index) => ({
+        path: "sample.js",
+        line: 1,
+        severity: "low",
+        title: "Fixture finding " + index,
+        description: "評".repeat(1_900),
+        previousId: null,
+      })),
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  assert.ok(Buffer.byteLength(first.stdout) > 256 * 1024);
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const followUp = run("review", { previous, response: autoCoverage, disposition: true });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  const report = JSON.parse(followUp.stdout);
+  assert.equal(report.round, 2);
+  assert.equal(report.coverage.unreviewedPriorFindings.length, 50);
+});

@@ -749,7 +749,9 @@ The native review covers committed material. Give the independent
 fresh-eyes reviewer the operator request, issue criteria, proposed PR
 text, validation results and all outstanding findings. Require that
 reviewer to check the complete change against this evidence before
-opening the PR.
+opening the PR. Run the repository's publication checks separately,
+including any checks of intermediate commits. A final patch omits lines
+added in one commit and removed in a later one.
 
 When the scan finds candidates, a separate Codex session checks them
 against the same committed evidence. Inspect the retained findings and
@@ -763,8 +765,16 @@ supported portions and lists any omitted evidence in `coverage` under
 `unreviewedPaths`, `unreviewedCommits` and `unreviewedPriorFindings`.
 Examples include binary assets, submodules and oversized individual
 patches. Multiple partitions always require a cross-partition review,
-even if every path was reviewed. The runner stops with exit 3 above
-2,048 paths or 32 partitions. Split such changes and rerun.
+even if every path was reviewed. If a partition needs evidence from a
+changed file outside it, the report's `limits` name the path and the
+partition that needs it, numbered from one. Check those dependencies in
+supplemental review. Missing evidence outside the change or an unverified
+scan candidate still blocks completion.
+
+The runner limits a change to 2,048 paths and 32 partitions. Git's
+change inventory, commit log and each JSON report are individually
+limited to 2 MiB. Exceeding these limits stops the run with exit 3.
+Split the change and rerun.
 
 For exit 4, use the report's base and head commits for all remaining work.
 
