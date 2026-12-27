@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,8 +13,10 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
   const bin = join(root, "bin");
+  const codexHome = join(root, "codex-home");
   mkdirSync(repo);
   mkdirSync(bin);
+  mkdirSync(codexHome);
   const git = (...args) =>
     execFileSync("git", args, {
       cwd: repo,
@@ -30,6 +32,10 @@ function fixture(t) {
   mkdirSync(join(repo, ".agents/skills/review-guidelines"), { recursive: true });
   writeFileSync(join(repo, ".github/security-review-instructions.md"), "BASE_SCAN_RULE\n");
   writeFileSync(join(repo, ".agents/skills/review-guidelines/SKILL.md"), "BASE_REVIEW_RULE\n");
+  mkdirSync(join(repo, ".agents/skills/local-review"), { recursive: true });
+  writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), "BASE_CUSTOM_RULE\n");
+  writeFileSync(join(repo, ".github/gh-agent-kit.yml"), "KIT_REVIEW_SKILLS: local-review\n");
+  writeFileSync(join(repo, "caller.js"), "export const marker = 'COMMITTED_CALLER';\n");
   writeFileSync(join(repo, "sample.js"), "export const value = 1;\n");
   git("add", ".");
   git("commit", "-m", "base");
@@ -53,6 +59,7 @@ const scenario = JSON.parse(read("scenario.json"));
 const input = fs.readFileSync(0, "utf8");
 fs.writeFileSync(path.join(__dirname, "invocation.json"), JSON.stringify({
   args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
+  codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
 }));
 if (scenario.failure) {
   console.error("RAW_CLI_DIAGNOSTIC");
@@ -79,6 +86,9 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
       revision = head,
       response,
       baseRef = base,
+      context = [],
+      pathPrefix = "",
+      apiKey = "",
     } = options;
     writeFileSync(
       join(bin, "scenario.json"),
@@ -103,18 +113,27 @@ emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
         baseRef,
         "--head",
         revision,
+        ...context.flatMap((filename) => ["--context", filename]),
         ...(previous ? ["--previous", previous] : []),
       ],
       {
         cwd: repo,
         encoding: "utf8",
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_TOKEN: "fixture-token" },
+        env: {
+          ...process.env,
+          PATH: `${pathPrefix}${bin}:${process.env.PATH}`,
+          GH_TOKEN: "fixture-token",
+          CODEX_HOME: codexHome,
+          CODEX_API_KEY: apiKey,
+        },
       },
     );
   }
 
   return {
     repo,
+    root,
+    codexHome,
     base,
     head,
     commit,
@@ -141,6 +160,8 @@ test("review and scan use committed changes and separate base guidance", (t) => 
     assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
     const call = invocation();
     assert.match(call.input, new RegExp(rule));
+    if (mode === "review") assert.match(call.input, /BASE_CUSTOM_RULE/);
+    else assert.doesNotMatch(call.input, /BASE_CUSTOM_RULE/);
     assert.match(call.input, /\+export const value = 2;/);
     assert.doesNotMatch(call.input, /UNCOMMITTED_FIXTURE/);
     assert.notEqual(call.cwd, repo);
@@ -200,6 +221,10 @@ test("findings use a separate exit and follow-up records the fixed ID", (t) => {
   const followUp = JSON.parse(second.stdout);
   assert.equal(followUp.round, 2);
   assert.equal(followUp.head, revision);
+  assert.equal(followUp.previousHead, report.head);
+  const movedBase = run("review", { previous, revision, baseRef: report.head });
+  assert.equal(movedBase.status, 3);
+  assert.match(movedBase.stderr, /different base or merge base/);
   assert.equal(followUp.dispositions[0].id, id);
 });
 
@@ -225,4 +250,44 @@ test("incomplete results never emit a clean report or raw CLI diagnostics", (t) 
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stderr, /RAW_CLI_DIAGNOSTIC/);
   }
+});
+
+test("additional review context comes only from explicitly named committed regular files", (t) => {
+  const { repo, run, invocation } = fixture(t);
+  writeFileSync(join(repo, "caller.js"), "UNCOMMITTED_CALLER\n");
+  const result = run("review", { context: ["caller.js"] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).coverage.contextPaths, ["caller.js"]);
+  assert.match(invocation().input, /COMMITTED_CALLER/);
+  assert.doesNotMatch(invocation().input, /UNCOMMITTED_CALLER/);
+  for (const context of [["../caller.js"], ["missing.js"], [".github"]]) {
+    assert.equal(run("review", { context }).status, 3);
+  }
+});
+
+test("checkout-owned executable paths and symlinks cannot select the tools", (t) => {
+  const { root, repo, run } = fixture(t);
+  const inside = join(repo, "bin");
+  const outside = join(root, "links");
+  mkdirSync(inside);
+  mkdirSync(outside);
+  for (const name of ["git", "codex"]) {
+    writeFileSync(join(inside, name), "#!/bin/sh\nexit 77\n", { mode: 0o755 });
+    symlinkSync(join(inside, name), join(outside, name));
+  }
+  const result = run("review", { pathPrefix: `bin:${inside}:${outside}:` });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("global instructions are refused and API-key mode uses an empty Codex home", (t) => {
+  const { codexHome, run, invocation } = fixture(t);
+  writeFileSync(join(codexHome, "AGENTS.override.md"), "UNRELATED_INSTRUCTIONS\n");
+  const result = run("scan");
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /global instructions/);
+  const keyMode = run("scan", { apiKey: "fixture-key" });
+  assert.equal(keyMode.status, 0, keyMode.stderr);
+  assert.notEqual(invocation().codexHome, codexHome);
+  assert.equal(invocation().apiKeyPresent, true);
+  assert.doesNotMatch(invocation().input, /UNRELATED_INSTRUCTIONS/);
 });

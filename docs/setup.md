@@ -677,10 +677,15 @@ from the repository you want to review. Install from a kit revision
 that includes it. Check the script against the installed kit revision
 before executing it from a branch that can modify it.
 
-Use Node, Git 2.45 or later and an authenticated Codex CLI. The commands
+On macOS or Linux, use Node, Git 2.45 or later and an authenticated
+Codex CLI. The commands
 were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
 with an account that can use GPT-6.2 Sol, or supply `CODEX_API_KEY` to the
-command's environment. Each mode runs `gpt-6.2-sol` at
+command's environment. The key uses a temporary Codex home. To use
+saved sign-in, the selected `CODEX_HOME` must be outside the checkout
+and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
+authenticated Codex home lets you keep your normal global guidance.
+Each mode runs `gpt-6.2-sol` at
 `xhigh` effort. The operator must authorize sending the repository's
 committed diff and review instructions to OpenAI for this purpose.
 
@@ -696,17 +701,27 @@ node .github/scripts/codex-review-local.mjs scan --base origin/main --head HEAD 
 Both modes exit `0` for a completed run with no findings, `2` for
 findings and `3` when the run could not complete. Read stderr for a
 failure. Each completed report includes the mode, resolved commit IDs,
-model, effort, round and findings. Keep the same base for follow-ups
-when possible. After committing fixes, rerun the applicable mode with
+model, effort, round, covered files and findings. A follow-up requires
+the same resolved base and merge base. If either has moved, start a
+new round and reassess earlier findings using the new committed evidence. After committing fixes, rerun the applicable mode with
 `--previous "$review_dir/review-1.json"` (or the previous scan report for
 `scan`) and redirect to a new file. Each round reviews the full committed
 diff and can reassess earlier findings. Repeat local rounds as needed.
 Remove the private reports when finished.
 
-The command supplies the committed patch, applicable base guidance and
-any previous report to Codex. The patch can contain removed material,
-too. Review these inputs for sensitive data before running and use only
-a trusted Codex installation, credential store and host configuration.
+Add `--context <repo-relative-path>` for each supporting file the
+reviewer needs, such as an unchanged caller, test or configuration
+file. The command reads these files from the reviewed head and lists
+them in the report. If essential context is missing, the run is
+incomplete. Local review reads repository skills named by
+`KIT_REVIEW_SKILLS` in the committed base configuration. Hosted
+repository variable overrides do not apply to the local command.
+
+The command supplies the committed patch, selected supporting files,
+applicable base guidance and earlier findings to Codex. The patch can
+contain removed material. Review these inputs for sensitive data before
+running and use a trusted Codex installation, credential store and
+host configuration.
 The invocation uses a scratch working directory, read-only shell
 sandbox, ephemeral sessions and disabled user config, web search, hooks,
 shell tools and connectors. Host-level Codex policy can still apply.
