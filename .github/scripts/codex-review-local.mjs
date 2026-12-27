@@ -8,7 +8,27 @@ import path from "node:path";
 const DEFAULT_MODEL = "gpt-6.2-sol";
 const DEFAULT_EFFORT = "xhigh";
 const modelId = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
-const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const efforts = ["low", "medium", "high", "xhigh", "max"];
+const runners = {
+  codex: { label: "Codex", binary: "codex", model: DEFAULT_MODEL, effort: DEFAULT_EFFORT },
+  "claude-code": {
+    label: "Claude Code",
+    binary: "claude",
+    model: "claude-opus-5-5",
+    effort: "medium",
+    // Keep these CLI versions in sync with pr-review.yml.
+    version: "2.1.352",
+    key: "ANTHROPIC_API_KEY",
+  },
+  opencode: {
+    label: "OpenCode",
+    binary: "opencode",
+    model: "deepseek-v4.1-flash",
+    effort: null,
+    version: "2.5.1",
+    key: "OPENCODE_API_KEY",
+  },
+};
 const VERSION = 1;
 const MAX_INPUT = 256 * 1024;
 const MAX_OUTPUT = 2 * 1024 * 1024;
@@ -35,10 +55,13 @@ const findingId = /^[a-f0-9]{64}$/;
 const unsupportedText =
   /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
 const usage =
-  "Usage: node codex-review-local.mjs <review|scan> --base <ref> --head <ref> [--context <path>]... [--base-skill <path>]... [--previous <report.json>] [--model <id>] [--effort <level>]\n" +
-  `Model defaults to ${DEFAULT_MODEL}. Use a lower-case alphanumeric id up to 100 characters with optional single internal dots, hyphens or underscores.\n` +
-  `Effort defaults to ${DEFAULT_EFFORT}. Allowed values are ${efforts.join(", ")}.\n` +
-  "A previous report must match the selected model and effort.\n" +
+  "Usage: node codex-review-local.mjs <review|scan> --base <ref> --head <ref> [--context <path>]... [--base-skill <path>]... [--previous <report.json>] [--runner <codex|claude-code|opencode>] [--model <id>] [--effort <level>]\n" +
+  `Codex is the default runner and the only runner for scan. Its defaults are ${DEFAULT_MODEL} and ${DEFAULT_EFFORT}.\n` +
+  "Claude Code defaults to claude-opus-5-5 with medium effort. OpenCode defaults to deepseek-v4.1-flash with the model's default effort.\n" +
+  "Claude Code requires bubblewrap and socat on Linux when sandbox dependency checks apply.\n" +
+  "Use a lower-case alphanumeric model id up to 100 characters with optional single internal dots, hyphens or underscores.\n" +
+  `Effort can be ${efforts.join(", ")} where supported by the model. Codex also accepts ultra.\n` +
+  "A previous report must match the selected runner, model and effort.\n" +
   "Exit 0 for a clean committed diff, 2 for findings, 3 for an incomplete run, or 4 for a partial report requiring supplemental review.\n";
 
 class Incomplete extends Error {}
@@ -61,6 +84,7 @@ function parseArgs(args) {
         "--context",
         "--base-skill",
         "--previous",
+        "--runner",
         "--model",
         "--effort",
       ].includes(option) &&
@@ -79,10 +103,25 @@ function parseArgs(args) {
     result[name] = value;
   }
   requireCondition(result.base && result.head, "--base and --head are required");
-  const { model = DEFAULT_MODEL, effort = DEFAULT_EFFORT } = result;
+  const runner = result.runner ?? "codex";
+  requireCondition(Object.hasOwn(runners, runner), "invalid --runner");
+  requireCondition(mode === "review" || runner === "codex", "scan requires the codex runner");
+  const { model = runners[runner].model, effort = runners[runner].effort } = result;
   requireCondition(model.length <= 100 && modelId.test(model), "invalid --model id");
-  requireCondition(efforts.includes(effort), "invalid --effort level");
-  return { ...result, model, effort };
+  if (runner === "claude-code") {
+    requireCondition(model.startsWith("claude-"), "--model must be an Anthropic Claude model id");
+  }
+  if (runner === "opencode") {
+    requireCondition(
+      !model.endsWith("-contributor"),
+      "OpenCode Go Contributor models train on prompts",
+    );
+  }
+  requireCondition(
+    effort === null || efforts.includes(effort) || (runner === "codex" && effort === "ultra"),
+    "invalid --effort level",
+  );
+  return { ...result, runner, model, effort };
 }
 
 function decode(bytes, label) {
@@ -801,6 +840,7 @@ function previousReport(filename, mode, selection) {
       "base",
       "head",
       "mergeBase",
+      ...(previous && Object.hasOwn(previous, "runner") ? ["runner"] : []),
       "model",
       "effort",
       "round",
@@ -816,6 +856,7 @@ function previousReport(filename, mode, selection) {
     ]) &&
       previous.schemaVersion === VERSION &&
       previous.mode === mode &&
+      (!Object.hasOwn(previous, "runner") || Object.hasOwn(runners, previous.runner)) &&
       [previous.base, previous.head, previous.mergeBase].every(
         (oid) => typeof oid === "string" && objectId.test(oid),
       ) &&
@@ -863,6 +904,10 @@ function previousReport(filename, mode, selection) {
           !previous.coverage.partitions[entry.partition - 1].paths.includes(entry.path),
       ),
     "previous report is not a completed report for this mode",
+  );
+  requireCondition(
+    (previous.runner ?? "codex") === selection.runner,
+    "previous report used a different runner; use the original runner or start a new round and reassess prior findings separately",
   );
   requireCondition(
     previous.model === selection.model && previous.effort === selection.effort,
@@ -914,7 +959,8 @@ function makePrompt(
   previous,
   allPaths,
   partial,
-  omittedChangedPaths = null,
+  omittedChangedPaths,
+  runner,
 ) {
   const focus =
     mode === "review"
@@ -931,6 +977,11 @@ function makePrompt(
     "Read the entire supplied patch. The ordered changedPaths list corresponds to consecutive diff sections. Emit each examined path exactly once in reviewedPaths and every examined commit ID from commitMessages in reviewedCommits. Consider the supplied supporting files. If evidence from an omitted committed caller, test, configuration, or other file is essential to assess an affected behavior or an earlier finding, report incomplete coverage in limits using the most specific reason code and a repository-relative path if known, or null. Do not assume omitted behavior is safe. Do not mark the run incomplete merely because tests were not run or the input is a diff; a limit must identify evidence essential to an actual affected behavior or prior finding.",
     "File findings use a path from changedPaths and a head-side patch line (or null if there is no usable line); set commit to null. Commit text findings use the affected commit ID from commitMessages and null for path and line. Give concrete evidence, impact and a recommended fix without exploit payloads or reproduction steps. Include at most 50 distinct findings with short titles and descriptions. Omit speculation.",
     "Disposition every prior finding exactly once (fixed, refuted or remaining) with evidence on this head. Every remaining finding must appear exactly once in findings with its previousId. For new findings use previousId null. An earlier path absent from the current diff now matches the same merge base at that path. Consider whether another current change still exposes the finding; report incomplete if you cannot tell.",
+    ...(runner === "codex"
+      ? []
+      : [
+          `Return only one JSON object matching this schema, without code fences: ${JSON.stringify(schema)}`,
+        ]),
     // These are literal evidence strings. Keep tool mentions as JSON escapes
     // so the CLI cannot interpret a dollar sigil before the model sees it.
     JSON.stringify({
@@ -950,7 +1001,7 @@ function makePrompt(
   ].join("\n\n");
 }
 
-function modelMessage(output) {
+function codexMessage(output) {
   let phase = "initial";
   let message;
   for (const line of output.trimEnd().split("\n")) {
@@ -1054,17 +1105,267 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
     outputSchema,
     "-",
   ];
+  return invoke(executable, args, prompt, cwd, "codex", {
+    ...selectedEnv(["HOME", "SYSTEMROOT", "CODEX_API_KEY"]),
+    CODEX_HOME: home,
+    PATH: childPath,
+    TMPDIR: cwd,
+  });
+}
+
+function prepareCodex(cli, childPath, roots, scratch, selection) {
+  const home = codexHome(roots, scratch);
+  const outputSchema = path.join(scratch, "schema.json");
+  return async (prompt, responseSchema) => {
+    requireCondition(
+      Buffer.byteLength(prompt) <= MAX_INPUT,
+      "the Codex prompt exceeds the input limit",
+    );
+    fs.writeFileSync(outputSchema, JSON.stringify(responseSchema));
+    return codexMessage(
+      decode(
+        await invokeCodex(cli, childPath, home, prompt, scratch, outputSchema, selection),
+        "Codex output",
+      ),
+    );
+  };
+}
+
+function claudeMessage(output) {
+  const answer = decodeJson(output, "Claude Code emitted invalid JSON");
+  requireCondition(
+    answer?.type === "result" &&
+      answer.subtype === "success" &&
+      answer.is_error === false &&
+      answer.num_turns === 1 &&
+      answer.api_error_status == null &&
+      answer.deferred_tool_use === undefined &&
+      answer.local_command === undefined &&
+      Array.isArray(answer.permission_denials) &&
+      !answer.permission_denials.length &&
+      (answer.stop_reason === undefined || answer.stop_reason === "end_turn") &&
+      typeof answer.result === "string",
+    "Claude Code returned an incomplete answer or attempted to use tools",
+  );
+  return decodeJson(answer.result, "Claude Code returned an invalid structured answer");
+}
+
+function opencodeMessage(output) {
+  let session;
+  let step;
+  let textId;
+  let text = "";
+  let completed = false;
+  for (const line of output.trimEnd().split("\n")) {
+    const event = decodeJson(line, "OpenCode emitted invalid JSONL");
+    const part = event?.part;
+    if (
+      step === undefined &&
+      event?.type === "step_start" &&
+      typeof event.sessionID === "string" &&
+      event.sessionID &&
+      typeof part?.messageID === "string" &&
+      part.messageID &&
+      part.type === "step-start"
+    ) {
+      session = event.sessionID;
+      step = part.messageID;
+    } else if (step !== undefined && event?.sessionID === session && part?.messageID === step) {
+      if (
+        event.type === "text" &&
+        part.type === "text" &&
+        typeof part.id === "string" &&
+        typeof part.text === "string" &&
+        (textId === undefined || textId === part.id)
+      ) {
+        // Reconciliation can emit part of the same text after step_finish.
+        textId = part.id;
+        text += part.text;
+      } else if (
+        !completed &&
+        event.type === "step_finish" &&
+        part.type === "step-finish" &&
+        part.reason === "stop"
+      ) {
+        completed = true;
+      } else {
+        throw new Incomplete("OpenCode emitted an unexpected event or ambiguous answer");
+      }
+    } else {
+      throw new Incomplete("OpenCode emitted an unexpected or failed event");
+    }
+  }
+  requireCondition(completed && text, "OpenCode returned no completed answer");
+  return decodeJson(text, "OpenCode returned an invalid structured answer");
+}
+
+function rejectManagedConfig(runner) {
+  const mac = process.platform === "darwin";
+  requireCondition(
+    mac || process.platform === "linux",
+    "native review runners require macOS or Linux",
+  );
+  // A private HOME does not move host-wide managed settings. These sources
+  // can override permissions or add startup extensions, so fail closed.
+  const claude = runner === "claude-code";
+  const directory = mac
+    ? claude
+      ? "/Library/Application Support/ClaudeCode"
+      : "/Library/Application Support/opencode"
+    : claude
+      ? "/etc/claude-code"
+      : "/etc/opencode";
+  const checks = claude
+    ? ["managed-settings.json", "managed-settings.d", "managed-mcp.json", "CLAUDE.md"].map(
+        (entry) => path.join(directory, entry),
+      )
+    : [directory];
+  if (mac) {
+    const managed = "/Library/Managed Preferences";
+    const domain = claude ? "com.anthropic.claudecode.plist" : "ai.opencode.managed.plist";
+    checks.push(path.join(managed, domain), path.join(managed, os.userInfo().username, domain));
+  }
+  requireCondition(
+    !checks.some((entry) => fs.lstatSync(entry, { throwIfNoEntry: false })),
+    `${runners[runner].label} managed configuration prevents isolated local review`,
+  );
+}
+
+function prepareNativeReview(cli, childPath, scratch, { runner, model, effort }) {
+  const { label, version, key } = runners[runner];
+  requireCondition(process.env[key]?.trim(), `supply ${key} for ${label}`);
+  rejectManagedConfig(runner);
+  // Place the working directory below the private home so OpenCode's
+  // instruction discovery cannot walk into unrelated ancestor directories.
+  const cwd = path.join(scratch, "work");
+  const tmp = path.join(scratch, "tmp");
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(tmp);
+  const env = {
+    ...selectedEnv(["SYSTEMROOT"]),
+    PATH: childPath,
+    HOME: scratch,
+    TMPDIR: tmp,
+    XDG_CONFIG_HOME: path.join(scratch, "config"),
+    XDG_DATA_HOME: path.join(scratch, "data"),
+    XDG_CACHE_HOME: path.join(scratch, "cache"),
+    XDG_STATE_HOME: path.join(scratch, "state"),
+  };
+  const claude = runner === "claude-code";
+  if (claude) {
+    Object.assign(env, {
+      CLAUDE_CONFIG_DIR: path.join(scratch, "claude"),
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_DISABLE_ARTIFACT: "1",
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
+      DISABLE_AUTOUPDATER: "1",
+      ENABLE_TOOL_SEARCH: "false",
+    });
+  } else {
+    Object.assign(env, {
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+      OPENCODE_DISABLE_MODELS_FETCH: "1",
+    });
+  }
+  const installed = spawnSync(cli, ["--version"], {
+    cwd,
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: 10_000,
+    killSignal: "SIGKILL",
+    maxBuffer: 8192,
+  });
+  const expected = claude ? `${version} (Claude Code)` : `opencode v${version}`;
+  requireCondition(
+    !installed.error && installed.status === 0 && installed.stdout.trim() === expected,
+    `use the pinned ${label} CLI version ${version}`,
+  );
+
+  let args;
+  if (claude) {
+    env.ANTHROPIC_API_KEY = process.env[key];
+    args = [
+      "--print",
+      "--bare",
+      "--restricted",
+      "--tools",
+      "",
+      "--disallowedTools",
+      "*",
+      "--strict-mcp-config",
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--permission-prompts",
+      "none",
+      "--no-session-persistence",
+      "--disable-slash-commands",
+      "--settings",
+      '{"disableAllHooks":true,"enableArtifact":false}',
+      "--output-format",
+      "json",
+      "--model",
+      model,
+      "--effort",
+      effort,
+      "--max-turns",
+      "1",
+    ];
+  } else {
+    const modelId = `opencode-go/${model}`;
+    // OpenCode treats OPENCODE_API_KEY as Console sign-in. Supply the Go
+    // key under a private name and select Go explicitly.
+    env.AGENT_KIT_OPENCODE_API_KEY = process.env[key];
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      update: "disable",
+      share: "disabled",
+      lsp: false,
+      formatter: false,
+      plugins: [],
+      enabled_providers: ["opencode-go"],
+      providers: {
+        "opencode-go": {
+          settings: { apiKey: "{env:AGENT_KIT_OPENCODE_API_KEY}", headerTimeout: 600000 },
+        },
+      },
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+      model: modelId,
+      agents: { build: { steps: 1 } },
+    });
+    // v2.5.1 rejects model ids and variants missing from the selected
+    // provider before it sends the prompt. Use its private server.
+    args = [
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--title",
+      "Local review",
+      "--model",
+      effort === null ? modelId : `${modelId}#${effort}`,
+    ];
+  }
+  return async (prompt) => {
+    requireCondition(
+      Buffer.byteLength(prompt) <= MAX_INPUT,
+      `the ${label} prompt exceeds the input limit`,
+    );
+    const output = decode(await invoke(cli, args, prompt, cwd, runner, env), `${label} output`);
+    return claude ? claudeMessage(output) : opencodeMessage(output);
+  };
+}
+
+function invoke(executable, args, prompt, cwd, runner, env) {
+  const { label, key } = runners[runner];
   return new Promise((resolve, reject) => {
     const processGroup = process.platform !== "win32";
     const child = spawn(executable, args, {
       cwd,
       detached: processGroup,
-      env: {
-        ...selectedEnv(["HOME", "SYSTEMROOT", "CODEX_API_KEY"]),
-        CODEX_HOME: home,
-        PATH: childPath,
-        TMPDIR: cwd,
-      },
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let failure;
@@ -1076,26 +1377,37 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
     let stderrBytes = 0;
     const stderrLimit = 64 * 1024;
     function diagnostic(message) {
+      if (runner === "claude-code" && /\b(?:bubblewrap|socat)\b/i.test(message)) {
+        return "Claude Code could not start its sandbox. Check bubblewrap and socat";
+      }
       if (
         /\b(?:unauthorized|unauthenticated|invalid[_ -]api[_ -]key|authentication(?: is)? (?:failed|required)|not logged in|access token (?:has )?expired|HTTP(?: status)? 401|status(?: code)? 401)\b/i.test(
           message,
         )
       ) {
-        return "Codex authentication failed. Check the saved sign-in or CODEX_API_KEY";
+        return `${label} authentication failed. Check ${key ?? "the saved sign-in or CODEX_API_KEY"}`;
       }
       if (
         /\b(?:unexpected argument|unknown (?:argument|option|flag)|unrecognized (?:argument|option|flag)|invalid value for .*--|unsupported (?:argument|option|flag))\b/i.test(
           message,
         )
       ) {
-        return "Codex CLI rejected an option. Use a compatible Codex CLI version";
+        return `${label} CLI rejected an option. Use a compatible ${label} CLI version`;
       }
       if (
         /\b(?:rate[_ -]limit|quota|usage limit|overloaded|service unavailable|failed to connect|connection (?:refused|reset)|network error|request timed out|model[_ -]not[_ -]found|model[^\n]{0,160}(?:not supported|not available|does not exist)|(?:HTTP(?: status)?|status(?: code)?) (?:403|429|5[0-9]{2}))\b/i.test(
           message,
         )
       ) {
-        return "Codex provider request failed. Please check model access, quota and service connectivity";
+        return `${label} provider request failed. Please check model access, quota and service connectivity`;
+      }
+      if (
+        runner === "opencode" &&
+        /\b(?:unknown|invalid|unsupported) (?:model )?variant\b|\bvariant[^\n]{0,160}(?:not found|not supported|not available|unavailable|does not exist)\b/i.test(
+          message,
+        )
+      ) {
+        return "OpenCode rejected the effort variant for this model";
       }
     }
     function stop(reason) {
@@ -1110,11 +1422,11 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
       }
       child.kill("SIGKILL");
     }
-    const interrupt = () => stop("Codex was interrupted");
-    const timer = setTimeout(() => stop("Codex timed out"), TIMEOUT);
+    const interrupt = () => stop(`${label} was interrupted`);
+    const timer = setTimeout(() => stop(`${label} timed out`), TIMEOUT);
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", interrupt);
-    child.on("error", () => stop("Codex could not be started"));
+    child.on("error", () => stop(`${label} could not be started`));
     let inputError = false;
     child.stdin.on("error", () => {
       // A CLI argument or authentication failure can close stdin early.
@@ -1129,7 +1441,7 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
     });
     child.stdout.on("data", (chunk) => {
       bytes += chunk.length;
-      if (bytes > MAX_OUTPUT) stop("Codex output exceeded the limit");
+      if (bytes > MAX_OUTPUT) stop(`${label} output exceeded the limit`);
       else chunks.push(chunk);
     });
     child.on("close", (code) => {
@@ -1143,7 +1455,9 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
       const output = Buffer.concat(chunks);
       let failedEvent = false;
       let reason;
-      for (const line of output.toString("utf8").split("\n")) {
+      const text = output.toString("utf8");
+      const lines = runner === "claude-code" ? [text] : text.split("\n");
+      for (const line of lines) {
         let event;
         try {
           event = JSON.parse(line);
@@ -1151,18 +1465,21 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
           // The structured output validator handles malformed JSONL.
           continue;
         }
-        if (!["error", "turn.failed"].includes(event?.type)) continue;
+        const failed =
+          runner === "claude-code"
+            ? event?.type === "result" && event.is_error === true
+            : ["error", "turn.failed"].includes(event?.type);
+        if (!failed) continue;
         failedEvent = true;
-        const message = event.type === "error" ? event.message : event.error?.message;
-        if (typeof message === "string") reason ??= diagnostic(message);
+        reason ??= diagnostic(line);
       }
       if (code !== 0 || failedEvent || inputError) {
         reason ??= diagnostic(Buffer.concat(stderr).toString("utf8"));
         reason ??= failedEvent
-          ? "Codex reported a failed turn"
+          ? `${label} reported a failed turn`
           : code !== 0
-            ? "Codex exited unsuccessfully"
-            : "Codex could not read its input";
+            ? `${label} exited unsuccessfully`
+            : `${label} could not read its input`;
         reject(new Incomplete(reason));
         return;
       }
@@ -1172,11 +1489,20 @@ function invokeCodex(executable, childPath, home, prompt, cwd, outputSchema, { m
   });
 }
 
-function validateResult(result, diff, messages, previous, mode, contextFileExists, omittedChange) {
+function validateResult(
+  result,
+  diff,
+  messages,
+  previous,
+  mode,
+  label,
+  contextFileExists,
+  omittedChange,
+) {
   const priorFindings = previous?.findings ?? [];
   requireCondition(
     hasFields(result, ["reviewedPaths", "reviewedCommits", "findings", "dispositions", "limits"]),
-    "Codex result has an invalid shape",
+    `${label} result has an invalid shape`,
   );
   requireCondition(
     Array.isArray(result.limits) &&
@@ -1188,7 +1514,7 @@ function validateResult(result, diff, messages, previous, mode, contextFileExist
           Object.hasOwn(limitReasons, limit.reason) &&
           (limit.path === null || repositoryPath(limit.path)),
       ),
-    "Codex returned malformed coverage limits",
+    `${label} returned malformed coverage limits`,
   );
   if (result.limits.some(({ path }) => !omittedChange(path))) {
     const reasons = new Set(
@@ -1198,33 +1524,33 @@ function validateResult(result, diff, messages, previous, mode, contextFileExist
           : limitReasons[reason],
       ),
     );
-    throw new Incomplete(`Codex reported incomplete coverage: ${[...reasons].join("; ")}`);
+    throw new Incomplete(`${label} reported incomplete coverage: ${[...reasons].join("; ")}`);
   }
   requireCondition(
     samePaths(result.reviewedPaths, diff.paths),
-    "Codex did not account for every changed path",
+    `${label} did not account for every changed path`,
   );
   const commitIds = messages.map(({ oid }) => oid);
   requireCondition(
     samePaths(result.reviewedCommits, commitIds),
-    "Codex did not account for every commit message",
+    `${label} did not account for every commit message`,
   );
   requireCondition(
     Array.isArray(result.findings) &&
       result.findings.length <= MAX_FINDINGS &&
       result.findings.every((finding) => validFinding(finding, "previousId")),
-    "Codex returned malformed findings",
+    `${label} returned malformed findings`,
   );
   requireCondition(
     Array.isArray(result.dispositions) &&
       result.dispositions.length === priorFindings.length &&
       result.dispositions.every(validDisposition),
-    "Codex did not dispose every prior finding",
+    `${label} did not dispose every prior finding`,
   );
   const dispositions = new Map(result.dispositions.map((entry) => [entry.id, entry.status]));
   requireCondition(
     priorFindings.every(({ id }) => dispositions.has(id)),
-    "Codex returned missing or duplicate dispositions",
+    `${label} returned missing or duplicate dispositions`,
   );
   const findings = result.findings.map(({ previousId, ...finding }) => {
     const ranges = diff.ranges.get(finding.path);
@@ -1236,11 +1562,11 @@ function validateResult(result, diff, messages, previous, mode, contextFileExist
                 ([start, length]) => finding.line >= start && finding.line < start + length,
               ))
         : commitIds.includes(finding.commit),
-      "Codex reported a finding outside the reviewed changes",
+      `${label} reported a finding outside the reviewed changes`,
     );
     requireCondition(
       previousId === null || dispositions.get(previousId) === "remaining",
-      "Codex linked an invalid earlier finding",
+      `${label} linked an invalid earlier finding`,
     );
     const id =
       previousId ??
@@ -1257,7 +1583,7 @@ function validateResult(result, diff, messages, previous, mode, contextFileExist
         .digest("hex");
     requireCondition(
       !dispositions.has(id) || id === previousId,
-      "Codex assigned a new finding an earlier identity",
+      `${label} assigned a new finding an earlier identity`,
     );
     return { id, ...finding };
   });
@@ -1265,7 +1591,7 @@ function validateResult(result, diff, messages, previous, mode, contextFileExist
   requireCondition(
     ids.size === findings.length &&
       result.dispositions.every(({ id, status }) => status !== "remaining" || ids.has(id)),
-    "Codex returned duplicate findings or omitted a remaining finding",
+    `${label} returned duplicate findings or omitted a remaining finding`,
   );
   return { ...result, findings };
 }
@@ -1458,10 +1784,11 @@ async function main() {
     context: contextPaths,
     "base-skill": explicitSkills,
     previous: previousFile,
+    runner,
     model,
     effort,
   } = parseArgs(args);
-  const selection = { model, effort };
+  const selection = { runner, model, effort };
   const roots = checkoutRoots();
   const { executable, childPath } = trustedTools(roots);
   const gitExe = executable("git");
@@ -1507,7 +1834,19 @@ async function main() {
         .filter((filename) => filename !== null && !allPaths.has(filename)),
     ]);
     const render = (omitted) =>
-      makePrompt(mode, commits, diff, messages, rules, context, prior, allPaths, partial, omitted);
+      makePrompt(
+        mode,
+        commits,
+        diff,
+        messages,
+        rules,
+        context,
+        prior,
+        allPaths,
+        partial,
+        omitted,
+        runner,
+      );
     let prompt = render(null);
     if (partial && includeOmittedPaths) {
       const omitted = changedPaths.filter((filename) => !diff.ranges.has(filename));
@@ -1547,23 +1886,14 @@ async function main() {
       outside(roots, tempRoot),
       "the temporary directory must be outside the reviewed checkout",
     );
-    const codexExe = executable("codex");
-    const scratch = fs.mkdtempSync(path.join(tempRoot, "kit-codex-"));
+    const info = runners[runner];
+    const cli = executable(info.binary);
+    const scratch = fs.mkdtempSync(path.join(tempRoot, "kit-review-"));
     try {
-      const home = codexHome(roots, scratch);
-      const outputSchema = path.join(scratch, "schema.json");
-      async function run(prompt, responseSchema) {
-        requireCondition(
-          Buffer.byteLength(prompt) <= MAX_INPUT,
-          "the Codex prompt exceeds the input limit",
-        );
-        fs.writeFileSync(outputSchema, JSON.stringify(responseSchema));
-        const output = decode(
-          await invokeCodex(codexExe, childPath, home, prompt, scratch, outputSchema, selection),
-          "Codex output",
-        );
-        return modelMessage(output);
-      }
+      const run =
+        runner === "codex"
+          ? prepareCodex(cli, childPath, roots, scratch, selection)
+          : prepareNativeReview(cli, childPath, scratch, selection);
 
       for (const batch of partitions) {
         const { diff, messages, prior, prompt } = buildPrompt(batch, partial, true);
@@ -1573,6 +1903,7 @@ async function main() {
           messages,
           prior,
           mode,
+          info.label,
           (filename) => Boolean(regularBlob(git, head, filename)),
           (filename) =>
             partial &&
@@ -1618,7 +1949,9 @@ async function main() {
     schemaVersion: VERSION,
     mode,
     ...commits,
-    ...selection,
+    ...(runner === "codex" ? {} : { runner }),
+    model,
+    effort,
     round: (previous?.round ?? 0) + 1,
     previousHead: previous?.head ?? null,
     verdict: partial ? "partial" : findings.length ? "findings" : "clean",
