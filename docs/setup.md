@@ -794,8 +794,8 @@ What to know first (read 2026-10-23 unless a date is given):
   Settle that with OpenCode before relying on it.
 - In Claude Code the run log's `cost_usd` is Claude Code's figure at
   Claude prices, not what Go charges; the `tokens` line after it, at the
-  model's prices on Go's page, is. OpenCode's CLI logs a cost of 0 on Go
-  ([OpenCode CLI](#opencode-cli)).
+  model's prices on Go's page, is. OpenCode's CLI logs a cost of 0
+  within Go's limits ([OpenCode CLI](#opencode-cli)).
 - Claude Code sends an effort level to Go with every request, whatever the
   model: the level `KIT_REVIEW_EFFORT`, `KIT_SECURITY_EFFORT` or
   `KIT_TRIAGE_EFFORT` sets, or with none set its own default, `medium` for
@@ -832,9 +832,9 @@ includes, including the ones Go serves only on its OpenAI-style endpoints
 (GLM, Kimi, MiMo, DeepSeek and others in
 [Go's endpoint table](https://opencode.ai/v2/docs/console/go/)); it sends
 DeepSeek V4.1 Flash to `https://opencode.ai/inference/go/openai/v1/responses`,
-the Responses API (OpenCode 2.5.1's `/api/model` and its
-[protocol source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/ai/src/protocols/open-responses.ts),
-checked on 2026-12-27).
+the Responses API (2.5.1's requests with a Go key, recorded on 2026-12-27;
+the key matters, as 2.5.1 replaces the entry in its bundled model list with
+one that names the Responses API about a second after it starts).
 v2's `opencode models` lists model ids only; the kit checks the model and
 its effort variants through `GET /api/model` on a short-lived
 `opencode serve` in the isolated home, polling until OpenCode Go's models
@@ -1020,11 +1020,12 @@ date is given):
   *Reviewer* line names OpenCode; a later round finds earlier reports by
   either runner.
 - The run log's `cost_usd (Go prices)` and `tokens` lines are OpenCode's
-  own figures. On OpenCode Go with 2.5.1 the cost is `0`: Go reports a cost
-  of 0 with each answer, and OpenCode takes a reported cost over its own
-  price list
-  ([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/usage.ts),
-  and a live run, on 2026-12-27). The `tokens` line is accurate; work out
+  own figures. On OpenCode Go with 2.5.1 the cost is `0` within Go's
+  limits: Go reports what it charged to the balance, which is 0 there
+  ([its API's cost fields](https://github.com/anomalyco/opencode/blob/v2.5.1/services/site/src/docs/content/console/api/inference.mdx#cost)),
+  and OpenCode takes a reported cost over its own price list
+  ([source](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/usage.ts);
+  both read, and a live run made, on 2026-12-27). The `tokens` line is accurate; work out
   the cost from it at the model's prices on Go's page.
 - OpenCode v2 uses its own plugin pipeline and the v1 `@opencode-ai/plugin`
   background install that [#153](https://github.com/bydradev/gh-agent-kit/issues/153)
@@ -1248,8 +1249,9 @@ model's text, a tool call, or the repository's content. A last line before a
 time-out with `model_progress=no` and a `since_event` of many minutes is a
 run that stopped writing events; one with `model_progress=yes` and rising
 `turns` is a slow run still working. On OpenCode, lines that turn `unknown`
-after earlier lines had values are a third case: the event file could not be
-read. The kit sets no limit on any of these: what to do about a run that
+after earlier lines had values are a third case: with `cli_state=idle` a new
+attempt has written no event yet, and with `cli_state=unknown` the event
+file could not be read. The kit sets no limit on any of these: what to do about a run that
 stalls, such as a shorter time limit, is the operator's decision.
 
 On OpenCode, the review, triage and scan runs give OpenCode Go 10 minutes

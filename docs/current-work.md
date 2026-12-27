@@ -55,8 +55,10 @@ choosing a limit. With OpenCode v2 the lines come from the run's event file,
   and a run against a local endpoint that always answered 503, on
   2026-12-27). The count starts again with each model step.
   `cli_attempt_max=0` does not rule out a retry between two lines.
-- v1's "server did not answer" case is gone: values that turn `unknown`
-  after earlier lines had them mean the event file could not be read.
+- v1's "server did not answer" case is gone. When `turns` and `since_event`
+  turn `unknown` after earlier lines had values, `cli_state=idle` means a
+  new attempt has written no event yet (many such lines are a stall too),
+  and `cli_state=unknown` that the event file could not be read.
 - `retries` and `retry_wait` are the workflow's own retries.
 
 ### Hosted scan timeouts (2026-12-12)
