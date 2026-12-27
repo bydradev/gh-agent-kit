@@ -34,6 +34,10 @@ function fixture(t) {
   writeFileSync(join(repo, ".agents/skills/review-guidelines/SKILL.md"), "BASE_REVIEW_RULE\n");
   mkdirSync(join(repo, ".agents/skills/local-review"), { recursive: true });
   writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), "BASE_CUSTOM_RULE\n");
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    "## Project specifics\n\n### Publication rules\n\nBASE_PUBLICATION_RULE\n\n### Code review rules\n\nApply the Publication rules.\n",
+  );
   writeFileSync(join(repo, ".github/gh-agent-kit.yml"), "KIT_REVIEW_SKILLS: local-review\n");
   writeFileSync(
     join(repo, "caller.js"),
@@ -163,6 +167,7 @@ test("review and scan use committed changes and separate base guidance", (t) => 
     assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
     const call = invocation();
     assert.match(call.input, new RegExp(rule));
+    assert.match(call.input, /BASE_PUBLICATION_RULE/);
     if (mode === "review") assert.match(call.input, /BASE_CUSTOM_RULE/);
     else assert.doesNotMatch(call.input, /BASE_CUSTOM_RULE/);
     assert.match(call.input, /\+export const value = 2;/);

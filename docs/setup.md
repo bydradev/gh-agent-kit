@@ -719,7 +719,8 @@ committed text reference files inside each skill directory. Hosted
 repository variable overrides do not apply to the local command.
 
 The command supplies the committed patch, selected supporting files,
-applicable base guidance and earlier findings to Codex. The patch can
+applicable base guidance, including applicable committed `AGENTS.md`
+files, and earlier findings to Codex. The patch can
 contain removed material. Review these inputs for sensitive data before
 running and use a trusted Codex installation, credential store and
 host configuration.
