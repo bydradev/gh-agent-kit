@@ -225,6 +225,8 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
   script.
 - For the local security scan, on your own machine: Node, `git` 2.41 or
   later, `gh`, the pinned Claude Code or OpenCode CLI, and a provider key.
+- For [local pre-PR review and scan with Codex](docs/setup.md#local-pre-pr-review-and-scan-with-codex),
+  use Node, Git and an authenticated Codex CLI.
 
 ## Documentation
 

@@ -13,7 +13,8 @@ Setting up takes five steps:
 4. [Merge the install pull request](#4-merge-the-install-pull-request)
 5. [Check the first runs](#5-check-the-first-runs)
 
-The rest is reference: [Costs](#costs), [OpenCode Go](#opencode-go),
+The rest is reference: [Local pre-PR review and scan with Codex](#local-pre-pr-review-and-scan-with-codex),
+[Costs](#costs), [OpenCode Go](#opencode-go),
 [What each run may do](#what-each-run-may-do), [The verdict
 check](#the-verdict-check), [The scan's instructions
 file](#the-scans-instructions-file), [The lock file](#the-lock-file),
@@ -668,6 +669,63 @@ trigger workflows", read 2026-12-11), so a pull request cannot change it
 for its own runs, and it does not run until it is merged. It has no
 setting: to turn it off, disable the workflow in the repository's Actions
 tab.
+
+## Local pre-PR review and scan with Codex
+
+Use the kit's installed, trusted `.github/scripts/codex-review-local.mjs`
+from the repository you want to review. Install from a kit revision
+that includes it. Check the script against the installed kit revision
+before executing it from a branch that can modify it.
+
+Use Node, Git 2.45 or later and an authenticated Codex CLI. The commands
+were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
+with an account that can use GPT-6.2 Sol, or supply `CODEX_API_KEY` to the
+command's environment. Each mode runs `gpt-6.2-sol` at
+`xhigh` effort. The operator must authorize sending the repository's
+committed diff and review instructions to OpenAI for this purpose.
+
+Capture each result in a private scratch directory. For example, from
+the repository whose commits you want to review:
+
+```sh
+review_dir=$(mktemp -d)
+node .github/scripts/codex-review-local.mjs review --base origin/main --head HEAD > "$review_dir/review-1.json"
+node .github/scripts/codex-review-local.mjs scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
+```
+
+Both modes exit `0` for a completed run with no findings, `2` for
+findings and `3` when the run could not complete. Read stderr for a
+failure. Each completed report includes the mode, resolved commit IDs,
+model, effort, round and findings. Keep the same base for follow-ups
+when possible. After committing fixes, rerun the applicable mode with
+`--previous "$review_dir/review-1.json"` (or the previous scan report for
+`scan`) and redirect to a new file. Each round reviews the full committed
+diff and can reassess earlier findings. Repeat local rounds as needed.
+Remove the private reports when finished.
+
+The command supplies the committed patch, applicable base guidance and
+any previous report to Codex. The patch can contain removed material,
+too. Review these inputs for sensitive data before running and use only
+a trusted Codex installation, credential store and host configuration.
+The invocation uses a scratch working directory, read-only shell
+sandbox, ephemeral sessions and disabled user config, web search, hooks,
+shell tools and connectors. Host-level Codex policy can still apply.
+Coverage is limited to the supplied committed material. Binary and
+submodule changes and inputs that exceed the command's 256 KiB limit
+require manual review. Review context-dependent changes with the
+necessary surrounding code and validation evidence.
+
+The commands produce local reports and have no GitHub posting step.
+Keep scan findings private. Required hosted checks still apply and a
+Codex result cannot serve as a hosted scan stand-in. Use the existing
+[stand-in procedure](#the-local-security-scan) for that purpose.
+
+Codex references checked on 2026-12-27:
+[non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[CLI flags](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-exec)
+and [models](https://learn.chatgpt.com/docs/models?surface=cli). Git's
+local-object and committed-attribute options are documented in
+[Git 2.45](https://git-scm.com/docs/git/2.45.0).
 
 ## Costs
 

@@ -9,6 +9,7 @@
 .github/workflows/rerun-on-runner-shutdown.yml
 .github/scripts/mcp-server.mjs
 .github/scripts/security-scan-local.mjs
+.github/scripts/codex-review-local.mjs
 .github/scripts/sync-labels.sh
 seed .github/security-review-instructions.md
 .github/ISSUE_TEMPLATE/bug.yml
