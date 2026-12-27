@@ -672,10 +672,20 @@ tab.
 
 ## Local pre-PR review and scan with Codex
 
-Use the kit's installed, trusted `.github/scripts/codex-review-local.mjs`
-from the repository you want to review. Install from a kit revision
-that includes it. Check the script against the installed kit revision
-before executing it from a branch that can modify it.
+Run a trusted copy of `.github/scripts/codex-review-local.mjs` from
+outside the repository under review. Start in a trusted kit checkout
+with a trusted PATH and set `kit_ref` to the verified kit tag or commit
+used for your install. Prepare the launcher and private report directory
+before moving to the reviewed repository:
+
+```sh
+review_dir=$(mktemp -d) &&
+node_bin=$(command -v node) &&
+test "${node_bin#/}" != "$node_bin" &&
+reviewer="$review_dir/codex-review-local.mjs" &&
+git show "${kit_ref}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
+test -s "$reviewer"
+```
 
 On macOS or Linux, use Node, Git 2.45 or later and an authenticated
 Codex CLI. The commands
@@ -689,13 +699,13 @@ Each mode runs `gpt-6.2-sol` at
 `xhigh` effort. The operator must authorize sending the repository's
 committed diff and review instructions to OpenAI for this purpose.
 
-Capture each result in a private scratch directory. For example, from
-the repository whose commits you want to review:
+After the setup above succeeds, change to the repository whose commits
+you want to review. Use the trusted launcher and Node path from the
+same shell:
 
 ```sh
-review_dir=$(mktemp -d)
-node .github/scripts/codex-review-local.mjs review --base origin/main --head HEAD > "$review_dir/review-1.json"
-node .github/scripts/codex-review-local.mjs scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
+"$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
+"$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
 ```
 
 Both modes exit `0` for a completed run with no findings, `2` for
@@ -707,7 +717,7 @@ new round and reassess earlier findings using the new committed evidence. After 
 `--previous "$review_dir/review-1.json"` (or the previous scan report for
 `scan`) and redirect to a new file. Each round reviews the full committed
 diff and can reassess earlier findings. Repeat local rounds as needed.
-Remove the private reports when finished.
+Remove the private reports and launcher when finished.
 
 Add `--context <repo-relative-path>` for each supporting file the
 reviewer needs, such as an unchanged caller, test or configuration
