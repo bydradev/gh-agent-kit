@@ -717,7 +717,9 @@ new round and reassess earlier findings using the new committed
 evidence. After committing fixes, rerun the applicable mode with
 `--previous "$review_dir/review-1.json"` (or the previous scan report for
 `scan`) and redirect to a new file. Each round reviews the full committed
-diff and can reassess earlier findings. Repeat local rounds as needed.
+diff and can reassess earlier findings. Repeat local Codex rounds as needed.
+Count only hosted review rounds toward the three-round escalation rule in
+[the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
 Remove the private reports and launcher when finished.
 
 Add `--context <repo-relative-path>` for each supporting file the
