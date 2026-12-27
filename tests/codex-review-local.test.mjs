@@ -1,0 +1,1015 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
+
+function fixture(t, { scanRuleDirectory = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "kit-codex-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  const codexHome = join(root, "codex-home");
+  mkdirSync(repo);
+  mkdirSync(bin);
+  mkdirSync(codexHome);
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  git("config", "commit.gpgsign", "false");
+  git("config", "core.hooksPath", join(root, "no-hooks"));
+  mkdirSync(join(repo, ".github"));
+  mkdirSync(join(repo, ".agents/skills/review-guidelines"), { recursive: true });
+  mkdirSync(join(repo, ".agents/skills/github-security-scan"), { recursive: true });
+  writeFileSync(
+    join(repo, ".agents/skills/github-security-scan/SKILL.md"),
+    "Leave out, even when true:\n\n- BASE_SCAN_EXCLUSION\n\nFor each finding: provide evidence.\n",
+  );
+  const scanRules = join(repo, ".github/security-review-instructions.md");
+  if (scanRuleDirectory) {
+    mkdirSync(scanRules);
+    writeFileSync(join(scanRules, "not-guidance.txt"), "NOT_A_GUIDANCE_FILE\n");
+  } else {
+    writeFileSync(scanRules, "BASE_SCAN_RULE\n");
+  }
+  writeFileSync(join(repo, ".agents/skills/review-guidelines/SKILL.md"), "BASE_REVIEW_RULE\n");
+  mkdirSync(join(repo, ".agents/skills/local-review"), { recursive: true });
+  writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), "BASE_CUSTOM_RULE\n");
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    "## Project specifics\n\n### Publication rules\n\nBASE_PUBLICATION_RULE\n\n### Code review rules\n\nApply the Publication rules.\n",
+  );
+  writeFileSync(join(repo, ".github/gh-agent-kit.yml"), "KIT_REVIEW_SKILLS: local-review\n");
+  writeFileSync(
+    join(repo, "caller.js"),
+    "export const marker = 'COMMITTED_CALLER $private-skill';\n",
+  );
+  writeFileSync(join(repo, "sample.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  const commit = (value, message = "update") => {
+    writeFileSync(join(repo, "sample.js"), `export const value = ${value};\n`);
+    git("add", "sample.js");
+    git("commit", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  const head = commit(2);
+
+  writeFileSync(
+    join(bin, "codex"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
+const scenario = JSON.parse(read("scenario.json"));
+const input = fs.readFileSync(0, "utf8");
+const invocation = JSON.stringify({
+  args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
+  codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
+});
+fs.writeFileSync(path.join(__dirname, "invocation.json"), invocation);
+fs.appendFileSync(path.join(__dirname, "invocations.jsonl"), invocation + "\\n");
+const emit = (event) => console.log(JSON.stringify(event));
+const evidence = JSON.parse(input.split("\\n\\n").at(-1));
+const verification = Array.isArray(evidence.candidates);
+const diagnostic = verification ? scenario.verifyDiagnostic : scenario.diagnostic;
+if (diagnostic?.source === "stderr" || scenario.failure) {
+  console.error(diagnostic?.message ?? "RAW_CLI_DIAGNOSTIC");
+  process.exit(17);
+}
+emit({ type: "thread.started", thread_id: "fixture" });
+emit({ type: "turn.started" });
+emit({ type: "item.completed", item: { id: "progress", type: "agent_message", phase: "commentary", text: "Reviewing changes" } });
+if (scenario.tool) emit({ type: "item.started", item: { id: "tool", type: "tool_call", tool: "exec" } });
+if (diagnostic?.source === "jsonl") {
+  emit({ type: "turn.failed", error: { message: diagnostic.message } });
+  process.exit(diagnostic.exit ?? 17);
+}
+let response;
+if (verification) {
+  response = { verdicts: (scenario.verify ?? []).map(({ index, ...verdict }) => ({
+    id: evidence.candidates[index]?.id,
+    reason: "Fixture verification evidence.",
+    confidence: 9,
+    ...verdict,
+  })) };
+} else {
+  response = scenario.response;
+  response.reviewedPaths ??= evidence.changedPaths;
+  if (scenario.disposition) {
+    response.dispositions = evidence.previousFindings.map(({ id }) => ({
+      id, status: "fixed", reason: "Fixture disposition",
+    }));
+  }
+  response.reviewedCommits ??= evidence.commitMessages.map(({ oid }) => oid);
+  response.findings = response.findings.map((finding) => ({ commit: null, ...finding }));
+}
+const text = scenario.malformed ? "not JSON" : JSON.stringify(response);
+emit({ type: "item.completed", item: { id: "result", type: "agent_message", phase: "final_answer", text } });
+emit({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+`,
+    { mode: 0o755 },
+  );
+
+  function run(mode, options = {}) {
+    const {
+      failure,
+      disposition,
+      tool,
+      malformed,
+      diagnostic,
+      verify,
+      verifyDiagnostic,
+      previous,
+      revision = head,
+      response,
+      baseRef = base,
+      context = [],
+      baseSkills = [],
+      pathPrefix = "",
+      apiKey = "",
+    } = options;
+    rmSync(join(bin, "invocations.jsonl"), { force: true });
+    writeFileSync(
+      join(bin, "scenario.json"),
+      JSON.stringify({
+        failure,
+        disposition,
+        tool,
+        malformed,
+        diagnostic,
+        verify,
+        verifyDiagnostic,
+        response: response ?? {
+          reviewedPaths: ["sample.js"],
+          findings: [],
+          dispositions: [],
+          limits: [],
+        },
+      }),
+    );
+    return spawnSync(
+      process.execPath,
+      [
+        script,
+        mode,
+        "--base",
+        baseRef,
+        "--head",
+        revision,
+        ...context.flatMap((filename) => ["--context", filename]),
+        ...baseSkills.flatMap((filename) => ["--base-skill", filename]),
+        ...(previous ? ["--previous", previous] : []),
+      ],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${pathPrefix}${bin}:${process.env.PATH}`,
+          GH_TOKEN: "fixture-token",
+          CODEX_HOME: codexHome,
+          CODEX_API_KEY: apiKey,
+        },
+      },
+    );
+  }
+
+  return {
+    git,
+    repo,
+    root,
+    codexHome,
+    base,
+    head,
+    commit,
+    run,
+    invocation: () => JSON.parse(readFileSync(join(bin, "invocation.json"), "utf8")),
+    invocations: () =>
+      readFileSync(join(bin, "invocations.jsonl"), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+  };
+}
+
+test("review and scan use committed changes and separate base guidance", (t) => {
+  const { repo, base, head, run, invocation } = fixture(t);
+  writeFileSync(join(repo, "sample.js"), "UNCOMMITTED_FIXTURE\n");
+  for (const [mode, rule] of [
+    ["review", "BASE_REVIEW_RULE"],
+    ["scan", "BASE_SCAN_RULE"],
+  ]) {
+    const result = run(mode);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.mode, mode);
+    assert.equal(report.base, base);
+    assert.equal(report.head, head);
+    assert.equal(report.mergeBase, base);
+    assert.equal(report.verdict, "clean");
+    assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
+    const call = invocation();
+    assert.match(call.input, new RegExp(rule));
+    assert.match(call.input, /BASE_PUBLICATION_RULE/);
+    if (mode === "review") assert.match(call.input, /BASE_CUSTOM_RULE/);
+    else assert.doesNotMatch(call.input, /BASE_CUSTOM_RULE/);
+    assert.match(call.input, /\+export const value = 2;/);
+    assert.doesNotMatch(call.input, /UNCOMMITTED_FIXTURE/);
+    assert.notEqual(call.cwd, repo);
+    assert.equal(call.tokenPresent, false);
+    assert.ok(call.args.includes("skills.include_instructions=false"));
+    for (const flag of ["--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"]) {
+      assert.ok(call.args.includes(flag), flag);
+    }
+    for (const [flag, value] of [
+      ["--model", "gpt-6.2-sol"],
+      ["--effort", "xhigh"],
+      ["--sandbox", "read-only"],
+      ["--web-search", "disabled"],
+    ]) {
+      assert.equal(call.args[call.args.indexOf(flag) + 1], value, flag);
+    }
+  }
+});
+
+test("findings use a separate exit and follow-up records the fixed ID", (t) => {
+  const { repo, commit, run } = fixture(t);
+  const first = run("review", {
+    response: {
+      reviewedPaths: ["sample.js"],
+      findings: [
+        {
+          path: "sample.js",
+          line: 1,
+          severity: "high",
+          title: "Fixture finding",
+          description: "Fixture description",
+          previousId: null,
+        },
+      ],
+      dispositions: [],
+      limits: [],
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const report = JSON.parse(first.stdout);
+  assert.equal(report.round, 1);
+  assert.equal(report.verdict, "findings");
+  const [{ id }] = report.findings;
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const revision = commit(3);
+  const second = run("review", {
+    previous,
+    revision,
+    response: {
+      reviewedPaths: ["sample.js"],
+      findings: [],
+      dispositions: [{ id, status: "fixed", reason: "Fixture disposition" }],
+      limits: [],
+    },
+  });
+  assert.equal(second.status, 0, second.stderr);
+  const followUp = JSON.parse(second.stdout);
+  assert.equal(followUp.round, 2);
+  assert.equal(followUp.head, revision);
+  assert.equal(followUp.previousHead, report.head);
+  const movedBase = run("review", { previous, revision, baseRef: report.head });
+  assert.equal(movedBase.status, 3);
+  assert.match(movedBase.stderr, /different base or merge base/);
+  assert.equal(followUp.dispositions[0].id, id);
+});
+
+test("incomplete results never emit a clean report or raw CLI diagnostics", (t) => {
+  const { run } = fixture(t);
+  for (const options of [
+    { failure: true },
+    { malformed: true },
+    { tool: true },
+    { baseRef: "--help" },
+    { response: { reviewedPaths: [], findings: [], dispositions: [], limits: [] } },
+    {
+      response: {
+        reviewedPaths: ["sample.js"],
+        findings: [],
+        dispositions: [],
+        limits: [{ reason: "other", path: null }],
+      },
+    },
+  ]) {
+    const result = run("scan", options);
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /RAW_CLI_DIAGNOSTIC/);
+  }
+});
+
+test("Git errors identify the failing operation without echoing its arguments", (t) => {
+  const { run } = fixture(t);
+  const unknown = "fixture-unknown-ref";
+  const result = run("review", { baseRef: unknown });
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /git rev-parse did not complete/);
+  assert.doesNotMatch(result.stderr, new RegExp(unknown));
+});
+
+test("additional review context comes only from explicitly named committed regular files", (t) => {
+  const { repo, run, invocation } = fixture(t);
+  writeFileSync(join(repo, "caller.js"), "UNCOMMITTED_CALLER\n");
+  const result = run("review", { context: ["caller.js"] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).coverage.contextPaths, ["caller.js"]);
+  const { input } = invocation();
+  assert.doesNotMatch(input, /\$private-skill/);
+  const evidence = JSON.parse(input.split("\n\n").at(-1));
+  assert.match(evidence.context[0].content, /COMMITTED_CALLER \$private-skill/);
+  assert.doesNotMatch(invocation().input, /UNCOMMITTED_CALLER/);
+  for (const context of [["../caller.js"], ["missing.js"], [".github"]]) {
+    assert.equal(run("review", { context }).status, 3);
+  }
+});
+
+test("checkout-owned executable paths and symlinks cannot select the tools", (t) => {
+  const { root, repo, run } = fixture(t);
+  const inside = join(repo, "bin");
+  const outside = join(root, "links");
+  mkdirSync(inside);
+  mkdirSync(outside);
+  for (const name of ["git", "codex"]) {
+    writeFileSync(join(inside, name), "#!/bin/sh\nexit 77\n", { mode: 0o755 });
+    symlinkSync(join(inside, name), join(outside, name));
+  }
+  const caseAlias = join(root, "REPO", "bin");
+  const result = run("review", { pathPrefix: `bin:${caseAlias}:${inside}:${outside}:` });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("global instructions are refused and API-key mode uses an empty Codex home", (t) => {
+  const { codexHome, run, invocation } = fixture(t);
+  writeFileSync(join(codexHome, "AGENTS.override.md"), "UNRELATED_INSTRUCTIONS\n");
+  const result = run("scan");
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /global instructions/);
+  const keyMode = run("scan", { apiKey: "fixture-key" });
+  assert.equal(keyMode.status, 0, keyMode.stderr);
+  assert.notEqual(invocation().codexHome, codexHome);
+  assert.equal(invocation().apiKeyPresent, true);
+  assert.doesNotMatch(invocation().input, /UNRELATED_INSTRUCTIONS/);
+});
+
+test("an exact base guidance path cannot load a directory's contents", (t) => {
+  const { run } = fixture(t, { scanRuleDirectory: true });
+  const result = run("scan");
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /base guidance is not a regular file/);
+  assert.equal(result.stdout, "");
+});
+
+test("review covers message-only changes and can report a finding on a commit", (t) => {
+  const { head, commit, run, invocation } = fixture(t);
+  const revision = commit(3, "Temporary addition");
+  const reverted = commit(2, "Restore sample\n\nFixture-Trailer: COMMITTED_MESSAGE");
+  const response = {
+    reviewedPaths: [],
+    findings: [
+      {
+        commit: reverted,
+        path: null,
+        line: null,
+        severity: "low",
+        title: "Fixture message finding",
+        description: "Fixture evidence.",
+        previousId: null,
+      },
+    ],
+    dispositions: [],
+    limits: [],
+  };
+  const result = run("review", { baseRef: head, revision: reverted, response });
+  assert.equal(result.status, 2, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(report.coverage.reviewedCommits, [reverted, revision]);
+  assert.equal(report.findings[0].commit, reverted);
+  assert.match(invocation().input, /Fixture-Trailer: COMMITTED_MESSAGE/);
+  const incomplete = run("review", {
+    baseRef: head,
+    revision: reverted,
+    response: { ...response, reviewedCommits: [] },
+  });
+  assert.equal(incomplete.status, 3);
+  assert.match(incomplete.stderr, /every commit message/);
+});
+
+test("missing context diagnostics are bounded and shown as plain text", (t) => {
+  const { run } = fixture(t);
+  const response = {
+    reviewedPaths: [],
+    findings: [],
+    dispositions: [],
+    limits: [{ reason: "caller", path: "caller.js" }],
+  };
+  let result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /caller\.js/);
+  response.limits = [{ reason: "configuration", path: "not-present.yml" }];
+  result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.match(result.stderr, /Missing configuration/);
+  assert.doesNotMatch(result.stderr, /not-present/);
+  response.limits = [{ reason: "caller", path: "Unsafe \u001b[2J" }];
+  result = run("review", { response });
+  assert.equal(result.status, 3);
+  assert.doesNotMatch(result.stderr, /Unsafe|\u001b/);
+});
+
+const autoCoverage = { findings: [], dispositions: [], limits: [] };
+
+function evidence(input) {
+  return JSON.parse(input.split("\n\n").at(-1));
+}
+
+test("large committed changes partition by complete file patch and require supplemental review", (t) => {
+  const { repo, git, run, invocations } = fixture(t);
+  const names = ["first.js", "second.js", "third.js"];
+  for (const name of names) writeFileSync(join(repo, name), ("// " + name + "\n").repeat(12_000));
+  git("add", ".");
+  git("commit", "-m", "Add three reviewable files");
+  const revision = git("rev-parse", "HEAD");
+
+  const result = run("review", { revision, response: autoCoverage });
+  assert.equal(result.status, 4, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.head, revision);
+  assert.equal(report.verdict, "partial");
+  assert.equal(report.coverage.crossPartitionReviewRequired, true);
+  assert.deepEqual(report.coverage.unreviewedPaths, []);
+  assert.deepEqual(report.coverage.reviewedPaths, report.coverage.changedPaths);
+  const calls = invocations();
+  assert.ok(calls.length > 1);
+  assert.deepEqual(
+    calls.flatMap(({ input }) => evidence(input).changedPaths),
+    report.coverage.changedPaths,
+  );
+  for (const { input } of calls) {
+    assert.ok(Buffer.byteLength(input) <= 256 * 1024);
+    for (const name of evidence(input).changedPaths.filter((name) => names.includes(name))) {
+      assert.equal(
+        evidence(input)
+          .patch.split("\n")
+          .filter((line) => line === "+// " + name).length,
+        12_000,
+      );
+    }
+  }
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, result.stdout);
+  const repeated = run("review", { revision, previous, response: autoCoverage });
+  assert.equal(repeated.status, 4, repeated.stderr);
+  assert.equal(JSON.parse(repeated.stdout).round, 2);
+  assert.equal(JSON.parse(repeated.stdout).coverage.crossPartitionReviewRequired, true);
+});
+
+test("unsupported files report exact reasons while supported files and commits still get reviewed", (t) => {
+  const { repo, git, head, run, invocations } = fixture(t);
+  writeFileSync(join(repo, "artifact.bin"), Buffer.from([0, 1, 2]));
+  writeFileSync(join(repo, "huge.js"), ("// " + "a".repeat(50) + "\n").repeat(8_000));
+  writeFileSync(join(repo, "nontext.js"), "// control \u001b content\n");
+  git("add", ".");
+  git("update-index", "--add", "--cacheinfo", "160000," + head + ",vendor");
+  git("commit", "-m", "Add files the runner cannot review");
+  const revision = git("rev-parse", "HEAD");
+
+  const result = run("review", { revision, response: autoCoverage });
+  assert.equal(result.status, 4, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.head, revision);
+  assert.equal(report.verdict, "partial");
+  assert.deepEqual(report.coverage.reviewedPaths, ["sample.js"]);
+  assert.deepEqual(report.coverage.reviewedCommits, [revision, head]);
+  assert.deepEqual(report.coverage.unreviewedPaths, [
+    { path: "artifact.bin", reason: "binary" },
+    { path: "huge.js", reason: "oversized" },
+    { path: "nontext.js", reason: "unsupported_text" },
+    { path: "vendor", reason: "submodule" },
+  ]);
+  assert.deepEqual(
+    invocations().flatMap(({ input }) => evidence(input).changedPaths),
+    ["sample.js"],
+  );
+});
+
+test("partitioned follow-up keeps the previous ID on its changed path", (t) => {
+  const { repo, git, run, invocations } = fixture(t);
+  const first = run("review", {
+    response: {
+      reviewedPaths: ["sample.js"],
+      dispositions: [],
+      limits: [],
+      findings: [
+        {
+          path: "sample.js",
+          line: 1,
+          severity: "medium",
+          title: "Fixture finding",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const [{ id }] = JSON.parse(first.stdout).findings;
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  for (const name of ["a.txt", "b.txt"]) {
+    writeFileSync(join(repo, name), (name + "\n").repeat(22_000));
+  }
+  git("add", "a.txt", "b.txt");
+  git("commit", "-m", "Add separate large changes");
+  const result = run("review", {
+    revision: git("rev-parse", "HEAD"),
+    previous,
+    response: autoCoverage,
+    disposition: true,
+  });
+  assert.equal(result.status, 4, result.stderr);
+  const calls = invocations().map(({ input }) => evidence(input));
+  assert.deepEqual(
+    calls.flatMap(({ previousFindings }) => previousFindings.map(({ id }) => id)),
+    [id],
+  );
+  assert.ok(
+    calls
+      .find(({ previousFindings }) => previousFindings.length)
+      .changedPaths.includes("sample.js"),
+  );
+  assert.deepEqual(JSON.parse(result.stdout).dispositions, [
+    { id, status: "fixed", reason: "Fixture disposition" },
+  ]);
+});
+
+test("base Project specifics skill links and explicit skills load committed references", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  mkdirSync(join(repo, ".agents/skills/publication-check/references"), { recursive: true });
+  writeFileSync(
+    join(repo, "src/AGENTS.md"),
+    "## Project specifics\n\nRead [publication](../.agents/skills/publication-check/SKILL.md#review).\n",
+  );
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/SKILL.md"),
+    "BASE_PUBLICATION_SKILL\n",
+  );
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/references/policy.md"),
+    "BASE_PUBLICATION_REFERENCE\n",
+  );
+  const emptyReferences = [".gitkeep", "placeholder.md", "AGENTS.md", "SKILL.md"].map(
+    (name) => ".agents/skills/publication-check/references/" + name,
+  );
+  for (const filename of emptyReferences) {
+    writeFileSync(join(repo, filename), filename.endsWith(".gitkeep") ? "" : " \t\n");
+  }
+  writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Base with scoped guidance");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/index.js"), "export const value = 2;\n");
+  writeFileSync(
+    join(repo, ".agents/skills/publication-check/SKILL.md"),
+    "HEAD_PUBLICATION_SKILL\n",
+  );
+  git("add", ".");
+  git("commit", "-m", "Change scoped code and review skill");
+  const revision = git("rev-parse", "HEAD");
+  const result = run("review", { baseRef, revision, response: autoCoverage });
+  assert.equal(result.status, 0, result.stderr);
+  const rules = evidence(invocation().input)
+    .baseGuidance.map(({ text }) => text)
+    .join("\n");
+  assert.match(rules, /BASE_PUBLICATION_SKILL/);
+  assert.match(rules, /BASE_PUBLICATION_REFERENCE/);
+  assert.doesNotMatch(rules, /HEAD_PUBLICATION_SKILL/);
+  assert.ok(
+    evidence(invocation().input).baseGuidance.every(
+      ({ filename }) => !emptyReferences.includes(filename),
+    ),
+  );
+
+  const explicit = run("scan", {
+    baseRef,
+    revision,
+    response: autoCoverage,
+    baseSkills: [".agents/skills/local-review/SKILL.md"],
+  });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.match(invocation().input, /BASE_CUSTOM_RULE/);
+});
+
+test("a required linked skill missing from the base makes coverage incomplete", (t) => {
+  const { repo, git, run } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  writeFileSync(
+    join(repo, "src/AGENTS.md"),
+    "## Project specifics\n\nFollow [publication](../.agents/skills/missing/SKILL.md).\n",
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a missing rule");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Add scoped code");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /required review skill is missing from the base/);
+  assert.equal(result.stdout, "");
+});
+
+test("titled and reference-style base skill links load while Markdown code examples are ignored", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const names = [
+    "inline-rules",
+    "full-reference",
+    "collapsed",
+    "shortcut",
+    "publication",
+    "privacy",
+    "plain-policy",
+    "decorated-policy",
+  ];
+  for (const name of names) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "[`publication`]: .agents/skills/publication/SKILL.md",
+      "",
+      "## Project specifics",
+      "",
+      '[Inline](<.agents/skills/inline-rules/SKILL.md#rules> "Link title")',
+      "[Full reference][Review   rules]",
+      "[collapsed][]",
+      "[shortcut]",
+      "[`publication`][]",
+      "[`privacy`][]",
+      "[Plain policy][Policy]",
+      "[Decorated policy][Policy `checks`]",
+      "",
+      "`[ignored](.agents/skills/ignored-inline/SKILL.md)`",
+      "`[ignored reference][]`",
+      "~~~md",
+      "[ignored](.agents/skills/ignored-fence/SKILL.md)",
+      "[shortcut]: .agents/skills/ignored-definition/SKILL.md",
+      "~~~~",
+      "",
+      "## Other section",
+      "",
+      "[review rules]: .agents/skills/full-reference/SKILL.md 'Reference title'",
+      "[collapsed]: <.agents/skills/collapsed/SKILL.md>",
+      "[shortcut]: .agents/skills/shortcut/SKILL.md",
+      "[`privacy`]: .agents/skills/privacy/SKILL.md",
+      "[Policy]: .agents/skills/plain-policy/SKILL.md",
+      "[Policy `checks`]: .agents/skills/decorated-policy/SKILL.md",
+      "[ignored reference]: .agents/skills/ignored-reference/SKILL.md",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with several skill link forms");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
+  assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("an empty scoped AGENTS.md makes coverage incomplete after ancillary traversal", (t) => {
+  const { repo, git, run } = fixture(t);
+  const references = ".agents/skills/local-review/references";
+  mkdirSync(join(repo, references));
+  writeFileSync(join(repo, references, "AGENTS.md"), " \t\n");
+  git("add", ".");
+  git("commit", "-m", "Base with an empty scoped rule");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, references, "reference.md"), "Supporting material\n");
+  git("add", ".");
+  git("commit", "-m", "Add supporting material under the empty rule");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /base review rule is empty or malformed/);
+  assert.equal(result.stdout, "");
+});
+
+test("an empty required base skill makes coverage incomplete", (t) => {
+  const { repo, git, run } = fixture(t);
+  writeFileSync(join(repo, ".agents/skills/local-review/SKILL.md"), " \t\n");
+  git("add", ".");
+  git("commit", "-m", "Base with an empty selected skill");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "sample.js"), "export const value = 3;\n");
+  git("add", ".");
+  git("commit", "-m", "Change sample");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /base review rule is empty or malformed/);
+  assert.equal(result.stdout, "");
+});
+
+const candidate = {
+  path: "sample.js",
+  line: 1,
+  severity: "high",
+  title: "Fixture candidate",
+  description: "Fixture candidate evidence with $candidate-data.",
+  previousId: null,
+};
+
+function candidateResponse(findings = [candidate], dispositions = []) {
+  return { reviewedPaths: ["sample.js"], findings, dispositions, limits: [] };
+}
+
+test("scan verifies candidates in a fresh session and records excluded evidence", (t) => {
+  const { run, invocation, invocations } = fixture(t);
+  assert.equal(run("scan").status, 0);
+  assert.equal(invocations().length, 1);
+  assert.equal(run("review", { response: candidateResponse() }).status, 2);
+  assert.equal(invocations().length, 1);
+
+  const second = { ...candidate, title: "Second fixture candidate" };
+  const result = run("scan", {
+    response: candidateResponse([candidate, second]),
+    verify: [
+      { index: 1, verdict: "exclude", reason: "Fixture mitigation evidence." },
+      { index: 0, verdict: "keep" },
+    ],
+  });
+  assert.equal(result.status, 2, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const call = invocation();
+  assert.equal(invocations().length, 2);
+  assert.ok(call.args.includes("--ephemeral"));
+  assert.ok(!call.args.includes("resume"));
+  assert.match(call.input, /BASE_SCAN_RULE/);
+  assert.doesNotMatch(call.input, /\$candidate-data/);
+  const evidence = JSON.parse(call.input.split("\n\n").at(-1));
+  assert.equal(evidence.candidates[0].description, candidate.description);
+  assert.deepEqual(report.findings, [evidence.candidates[0]]);
+  assert.deepEqual(report.excludedFindings, [
+    { finding: evidence.candidates[1], reason: "Fixture mitigation evidence." },
+  ]);
+});
+
+test("a verified exclusion refutes a remaining finding and the report can be reused", (t) => {
+  const { root, run } = fixture(t);
+  const first = run("scan", {
+    response: candidateResponse(),
+    verify: [{ index: 0, verdict: "keep" }],
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const id = JSON.parse(first.stdout).findings[0].id;
+  const previous = join(root, "previous-scan.json");
+  writeFileSync(previous, first.stdout);
+  const second = run("scan", {
+    previous,
+    response: candidateResponse(
+      [{ ...candidate, previousId: id }],
+      [{ id, status: "remaining", reason: "Fixture scan evidence." }],
+    ),
+    verify: [{ index: 0, verdict: "exclude", reason: "Fixture mitigation evidence." }],
+  });
+  assert.equal(second.status, 0, second.stderr);
+  const report = JSON.parse(second.stdout);
+  assert.equal(report.verdict, "clean");
+  assert.deepEqual(report.findings, []);
+  assert.equal(report.excludedFindings[0].finding.id, id);
+  assert.deepEqual(report.dispositions, [
+    { id, status: "refuted", reason: "Fixture mitigation evidence." },
+  ]);
+  writeFileSync(previous, second.stdout);
+  const third = run("scan", { previous });
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(JSON.parse(third.stdout).round, 3);
+});
+
+test("missing, ambiguous and unconfident scan verification never emits a completed report", (t) => {
+  const { run } = fixture(t);
+  const verdict = { index: 0, verdict: "exclude" };
+  for (const verify of [
+    [],
+    [verdict, verdict],
+    [{ ...verdict, id: "0".repeat(64) }],
+    [{ ...verdict, confidence: 7 }],
+    [{ ...verdict, verdict: "incomplete", reason: "RAW_VERIFICATION_DETAIL" }],
+    [{ ...verdict, reason: "" }],
+  ]) {
+    const result = run("scan", { response: candidateResponse(), verify });
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /scan verification/);
+    assert.doesNotMatch(result.stderr, /RAW_VERIFICATION_DETAIL/);
+  }
+  const failed = run("scan", {
+    response: candidateResponse(),
+    verifyDiagnostic: { source: "jsonl", message: "RAW_VERIFICATION_DETAIL" },
+  });
+  assert.equal(failed.status, 3, failed.stderr);
+  assert.equal(failed.stdout, "");
+  assert.match(failed.stderr, /scan verification could not complete/);
+  assert.doesNotMatch(failed.stderr, /RAW_VERIFICATION_DETAIL/);
+});
+
+test("Codex CLI failures provide actionable categories without raw stderr or JSONL", (t) => {
+  const { run } = fixture(t);
+  for (const [diagnostic, expected] of [
+    [{ source: "stderr", message: "unexpected argument '--ephemeral'" }, /compatible Codex CLI/],
+    [{ source: "stderr", message: "unexpected status 401 Unauthorized" }, /saved sign-in/],
+    [{ source: "jsonl", message: "invalid_api_key", exit: 0 }, /saved sign-in/],
+    [{ source: "jsonl", message: "unexpected status 429 Too Many Requests" }, /check model access/],
+    [{ source: "stderr", message: "failed without a recognized cause" }, /exited unsuccessfully/],
+  ]) {
+    const result = run("review", {
+      diagnostic: { ...diagnostic, message: `${diagnostic.message} RAW_CLI_DIAGNOSTIC` },
+    });
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, expected);
+    assert.doesNotMatch(
+      result.stderr,
+      /RAW_CLI_DIAGNOSTIC|--ephemeral|invalid_api_key|Too Many Requests/,
+    );
+  }
+});
+
+test("partial coverage records limits naming omitted changed paths only", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  writeFileSync(join(repo, "large.js"), "// " + "a".repeat(280_000) + "\n");
+  git("add", "large.js");
+  git("commit", "-m", "Add an oversized dependency");
+  const revision = git("rev-parse", "HEAD");
+  const limit = { reason: "caller", path: "large.js" };
+  const response = { ...autoCoverage, limits: [limit] };
+  const partial = run("review", { revision, response });
+  assert.equal(partial.status, 4, partial.stderr);
+  assert.deepEqual(JSON.parse(partial.stdout).limits, [{ ...limit, partition: 1 }]);
+  assert.deepEqual(evidence(invocation().input).omittedChangedPaths, ["large.js"]);
+
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, partial.stdout);
+  const followUp = run("review", { revision, previous, response });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  assert.equal(JSON.parse(followUp.stdout).round, 2);
+
+  for (const path of ["caller.js", "sample.js", null]) {
+    const failure = run("review", {
+      revision,
+      response: { ...response, limits: [{ ...limit, path }] },
+    });
+    assert.equal(failure.status, 3);
+    assert.equal(failure.stdout, "");
+  }
+  const malformed = run("review", { revision, response: { ...response, reviewedPaths: [] } });
+  assert.equal(malformed.status, 3);
+  assert.equal(malformed.stdout, "");
+});
+
+test("scoped base guidance applies when a prior finding path drops out of the diff", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  mkdirSync(join(repo, "src"));
+  writeFileSync(join(repo, "src/AGENTS.md"), "SCOPED_PRIOR_FINDING_GUIDANCE\n");
+  git("add", ".");
+  git("commit", "-m", "Add trusted scoped guidance");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/extra.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Add changed file");
+  const first = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: {
+      ...autoCoverage,
+      findings: [
+        {
+          path: "src/extra.js",
+          line: 1,
+          severity: "low",
+          title: "Fixture finding",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  git("rm", "src/extra.js");
+  git("commit", "-m", "Remove changed file");
+  const revision = git("rev-parse", "HEAD");
+  const followUp = run("review", {
+    baseRef,
+    revision,
+    previous,
+    response: autoCoverage,
+    disposition: true,
+  });
+  assert.equal(followUp.status, 0, followUp.stderr);
+  assert.match(invocation().input, /SCOPED_PRIOR_FINDING_GUIDANCE/);
+  assert.deepEqual(evidence(invocation().input).priorPathsNoLongerChanged, ["src/extra.js"]);
+  const forged = JSON.parse(first.stdout);
+  const invalidPath = "/absolute/extra.js";
+  forged.findings[0].path = invalidPath;
+  forged.coverage.changedPaths = [invalidPath];
+  forged.coverage.reviewedPaths = [invalidPath];
+  forged.coverage.partitions[0].paths = [invalidPath];
+  writeFileSync(previous, JSON.stringify(forged));
+  const rejected = run("review", { baseRef, revision, previous, response: autoCoverage });
+  assert.equal(rejected.status, 3);
+  assert.match(rejected.stderr, /previous report/);
+});
+
+test("Git patch sections and hunk ranges use LF boundaries", (t) => {
+  const { repo, git, run } = fixture(t);
+  writeFileSync(join(repo, "sample.js"), "// inline\rdiff --git fixture\u2028@@ -99 +99 @@\n");
+  git("add", ".");
+  git("commit", "-m", "Add text resembling diff headers");
+  const revision = git("rev-parse", "HEAD");
+  const valid = run("review", { revision, response: autoCoverage });
+  assert.equal(valid.status, 0, valid.stderr);
+  const forged = run("review", {
+    revision,
+    response: {
+      ...autoCoverage,
+      findings: [
+        {
+          path: "sample.js",
+          line: 99,
+          severity: "low",
+          title: "Outside the patch",
+          description: "Fixture evidence",
+          previousId: null,
+        },
+      ],
+    },
+  });
+  assert.equal(forged.status, 3);
+  assert.match(forged.stderr, /outside the reviewed changes/);
+});
+
+test("reports and previous reports can exceed the per-prompt byte limit", (t) => {
+  const { repo, run } = fixture(t);
+  const first = run("review", {
+    response: {
+      ...autoCoverage,
+      findings: Array.from({ length: 50 }, (_, index) => ({
+        path: "sample.js",
+        line: 1,
+        severity: "low",
+        title: "Fixture finding " + index,
+        description: "評".repeat(1_900),
+        previousId: null,
+      })),
+    },
+  });
+  assert.equal(first.status, 2, first.stderr);
+  assert.ok(Buffer.byteLength(first.stdout) > 256 * 1024);
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const followUp = run("review", { previous, response: autoCoverage, disposition: true });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  const report = JSON.parse(followUp.stdout);
+  assert.equal(report.round, 2);
+  assert.equal(report.coverage.unreviewedPriorFindings.length, 50);
+});

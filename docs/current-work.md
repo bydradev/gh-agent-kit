@@ -14,6 +14,13 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Local Codex review and scan (2026-12-27)
+
+[#237](https://github.com/bydradev/gh-agent-kit/issues/237) adds an
+installed local command for reviewing and scanning committed changes with
+GPT-6.2 Sol at xhigh effort, including repeat rounds before opening a PR.
+See [local pre-PR review and scan](setup.md#local-pre-pr-review-and-scan-with-codex).
+
 ### OpenCode v2 upgrade (2026-12-24)
 
 [#197](https://github.com/bydradev/gh-agent-kit/issues/197):

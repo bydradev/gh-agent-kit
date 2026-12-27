@@ -88,6 +88,12 @@ check test "$(mode_of "$t/.github/scripts/mcp-server.mjs")" = 644
 check test "$(mode_of "$t/.github/gh-agent-kit.lock")" = 644
 check test -z "$(temp_files "$t")"
 
+it "a fresh install ships the local Codex entry point and records it in the lock"
+check cmp -s "$kit/.github/scripts/codex-review-local.mjs" "$t/.github/scripts/codex-review-local.mjs"
+check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/codex-review-local.mjs",'
+(cd "$t" && node .github/scripts/codex-review-local.mjs --help) > "$work/codex-help" 2>&1
+check contains "$work/codex-help" 'codex-review-local.mjs'
+
 it "a fresh install puts the local security scan where the setup guide names it, runnable with node"
 check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
 check test "$(mode_of "$t/.github/scripts/security-scan-local.mjs")" = 644

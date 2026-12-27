@@ -13,7 +13,8 @@ Setting up takes five steps:
 4. [Merge the install pull request](#4-merge-the-install-pull-request)
 5. [Check the first runs](#5-check-the-first-runs)
 
-The rest is reference: [Costs](#costs), [OpenCode Go](#opencode-go),
+The rest is reference: [Local pre-PR review and scan with Codex](#local-pre-pr-review-and-scan-with-codex),
+[Costs](#costs), [OpenCode Go](#opencode-go),
 [What each run may do](#what-each-run-may-do), [The verdict
 check](#the-verdict-check), [The scan's instructions
 file](#the-scans-instructions-file), [The lock file](#the-lock-file),
@@ -668,6 +669,153 @@ trigger workflows", read 2026-12-11), so a pull request cannot change it
 for its own runs, and it does not run until it is merged. It has no
 setting: to turn it off, disable the workflow in the repository's Actions
 tab.
+
+## Local pre-PR review and scan with Codex
+
+Run a trusted copy of `.github/scripts/codex-review-local.mjs` from
+outside the repository under review. Start in a trusted kit checkout
+with a trusted PATH and set `kit_ref` to the verified kit tag or commit
+used for your install. Prepare the launcher and private report directory
+before moving to the reviewed repository:
+
+```sh
+kit_commit=$(git --no-replace-objects rev-parse --verify --end-of-options "${kit_ref:?set kit_ref to the verified kit tag or commit}^{commit}") &&
+review_dir=$(mktemp -d) &&
+node_bin=$(command -v node) &&
+test "${node_bin#/}" != "$node_bin" &&
+reviewer="$review_dir/codex-review-local.mjs" &&
+git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
+test -s "$reviewer"
+```
+
+On macOS or Linux, use Node, Git 2.45 or later and an authenticated
+Codex CLI. The commands were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
+with an account that can use GPT-6.2 Sol, or supply `CODEX_API_KEY` to the
+command's environment. The key uses a temporary Codex home. To use
+saved sign-in, the selected `CODEX_HOME` must be outside the checkout
+and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
+authenticated Codex home lets you keep your normal global guidance.
+Each mode runs `gpt-6.2-sol` at `xhigh` effort. The operator must authorize sending
+the repository's review inputs to OpenAI for this purpose.
+
+After the setup above succeeds, change to the repository whose commits
+you want to review. Use the trusted launcher and Node path from the
+same shell, keeping the trusted PATH in effect:
+
+```sh
+"$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
+"$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
+```
+
+Check each exit status separately.
+
+| Exit | Meaning | Next step |
+| --- | --- | --- |
+| 0 | Clean for the supplied committed material | Check the independent review and other repository gates. |
+| 2 | Findings | Trace each finding, fix or refute it with evidence and repeat. |
+| 3 | Incomplete or failed | Resolve the diagnostic and rerun. Never substitute another review for a failed native check. |
+| 4 | Partial coverage | Address any findings and complete the supplemental review below. A partial report alone never clears the gate. |
+
+The command reports missing evidence and common CLI, authentication and
+service failures on stderr without echoing raw provider output.
+Each completed report includes the mode, resolved commit IDs,
+model, effort, round, covered files and findings. A follow-up requires
+the same resolved base and merge base. If either has moved, start a
+new round and reassess earlier findings using the new committed
+evidence. After committing fixes, rerun the applicable mode with
+`--previous "$review_dir/review-1.json"` (or the previous scan report for
+`scan`) and redirect to a new file. Each round rechecks the committed change.
+Repeat local Codex rounds as needed.
+Count only hosted review rounds toward the three-round escalation rule in
+[the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
+Remove the private reports and launcher when finished.
+
+Add `--context <repo-relative-path>` for each supporting file the
+reviewer needs, such as an unchanged caller, test or configuration
+file. The command reads these files from the reviewed head and lists
+them in the report. If essential context is missing, the run is
+incomplete. Files added with `--context` are head evidence only.
+
+Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
+setting. Hosted overrides do not apply locally. The runner also follows
+local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
+base `AGENTS.md` files under *Project specifics*. It recognizes inline links
+with optional titles and full, collapsed or shortcut reference links with
+a destination defined on one line elsewhere in the same file. It ignores
+links inside code spans and top-level fenced code blocks. Register required
+skills expressed in any other form in the committed base
+`KIT_REVIEW_SKILLS` for review, or supply each trusted path with
+`--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.
+Check the list before running. Each selected skill includes its nonempty
+committed text references within that directory. A missing or empty
+required skill blocks completion.
+
+The native review covers committed material. Give the independent
+fresh-eyes reviewer the operator request, issue criteria, proposed PR
+text, validation results and all outstanding findings. Require that
+reviewer to check the complete change against this evidence before
+opening the PR. Run the repository's publication checks separately,
+including any checks of intermediate commits. A final patch omits lines
+added in one commit and removed in a later one.
+
+When the scan finds candidates, a separate Codex session checks them
+against the same committed evidence. Inspect the retained findings and
+the reasons for exclusions. Incomplete verification blocks the scan.
+
+#### Supplemental coverage
+
+The runner splits large changes by path to keep each prompt within
+256 KiB, reserving 42 KiB for verification in scan mode. It checks the
+supported portions and lists any omitted evidence in `coverage` under
+`unreviewedPaths`, `unreviewedCommits` and `unreviewedPriorFindings`.
+Examples include binary assets, submodules and oversized individual
+patches. Multiple partitions always require a cross-partition review,
+even if every path was reviewed. If a partition needs evidence from a
+changed file outside it, the report's `limits` name the path and the
+partition that needs it, numbered from one. Check those dependencies in
+supplemental review. Missing evidence outside the change or an unverified
+scan candidate still blocks completion.
+
+The runner limits a change to 2,048 paths and 32 partitions. Git's
+change inventory, commit log and each JSON report are individually
+limited to 2 MiB. Exceeding these limits stops the run with exit 3.
+Split the change and rerun.
+
+For exit 4, use the report's base and head commits for all remaining work.
+
+1. Assign separate read-only reviewers for kit review and scan,
+   independent of fresh-eyes review. Apply the trusted base criteria to
+   every uncovered path, commit message and outstanding finding. Check
+   interactions across partitions and with the rest of the change.
+2. Verify scan candidates independently. Complete applicable checks such
+   as visual and privacy review of screenshots.
+3. Record the revisions, coverage, findings and evidence alongside the
+   native reports. Require complete, clean combined coverage. If any
+   part cannot be verified, stop and report the blocker.
+
+#### Data and access
+
+The command supplies the committed patch, selected supporting files,
+applicable base guidance, including the full applicable base
+`AGENTS.md` files, and earlier findings to Codex. Review also sends commit messages and trailers in the selected range.
+The patch can contain removed material. Review these inputs for sensitive data before
+running and use a trusted Codex installation, credential store and
+host configuration.
+The invocation uses a scratch working directory, read-only shell
+sandbox, ephemeral sessions and disabled user config, web search, hooks,
+shell tools and connectors. Host-level Codex policy can still apply.
+
+The commands produce local reports and have no GitHub posting step.
+Keep scan findings private. Required hosted checks still apply and a
+Codex result cannot serve as a hosted scan stand-in. Use the existing
+[stand-in procedure](#the-local-security-scan) for that purpose.
+
+Codex references checked on 2026-12-27:
+[non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[CLI flags](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-exec)
+and [models](https://learn.chatgpt.com/docs/models?surface=cli). Git's
+local-object and committed-attribute options are documented in
+[Git 2.45](https://git-scm.com/docs/git/2.45.0).
 
 ## Costs
 
