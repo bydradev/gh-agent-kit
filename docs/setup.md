@@ -699,8 +699,10 @@ Each mode runs `gpt-6.2-sol` at `xhigh` effort. The operator must authorize send
 the repository's review inputs to OpenAI for this purpose.
 
 After the setup above succeeds, change to the repository whose commits
-you want to review. Use the trusted launcher and Node path from the
-same shell, keeping the trusted PATH in effect:
+you want to review. The launcher requires full Git history to cover the
+entire commit-message range. In a shallow clone, run `git fetch --unshallow`
+before running either mode. Use the trusted launcher and Node path from
+the same shell, keeping the trusted PATH in effect:
 
 ```sh
 "$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"

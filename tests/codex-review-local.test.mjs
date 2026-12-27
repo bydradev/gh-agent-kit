@@ -245,6 +245,33 @@ test("review and scan use committed changes and separate base guidance", (t) => 
   }
 });
 
+test("shallow history fails before review even when the merge base is available", (t) => {
+  const { repo, git, base, head, run, invocation } = fixture(t);
+  git("switch", "--detach", base);
+  writeFileSync(join(repo, "side.js"), "export const side = 1;\n");
+  git("add", "side.js");
+  git("commit", "-m", "Add side branch code");
+  const omittedCommit = git("rev-parse", "HEAD");
+  git("commit", "--allow-empty", "-m", "Advance side branch");
+  const sideTip = git("rev-parse", "HEAD");
+  git("switch", "--detach", head);
+  git("merge", "--no-edit", sideTip);
+  const revision = git("rev-parse", "HEAD");
+  const range = `${head}..${revision}`;
+  assert.ok(git("rev-list", range).split("\n").includes(omittedCommit));
+
+  git("fetch", "--depth=2", ".", "HEAD");
+  assert.equal(git("rev-parse", "--is-shallow-repository"), "true");
+  assert.equal(git("merge-base", "--all", head, revision), head);
+  assert.ok(!git("rev-list", range).split("\n").includes(omittedCommit));
+
+  const result = run("review", { baseRef: head, revision, response: autoCoverage });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /shallow repository.*fetch the full history or use a full checkout/i);
+  assert.throws(invocation, { code: "ENOENT" });
+});
+
 test("findings use a separate exit and follow-up records the fixed ID", (t) => {
   const { repo, commit, run } = fixture(t);
   const first = run("review", {
@@ -510,6 +537,55 @@ test("unsupported files report exact reasons while supported files and commits s
     invocations().flatMap(({ input }) => evidence(input).changedPaths),
     ["sample.js"],
   );
+});
+
+test("follow-up accepts whitespace-only paths in committed coverage", (t) => {
+  const { repo, git, run } = fixture(t);
+  const textPath = " ";
+  const binaryPath = "  ";
+  writeFileSync(join(repo, textPath), "reviewable text\n");
+  writeFileSync(join(repo, binaryPath), Buffer.from([0, 1, 2]));
+  git("add", "--", textPath, binaryPath);
+  git("commit", "-m", "Add whitespace-only filenames");
+
+  const options = {
+    revision: git("rev-parse", "HEAD"),
+    context: [textPath],
+    response: autoCoverage,
+  };
+  const first = run("review", options);
+  assert.equal(first.status, 4, first.stderr);
+  const report = JSON.parse(first.stdout);
+  assert.deepEqual(report.coverage.changedPaths, [textPath, binaryPath, "sample.js"]);
+  assert.deepEqual(report.coverage.reviewedPaths, [textPath, "sample.js"]);
+  assert.deepEqual(report.coverage.contextPaths, [textPath]);
+  assert.deepEqual(report.coverage.unreviewedPaths, [{ path: binaryPath, reason: "binary" }]);
+
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const followUp = run("review", { ...options, previous });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  const followUpReport = JSON.parse(followUp.stdout);
+  assert.equal(followUpReport.round, 2);
+  assert.deepEqual(followUpReport.coverage, report.coverage);
+});
+
+test("previous coverage rejects a traversal path even when its lists agree", (t) => {
+  const { repo, run } = fixture(t);
+  const first = run("review");
+  assert.equal(first.status, 0, first.stderr);
+  const forged = JSON.parse(first.stdout);
+  const traversal = "dir/../sample.js";
+  forged.coverage.changedPaths = [traversal];
+  forged.coverage.reviewedPaths = [traversal];
+  forged.coverage.partitions[0].paths = [traversal];
+  const previous = join(repo, "previous.json");
+  writeFileSync(previous, JSON.stringify(forged));
+
+  const rejected = run("review", { previous });
+  assert.equal(rejected.status, 3);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /previous report is not a completed report for this mode/);
 });
 
 test("partitioned follow-up keeps the previous ID on its changed path", (t) => {
