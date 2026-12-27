@@ -720,8 +720,7 @@ function samePaths(reported, expected) {
 function validPreviousCoverage(coverage, verdict, findings) {
   const sharedFields = ["changedPaths", "reviewedPaths", "contextPaths", "reviewedCommits"];
   const legacy = hasFields(coverage, sharedFields);
-  const safePaths = (values) =>
-    Array.isArray(values) && values.every((value) => boundedText(value, 4096));
+  const safePaths = (values) => Array.isArray(values) && values.every(repositoryPath);
   const safeCommits = (values) =>
     Array.isArray(values) &&
     values.every((value) => typeof value === "string" && objectId.test(value));
@@ -772,7 +771,7 @@ function validPreviousCoverage(coverage, verdict, findings) {
     !unreviewedPaths.every(
       (entry) =>
         hasFields(entry, ["path", "reason"]) &&
-        boundedText(entry.path, 4096) &&
+        repositoryPath(entry.path) &&
         unsupportedInputReasons.includes(entry.reason),
     ) ||
     !samePaths(coverage.changedPaths, [
@@ -1856,6 +1855,10 @@ async function main() {
   const { executable, childPath } = trustedTools(roots);
   const gitExe = executable("git");
   const git = (args, options) => runGit(gitExe, childPath, args, options);
+  requireCondition(
+    git(["rev-parse", "--is-shallow-repository"]).trim() === "false",
+    "this is a shallow repository. Fetch the full history or use a full checkout",
+  );
   const base = resolveCommit(git, baseRef);
   const head = resolveCommit(git, headRef);
   const mergeBase = git(["merge-base", "--all", base, head]).trim();

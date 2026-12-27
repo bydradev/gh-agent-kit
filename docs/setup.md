@@ -217,7 +217,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
 | `KIT_REVIEW_EFFORT` | unset on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit; a run that reaches it fails |
+| `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
@@ -226,7 +226,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_SECURITY_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_SECURITY_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for scan and verification |
 | `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_SECURITY_MAX_TURNS` | `80` | 1 to 500 | The turn limit of each of the two runs; a run that reaches it fails |
+| `KIT_SECURITY_MAX_TURNS` | `80` | 4 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The turn limit for each scan and verification run. |
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
@@ -295,11 +295,13 @@ OpenAI's [deployment checklist](https://developers.openai.com/api/docs/guides/de
 on the Responses API. Availability depends on the model and project.
 A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
-setting to check without printing the API error text. A turn allows a
-single tool request. Leave room for the final response and for reading
-large files in pages. The runner accepts up to 8 MiB per text file, 16 MiB
-per API request and 2 MiB per API response. A scan that cannot read all
-its inputs within those limits fails.
+setting to check without printing the API error text. Each turn allows a
+single tool request, except the last turn, which can only answer. The scan
+requires at least four turns so verification can read the file list, diff and
+candidates, then answer. Reading those inputs in pages or inspecting source
+files can require more turns. The runner accepts up to 8 MiB per text file,
+16 MiB per API request and 2 MiB per API response. A scan that cannot read
+all its inputs within those limits fails.
 
 Each job loads the runner from a single commit of the default branch. It runs outside
 the checkout and sends prompts and requested material to OpenAI. This
@@ -787,8 +789,10 @@ settings. Obtain the operator's approval to send the repository's inputs
 to the selected provider.
 
 After the setup above succeeds, change to the repository whose commits
-you want to review. Use the trusted launcher and Node path from the
-same shell, keeping the trusted PATH in effect.
+you want to review. The launcher requires full Git history to cover the
+entire commit-message range. In a shallow clone, run `git fetch --unshallow`
+before running either mode. Use the trusted launcher and Node path from
+the same shell, keeping the trusted PATH in effect.
 
 ```sh
 # Choose the review command for your configured credential.
@@ -937,12 +941,12 @@ $0.10. Check the Console's usage page for your own key after the first
 runs.
 
 The scanner runs once and starts a fresh verification run when there
-are candidates. One scan on Opus at the CLI's default effort
+are candidates. On Claude Code, one scan on Opus at the CLI's default effort
 that found nothing cost $0.36 in 8 turns (on the pull request that added the
-scan, 2026-10-23). The scan now defaults to `xhigh`, which reads and reasons
-more and so costs more per run; neither that nor the verification has been
-measured yet, so read each run's cost in its log, and set
-`KIT_SECURITY_EFFORT` lower to trade depth for cost.
+scan, 2026-10-23). The Anthropic scan now defaults to `xhigh`. Check CLI scan
+and verification costs in their logs, and check hosted OpenAI costs in your
+OpenAI project's usage dashboard. Set `KIT_SECURITY_EFFORT` lower to trade
+depth for cost.
 
 Models, effort and turn limits are the settings in step 3. Effort trades
 thoroughness for tokens within one model: a lower level costs less per run,
