@@ -16,6 +16,23 @@ import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
 
+const reviewWorkflow = readFileSync(
+  new URL("../.github/workflows/pr-review.yml", import.meta.url),
+  "utf8",
+);
+function hostedReviewPin(name) {
+  const block = reviewWorkflow.split(new RegExp(`^      - name: Install ${name}$`, "m"));
+  assert.equal(block.length, 2, `expected one hosted ${name} install step`);
+  const pin = /^          VERSION: (\d+\.\d+\.\d+)$/m.exec(block[1].split(/^      - /m)[0]);
+  assert.ok(pin, `expected a version in the hosted ${name} install step`);
+  return pin[1];
+}
+
+const versionReplies = {
+  claude: `${hostedReviewPin("Claude Code")} (Claude Code)`,
+  opencode: `opencode v${hostedReviewPin("OpenCode")}`,
+};
+
 function fixture(t, { scanRuleDirectory = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "kit-codex-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -81,7 +98,7 @@ const args = process.argv.slice(2);
 const read = (name) => fs.readFileSync(path.join(__dirname, name), "utf8");
 const scenario = JSON.parse(read("scenario.json"));
 const binary = path.basename(process.argv[1]);
-const versions = { claude: "2.1.352 (Claude Code)", opencode: "opencode v2.5.1" };
+const versions = ${JSON.stringify(versionReplies)};
 if (args[0] === "--version") {
   fs.writeFileSync(path.join(__dirname, "version-env.json"), JSON.stringify(Object.keys(process.env)));
   console.log(scenario.version ?? versions[binary]);
@@ -138,13 +155,28 @@ if (binary === "claude") {
   const stepEvent = (type, fields) => emit({
     type: type.replace("-", "_"), sessionID: "fixture", part: part(type, fields),
   });
+  const retries = (position) => {
+    for (const { position: at, fields } of scenario.retries ?? []) {
+      if (at !== position) continue;
+      emit({
+        type: "retry", timestamp: 3, sessionID: "fixture", messageID: "step",
+        attempt: 1, nextRetryAt: 2003,
+        error: { type: "provider.transport", message: "RAW_RETRY_DIAGNOSTIC" },
+        ...fields,
+      });
+    }
+  };
+  retries("before");
   stepEvent("step-start");
+  retries("started");
   if (scenario.tool) stepEvent("tool-use");
   if (diagnostic) emit({ type: "error", sessionID: "fixture", error: { message: diagnostic.message } });
   if (scenario.repeatStep) stepEvent("step-start");
   stepEvent("text", { id: "result", text });
   if (scenario.repeatText) stepEvent("text", { id: "another-result", text });
+  retries("text");
   if (!scenario.omitFinish) stepEvent("step-finish", { reason: scenario.truncate ? "length" : "stop" });
+  retries("finished");
 } else {
   emit({ type: "thread.started", thread_id: "fixture" });
   emit({ type: "turn.started" });
@@ -186,6 +218,7 @@ if (binary === "claude") {
       repeatText,
       truncate,
       omitFinish,
+      retries,
     } = options;
     for (const filename of ["invocation.json", "invocations.jsonl", "version-env.json"]) {
       rmSync(join(bin, filename), { force: true });
@@ -205,6 +238,7 @@ if (binary === "claude") {
         repeatText,
         truncate,
         omitFinish,
+        retries,
         response: response ?? {
           reviewedPaths: ["sample.js"],
           findings: [],
@@ -518,6 +552,41 @@ for (const [runner, key, model, effort, overrideModel] of [
     }
   });
 }
+
+test("OpenCode accepts recovered retries in the same review step without reporting their diagnostics", (t) => {
+  const { run } = fixture(t);
+  const options = { extraArgs: ["--runner", "opencode"], env: { OPENCODE_API_KEY: "fixture" } };
+  for (const retries of [
+    [{ position: "before" }],
+    [{ position: "started" }],
+    [{ position: "before" }, { position: "started", fields: { attempt: 2 } }],
+  ]) {
+    const result = run("review", { ...options, retries });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).verdict, "clean");
+    assert.doesNotMatch(result.stdout + result.stderr, /RAW_RETRY_DIAGNOSTIC/);
+  }
+
+  for (const failure of [
+    { retries: [{ position: "before", fields: { messageID: "other" } }] },
+    { retries: [{ position: "started", fields: { sessionID: "other" } }] },
+    { retries: [{ position: "started", fields: { error: "RAW_RETRY_DIAGNOSTIC" } }] },
+    { retries: [{ position: "started", fields: { attempt: 0 } }] },
+    { retries: [{ position: "started", fields: { nextRetryAt: null } }] },
+    { retries: [{ position: "text" }] },
+    { retries: [{ position: "finished" }] },
+    { retries: [{ position: "started" }], omitFinish: true },
+    {
+      retries: [{ position: "started" }],
+      diagnostic: { source: "jsonl", message: "RAW_FINAL_ERROR" },
+    },
+  ]) {
+    const result = run("review", { ...options, ...failure });
+    assert.equal(result.status, 3, JSON.stringify(failure));
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /RAW_RETRY_DIAGNOSTIC|RAW_FINAL_ERROR/);
+  }
+});
 
 test("explicit Codex selection accepts runnerless reports and preserves their format", (t) => {
   const { root, run } = fixture(t);

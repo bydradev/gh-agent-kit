@@ -1152,25 +1152,55 @@ function claudeMessage(output) {
 
 function opencodeMessage(output) {
   let session;
-  let step;
+  let message;
+  let started = false;
   let textId;
   let text = "";
   let completed = false;
   for (const line of output.trimEnd().split("\n")) {
     const event = decodeJson(line, "OpenCode emitted invalid JSONL");
     const part = event?.part;
-    if (
-      step === undefined &&
-      event?.type === "step_start" &&
-      typeof event.sessionID === "string" &&
-      event.sessionID &&
-      typeof part?.messageID === "string" &&
-      part.messageID &&
-      part.type === "step-start"
-    ) {
-      session = event.sessionID;
-      step = part.messageID;
-    } else if (step !== undefined && event?.sessionID === session && part?.messageID === step) {
+    const retry = event?.type === "retry";
+    const messageId = retry ? event.messageID : part?.messageID;
+    requireCondition(
+      typeof event?.sessionID === "string" &&
+        event.sessionID &&
+        typeof messageId === "string" &&
+        messageId &&
+        (session === undefined || event.sessionID === session) &&
+        (message === undefined || messageId === message),
+      "OpenCode emitted an event outside the review step",
+    );
+    session = event.sessionID;
+    message = messageId;
+    if (retry) {
+      // v2.5.1 can report a retried attempt before step_start appears.
+      // It emits at most one step_start for this assistant message.
+      requireCondition(
+        textId === undefined &&
+          !completed &&
+          hasFields(event, [
+            "type",
+            "timestamp",
+            "sessionID",
+            "messageID",
+            "attempt",
+            "nextRetryAt",
+            "error",
+          ]) &&
+          Number.isSafeInteger(event.timestamp) &&
+          event.timestamp >= 0 &&
+          Number.isSafeInteger(event.attempt) &&
+          event.attempt > 0 &&
+          Number.isSafeInteger(event.nextRetryAt) &&
+          event.nextRetryAt >= 0 &&
+          typeof event.error?.type === "string" &&
+          typeof event.error.message === "string",
+        "OpenCode emitted an invalid or late retry event",
+      );
+    } else if (!started && event.type === "step_start" && part?.type === "step-start") {
+      started = true;
+    } else if (started) {
       if (
         event.type === "text" &&
         part.type === "text" &&

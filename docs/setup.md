@@ -2376,6 +2376,14 @@ Dependabot keeps each release's pins current.
 
 ## The pinned CLI
 
+When updating either Claude Code or OpenCode, change its native pre-PR
+version pin in `.github/scripts/codex-review-local.mjs` and the version in
+the [local pre-PR guide](#local-pre-pr-review-and-scan) in the same PR as
+the workflow pins. Run `tests/codex-review-local.test.mjs` to check the
+launcher against the versions in `pr-review.yml`. The local security scan
+reads its pins from `security-scan.yml`. Update its fixtures in
+`tests/security-scan-local.test.mjs`.
+
 The *Install Claude Code* step in the review, scan and triage workflows
 downloads one release of Claude Code from Anthropic's release bucket and
 checks its SHA-256 against the value in the step. The value comes from that release's
@@ -2403,8 +2411,9 @@ gpg --status-fd 1 --verify manifest.json.sig manifest.json \
 jq -r '.platforms["linux-x64"].checksum' manifest.json
 ```
 
-Then change `VERSION` and `SHA256` in the three workflows in one pull
-request.
+Then change `VERSION` and `SHA256` in the three *Install Claude Code*
+steps. Recheck the CLI's tool restrictions against the new release, both
+locally and in the workflows.
 
 The *Install OpenCode* step in the review, scan and triage workflows, used
 only on the `opencode` runner (the default on `opencode-go`), downloads one
@@ -2420,8 +2429,7 @@ curl -fsSLO "https://github.com/anomalyco/opencode/releases/download/v$v/opencod
 tar -xzf opencode-linux-x64.tar.gz opencode && sha256sum opencode
 ```
 
-Then change `VERSION` and `SHA256` in the three *Install OpenCode* steps in
-one pull request, and update the version named in `docs/setup.md` and the
-test fixtures (`tests/helpers/opencode.mjs`, `tests/security-scan-local.test.mjs`).
-The binary's version check, the v2 config keys and the `run --standalone`
-CLI use should be rechecked against the new release (above).
+Then change `VERSION` and `SHA256` in the three *Install OpenCode* steps,
+and update the version in the [OpenCode CLI guide](#opencode-cli) and the
+fixtures in `tests/helpers/opencode.mjs`. Recheck the binary's version
+output, the v2 config keys and `run --standalone` against the new release.
