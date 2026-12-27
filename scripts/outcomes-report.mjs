@@ -210,6 +210,8 @@ export const isFindingsTitle = (t) =>
   new RegExp(String.raw`^(?:(?:new|blocking|non-blocking)\s+)?findings(?:\s+in\s+this\s+round)?${TITLE_END}$`, "i").test(t.trim());
 export const isEarlierTitle = (t) => new RegExp(String.raw`^earlier\s+findings${TITLE_END}$`, "i").test(t.trim());
 
+export const MODEL_RUNNERS = ["Claude Code", "OpenCode", "OpenAI Responses"];
+
 // A review report, or null when the body is not one.
 export function parseReport(body) {
   const text = String(body ?? "").replace(/\r\n?/g, "\n");
@@ -221,15 +223,11 @@ export function parseReport(body) {
   const verdict = head[3] ? head[3].replace(/[*_`]/g, "").trim() : null;
   const reviewerLine = /^\s*(?:[-*]\s+)?(?:\*\*)?Reviewer(?:\*\*)?:(?:\*\*)?\s*(.+)$/im.exec(text);
   // Some reports name the reviewer on a bare line, without "Reviewer:".
-  const bareLine = /^\s*((?:OpenCode|Claude Code) \(.+\))\s*$/m.exec(text);
+  const bareLine = new RegExp(String.raw`^\s*((?:${MODEL_RUNNERS.join("|")}) \(.+\))\s*$`, "m").exec(text);
   const reviewer = reviewerLine ? reviewerLine[1].trim() : bareLine ? bareLine[1] : null;
-  const runner = !reviewer
-    ? null
-    : /^OpenCode\b/i.test(reviewer)
-      ? "OpenCode"
-      : /^Claude Code\b/i.test(reviewer)
-        ? "Claude Code"
-        : "other";
+  const runner = reviewer
+    ? MODEL_RUNNERS.find((name) => new RegExp(String.raw`^${name}\b`, "i").test(reviewer)) ?? "other"
+    : null;
   const headLine = /^Head reviewed:\s*([0-9a-f]{40})\s*$/im.exec(text);
 
   const findings = new Map();

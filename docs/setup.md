@@ -13,7 +13,8 @@ Setting up takes five steps:
 4. [Merge the install pull request](#4-merge-the-install-pull-request)
 5. [Check the first runs](#5-check-the-first-runs)
 
-The rest is reference: [Costs](#costs), [OpenCode Go](#opencode-go),
+See also [Hosted OpenAI](#hosted-openai), [Local pre-PR review and scan with Codex](#local-pre-pr-review-and-scan-with-codex),
+[Costs](#costs), [OpenCode Go](#opencode-go),
 [What each run may do](#what-each-run-may-do), [The verdict
 check](#the-verdict-check), [The scan's instructions
 file](#the-scans-instructions-file), [The lock file](#the-lock-file),
@@ -189,7 +190,8 @@ secrets: the file holds settings only.
 
 | Name | Kind | Value | Effect |
 | --- | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | Secret | An Anthropic Console API key | The review, scan and triage workflows need it once turned on (not when their provider is `opencode-go`); without it a run fails before the model starts, naming the missing secret |
+| `ANTHROPIC_API_KEY` | Secret | An Anthropic Console API key | Required for enabled workflows using the default `anthropic` provider |
+| `OPENAI_API_KEY` | Secret | An OpenAI API key | Required for enabled workflows using [`openai`](#hosted-openai) |
 | `KIT_REVIEW_MODE` | Setting | `push`, `open`, `off` or unset | `push`: review every push; `open`: review once when a pull request opens or leaves draft; `off` or unset: off |
 | `KIT_SECURITY_SCAN` | Setting | `push`, `open`, `off` or unset | Same modes for the security scan |
 | `KIT_ISSUE_TRIAGE` | Setting | `on`, `off` or unset | `on`: triage issues and run the weekly sweep; `off` or unset: off |
@@ -210,27 +212,27 @@ case: an `OFF` switch skips the workflow rather than failing.)
 
 | Setting | Default | Range | Effect |
 | --- | --- | --- | --- |
-| `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic` or `opencode-go` | Where the reviewer's model runs: the Anthropic API on `ANTHROPIC_API_KEY`, or [OpenCode Go](#opencode-go) on `OPENCODE_API_KEY` |
-| `KIT_REVIEW_RUNNER` | `opencode` on `opencode-go`, else `claude-code` | `claude-code`, or `opencode` with `KIT_REVIEW_PROVIDER=opencode-go` | The program that runs the review: [OpenCode's CLI](#opencode-cli) or Claude Code. `claude-code` on `opencode-go` works but is not recommended ([OpenCode Go](#opencode-go)), and the run warns |
-| `KIT_REVIEW_MODEL` | `claude-opus-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The reviewer's model |
-| `KIT_REVIEW_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The reviewer's effort level, passed as `--effort` to Claude Code or as the `#variant` of OpenCode's `--model` id; unset passes none, so the CLI's default for the model applies ([OpenCode CLI](#opencode-cli)) |
+| `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for review |
+| `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
+| `KIT_REVIEW_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
+| `KIT_REVIEW_EFFORT` | unset on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit; a run that reaches it fails |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
 | `KIT_REVIEW_SKILLS` | unset (none) | skill names joined by commas, with no spaces, such as `acme-code-review,acme-api-rules` | The repository's own review skills, each a directory under `.agents/skills/`, which the review reads from the base branch ([Repository review skills](#repository-review-skills)) |
-| `KIT_SECURITY_PROVIDER` | `anthropic` | `anthropic` or `opencode-go` | Where the scanner's model runs, the same way as `KIT_REVIEW_PROVIDER` |
-| `KIT_SECURITY_RUNNER` | `opencode` on `opencode-go`, else `claude-code` | `claude-code`, or `opencode` with `KIT_SECURITY_PROVIDER=opencode-go` | The program that runs the scan and its verification, the same way as `KIT_REVIEW_RUNNER` |
-| `KIT_SECURITY_MODEL` | `claude-opus-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The scanner's model, for the scan and its verification |
-| `KIT_SECURITY_EFFORT` | `xhigh`, or unset on `opencode-go` | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The scanner's effort level, for the scan and its verification, passed on as for the reviewer; on `opencode-go` unset passes none |
+| `KIT_SECURITY_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for scan and verification |
+| `KIT_SECURITY_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
+| `KIT_SECURITY_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for scan and verification |
+| `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_SECURITY_MAX_TURNS` | `80` | 1 to 500 | The turn limit of each of the two runs; a run that reaches it fails |
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
-| `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic` or `opencode-go` | Where the triage model runs, the same way as `KIT_REVIEW_PROVIDER` |
-| `KIT_TRIAGE_RUNNER` | `opencode` on `opencode-go`, else `claude-code` | `claude-code`, or `opencode` with `KIT_TRIAGE_PROVIDER=opencode-go` | The program that runs triage, the same way as `KIT_REVIEW_RUNNER` |
-| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5`, or `deepseek-v4.1-flash` on `opencode-go` | a `claude-` model name, or on `opencode-go` a Go model id | The triage model, for single issues and the sweep |
-| `KIT_TRIAGE_EFFORT` | unset | `low`, `medium`, `high`, `xhigh` or `max`; on the `opencode` runner, one the model offers as a variant | The triage effort level, the same way |
+| `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for triage and sweep |
+| `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
+| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
+| `KIT_TRIAGE_EFFORT` | unset on Anthropic, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
@@ -241,29 +243,77 @@ could be read in part.
 
 ### Keys, providers and runners
 
-The review, the scan and triage each have their own provider setting,
-which says where the model runs: `anthropic` (the default) on the
-`ANTHROPIC_API_KEY` secret, or `opencode-go` on the `OPENCODE_API_KEY`
-secret. Each also has a runner setting, the program that runs the model,
-which follows the provider unless it is set: OpenCode's CLI on
-`opencode-go` and Claude Code on `anthropic`, the only provider Claude Code
-runs here. The secrets never choose: each workflow uses only the secret its
-provider names, so both secrets can be set at once, and with both set and
-no settings everything runs on the Anthropic API. The rows assume the
-workflow is turned on (`KIT_REVIEW_MODE`, `KIT_SECURITY_SCAN` or
-`KIT_ISSUE_TRIAGE`).
+Choose a provider separately for each enabled workflow. Leave its runner
+unset to use the default below. Adding a secret alone never selects a
+provider. An incompatible runner or missing selected secret fails the run.
 
-| Secret | Provider and runner settings | What runs |
-| --- | --- | --- |
-| `ANTHROPIC_API_KEY`, with or without `OPENCODE_API_KEY` | unset (the defaults) | Claude Code on the Anthropic API: the review on `claude-opus-5-5` and triage on `claude-sonnet-5-5`, both at Claude Code's default effort, `medium`, and the scan on `claude-opus-5-5` at `xhigh` |
-| `OPENCODE_API_KEY` only | unset (the defaults) | Nothing: the provider is still `anthropic`, so each run fails for want of `ANTHROPIC_API_KEY` |
-| `OPENCODE_API_KEY` | the workflow's provider (`KIT_REVIEW_PROVIDER`, `KIT_SECURITY_PROVIDER` or `KIT_TRIAGE_PROVIDER`) set to `opencode-go`, its runner unset | The workflow in [OpenCode's CLI](#opencode-cli) on [OpenCode Go](#opencode-go), on `deepseek-v4.1-flash` unless the workflow's model setting names another Go model the pinned release lists; the scan's `xhigh` default does not apply, and an effort setting must be one of the model's variants |
-| `OPENCODE_API_KEY` | the provider set to `opencode-go` and the runner (`KIT_REVIEW_RUNNER`, `KIT_SECURITY_RUNNER` or `KIT_TRIAGE_RUNNER`) to `claude-code` | Claude Code on Go's Anthropic-style endpoint, which the kit does not recommend ([OpenCode Go](#opencode-go)); the settings step warns. Only Go models served on that endpoint work, and effort works as that section says |
-| either | the runner set to `opencode` with the provider unset or `anthropic` | Nothing: the settings step refuses it and names both settings |
+| Provider | Required Actions secret | Default runner | Other supported runner |
+| --- | --- | --- | --- |
+| `anthropic` (default) | `ANTHROPIC_API_KEY` | `claude-code` | None |
+| `opencode-go` | `OPENCODE_API_KEY` | [`opencode`](#opencode-cli) | `claude-code` on Go's Anthropic endpoint, [with limitations](#opencode-go) and a warning |
+| `openai` | `OPENAI_API_KEY` | `codex` (OpenAI Responses API) | None |
 
 Create the Anthropic key in the Anthropic Console under the organisation
 whose credit should pay for the runs, with one key per repository, so
 spend shows per repository and a leaked key revokes one place.
+
+### Hosted OpenAI
+
+Install the kit update on the default branch before enabling OpenAI.
+The OpenAI scanner also requires a regular
+`.agents/skills/github-security-scan/SKILL.md` on the PR base branch.
+Add `OPENAI_API_KEY` as an Actions secret. Set only the workflows you
+want to move. For example, for a repository that already runs all three
+workflows, the following settings select OpenAI for review and scan,
+and keep triage on OpenCode Go.
+
+```yaml
+KIT_REVIEW_PROVIDER: openai
+KIT_REVIEW_RUNNER: codex
+KIT_REVIEW_MODEL: gpt-6.2-sol
+KIT_REVIEW_EFFORT: xhigh
+KIT_SECURITY_PROVIDER: openai
+KIT_SECURITY_EFFORT: xhigh
+KIT_TRIAGE_PROVIDER: opencode-go
+```
+
+Existing repository variables override the file. Clear old runner, model
+and effort overrides or choose compatible replacements when switching.
+To use OpenAI for triage too, set `KIT_TRIAGE_PROVIDER` to `openai`.
+Its default effort is `low`. Each workflow keeps its own enable switch,
+turn limit and job timeout. To switch back, restore its prior settings.
+
+The hosted `codex` runner calls the OpenAI Responses API directly.
+It does not install the Codex CLI or use a local sign-in. Choose a model
+your project can access that supports reasoning effort, function calls
+and, for scanning, structured output. Model IDs are at most 100 lowercase
+letters and digits with single internal dots, hyphens or underscores.
+The kit checks the ID syntax and accepts the five hosted effort levels above.
+OpenAI's [deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist)
+(checked 2026-12-27) lists those levels for [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+on the Responses API. Availability depends on the model and project.
+A rejected selection fails without changing models. For
+recognized model, effort or capability errors, the runner identifies the
+setting to check without printing the API error text. A turn allows a
+single tool request. Leave room for the final response and for reading
+large files in pages. The runner accepts up to 8 MiB per text file, 16 MiB
+per API request and 2 MiB per API response. A scan that cannot read all
+its inputs within those limits fails.
+
+Each job loads the runner from a single commit of the default branch. It runs outside
+the checkout and sends prompts and requested material to OpenAI. This
+can include source, diffs, guidance and issue or PR text. Obtain the
+operator's approval for the repository, data and purpose first.
+The runner sets `store: false` and carries the conversation between calls
+in memory. Only the model step receives the OpenAI key. The kit checks
+tool requests and gives review and triage only their existing GitHub
+tools through the MCP server. The scanner has no GitHub tools. Verification
+starts a new conversation. A local Codex report is never a hosted receipt.
+
+OpenAI references checked on 2026-12-27 include
+[function calling](https://developers.openai.com/api/docs/guides/function-calling),
+[reasoning](https://developers.openai.com/api/docs/guides/reasoning) and
+[structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
 
 ### The settings file
 
@@ -326,8 +376,8 @@ KIT_REVIEW_SKILLS: acme-code-review
   everything the skill relies on inside it: a file it points to elsewhere
   is still the pull request's copy. The base's `.gitattributes` apply to the
   restored files, not the pull request's, and a `CLAUDE.md` in a restored
-  directory is removed like any other. Claude Code and OpenCode's CLI both
-  read that checkout. Both prompts list the restored repository review skills
+  directory is removed like any other. All three runners read that checkout.
+  Their prompts list the restored repository review skills
   with a regular `SKILL.md`. Under *Limits*, the report names each
   unlisted repository skill in `## Project specifics` and any first-adoption
   fallback. The reviewer uses `show` for references outside the restored
@@ -467,15 +517,35 @@ before the merge starts nothing.
   not inspect, when the scan itself finished (marked unverified when the
   verification did not).
 
-Each run's log ends with the result: subtype, turns, cost in dollars (the
-review's and the scan's also token counts: input, cache read, cache write,
-output), any errors and the model's last message, so a failed run says why.
+Claude Code and OpenCode log cost and token counts. Claude Code runs
+and OpenCode scans show the result subtype and turn count. OpenCode
+review and triage show the step count and why the last step ended.
+Both runners can show errors and an excerpt of the last message.
+The scan applies the base branch's [public-content check](#public-repository-content),
+when present, before printing this text. Review and triage withhold it
+when the check closes the run over a private repository name.
+
+Hosted OpenAI uses the workflow step status and reports failures with
+an annotation and a sanitized diagnostic when available. Its runner
+omits result summaries, cost and token counts, raw API errors and the
+model's last message from the log.
 
 While the security scan's model runs, its step also prints a progress line
 a minute, so that a run its time limit cancels still shows how far it got
 ([The security scan](#the-security-scan)).
 
 ### When a model run fails
+
+On OpenAI the kit retries a transient Responses request at most once
+per run, within the time budget. It resends the same input and tool
+results without repeating completed tool calls. It respects
+`x-should-retry: false` and treats exhausted credit or spending limits
+as a billing failure, even on HTTP 429. See OpenAI's
+[error codes](https://developers.openai.com/api/docs/guides/error-codes)
+(checked 2026-12-27). Invalid credentials, unsupported settings, refusals
+and malformed results fail the run.
+Reaching the turn limit with a tool call outstanding also fails it.
+The runner reports the error class without logging raw API responses.
 
 A run that reached the model and failed ends its step with one annotation,
 which names the cause as one of these classes, after `cause:`. The
@@ -490,7 +560,7 @@ the MCP server closed on a private repository name.
 | --- | --- |
 | capacity refusal | Go turned the request away as at capacity (`ttft_admission_refused`) |
 | provider overload or server error | an overload, a server error (5xx), a dropped connection, or the provider's own timeout (408 included) |
-| rate limit | a rate limit (429) whose message does not say plainly that an allowance is used up, a quota's words included |
+| rate limit | a rate limit (429) without evidence of an exhausted allowance. OpenAI uses the structured error code and type. |
 | key or credit | a refused key (401, 403), no credit (402), a used-up balance or usage allowance (a 429 included) or a provider's authentication error |
 | turn limit | the run used every turn or step it may (`KIT_*_MAX_TURNS`) |
 | time budget | the workflow's own stop: a carry-on's wait no longer fit in the job's time limit, or the review's second ask for its report ran past it |
@@ -669,6 +739,159 @@ for its own runs, and it does not run until it is merged. It has no
 setting: to turn it off, disable the workflow in the repository's Actions
 tab.
 
+## Local pre-PR review and scan with Codex
+
+Run a trusted copy of `.github/scripts/codex-review-local.mjs` from
+outside the repository under review. Start in a trusted kit checkout
+with a trusted PATH and set `kit_ref` to the verified kit tag or commit
+used for your install. Prepare the launcher and private report directory
+before moving to the reviewed repository:
+
+```sh
+kit_commit=$(git --no-replace-objects rev-parse --verify --end-of-options "${kit_ref:?set kit_ref to the verified kit tag or commit}^{commit}") &&
+review_dir=$(mktemp -d) &&
+node_bin=$(command -v node) &&
+test "${node_bin#/}" != "$node_bin" &&
+reviewer="$review_dir/codex-review-local.mjs" &&
+git --no-replace-objects show "${kit_commit}:.github/scripts/codex-review-local.mjs" > "$reviewer" &&
+test -s "$reviewer"
+```
+
+On macOS or Linux, use Node, Git 2.45 or later and an authenticated
+Codex CLI. The commands were checked with Codex CLI 0.180.0 on 2026-12-27. Sign in to Codex first
+with an account that can use the selected model, or supply `CODEX_API_KEY` to the
+command's environment. The key uses a temporary Codex home. To use
+saved sign-in, the selected `CODEX_HOME` must be outside the checkout
+and contain no global `AGENTS.md` or `AGENTS.override.md`. A separate
+authenticated Codex home lets you keep your normal global guidance.
+Both modes default to `gpt-6.2-sol` at `xhigh` effort. Add `--model <id>`
+or `--effort <level>` to either command to override that choice, for
+example `--model gpt-6.2-sol --effort high`. The model ID syntax matches
+[hosted OpenAI](#hosted-openai). In addition to the hosted effort levels,
+local commands accept `ultra` when the installed CLI and model support it.
+Confirm your CLI and account support the combination. Scan verification
+uses the same selection. Local runs ignore hosted provider settings.
+The operator must authorize sending the repository's inputs to OpenAI.
+
+After the setup above succeeds, change to the repository whose commits
+you want to review. Use the trusted launcher and Node path from the
+same shell, keeping the trusted PATH in effect:
+
+```sh
+"$node_bin" "$reviewer" review --base origin/main --head HEAD > "$review_dir/review-1.json"
+"$node_bin" "$reviewer" scan --base origin/main --head HEAD > "$review_dir/scan-1.json"
+```
+
+Check each exit status separately.
+
+| Exit | Meaning | Next step |
+| --- | --- | --- |
+| 0 | Clean for the supplied committed material | Check the independent review and other repository gates. |
+| 2 | Findings | Trace each finding, fix or refute it with evidence and repeat. |
+| 3 | Incomplete or failed | Resolve the diagnostic and rerun. Never substitute another review for a failed native check. |
+| 4 | Partial coverage | Address any findings and complete the supplemental review below. A partial report alone never clears the gate. |
+
+The command reports missing evidence and common CLI, authentication and
+service failures on stderr without echoing raw provider output.
+Each completed report includes the mode, resolved commit IDs,
+model, effort, round, covered files and findings. A follow-up requires
+the same model, effort, resolved base and merge base. If any change, start a
+new round and reassess earlier findings using the new committed
+evidence. After committing fixes, rerun the applicable mode with
+`--previous "$review_dir/review-1.json"` (or the previous scan report for
+`scan`) and redirect to a new file. Each round rechecks the committed change.
+Repeat local Codex rounds as needed.
+Count only hosted review rounds toward the three-round escalation rule in
+[the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
+Remove the private reports and launcher when finished.
+
+Add `--context <repo-relative-path>` for each supporting file the
+reviewer needs, such as an unchanged caller, test or configuration
+file. The command reads these files from the reviewed head and lists
+them in the report. If essential context is missing, the run is
+incomplete. Files added with `--context` are head evidence only.
+
+Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
+setting. Hosted overrides do not apply locally. The runner also follows
+local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
+base `AGENTS.md` files under *Project specifics*. It recognizes inline links
+with optional titles and full, collapsed or shortcut reference links with
+a destination defined on one line elsewhere in the same file. It ignores
+links inside code spans and top-level fenced code blocks. Register required
+skills expressed in any other form in the committed base
+`KIT_REVIEW_SKILLS` for review, or supply each trusted path with
+`--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.
+Check the list before running. Each selected skill includes its nonempty
+committed text references within that directory. A missing or empty
+required skill blocks completion.
+
+The native review covers committed material. Give the independent
+fresh-eyes reviewer the operator request, issue criteria, proposed PR
+text, validation results and all outstanding findings. Require that
+reviewer to check the complete change against this evidence before
+opening the PR. Run the repository's publication checks separately,
+including any checks of intermediate commits. A final patch omits lines
+added in one commit and removed in a later one.
+
+When the scan finds candidates, a separate Codex session checks them
+against the same committed evidence. Inspect the retained findings and
+the reasons for exclusions. Incomplete verification blocks the scan.
+
+#### Supplemental coverage
+
+The runner splits large changes by path to keep each prompt within
+256 KiB, reserving 42 KiB for verification in scan mode. It checks the
+supported portions and lists any omitted evidence in `coverage` under
+`unreviewedPaths`, `unreviewedCommits` and `unreviewedPriorFindings`.
+Examples include binary assets, submodules and oversized individual
+patches. Multiple partitions always require a cross-partition review,
+even if every path was reviewed. If a partition needs evidence from a
+changed file outside it, the report's `limits` name the path and the
+partition that needs it, numbered from one. Check those dependencies in
+supplemental review. Missing evidence outside the change or an unverified
+scan candidate still blocks completion.
+
+The runner limits a change to 2,048 paths and 32 partitions. Git's
+change inventory, commit log and each JSON report are individually
+limited to 2 MiB. Exceeding these limits stops the run with exit 3.
+Split the change and rerun.
+
+For exit 4, use the report's base and head commits for all remaining work.
+
+1. Assign separate read-only reviewers for kit review and scan,
+   independent of fresh-eyes review. Apply the trusted base criteria to
+   every uncovered path, commit message and outstanding finding. Check
+   interactions across partitions and with the rest of the change.
+2. Verify scan candidates independently. Complete applicable checks such
+   as visual and privacy review of screenshots.
+3. Record the revisions, coverage, findings and evidence alongside the
+   native reports. Require complete, clean combined coverage. If any
+   part cannot be verified, stop and report the blocker.
+
+#### Data and access
+
+The command supplies the committed patch, selected supporting files,
+applicable base guidance, including the full applicable base
+`AGENTS.md` files, and earlier findings to Codex. Review also sends commit messages and trailers in the selected range.
+The patch can contain removed material. Review these inputs for sensitive data before
+running and use a trusted Codex installation, credential store and
+host configuration.
+The invocation uses a scratch working directory, read-only shell
+sandbox, ephemeral sessions and disabled user config, web search, hooks,
+shell tools and connectors. Host-level Codex policy can still apply.
+
+The commands produce local reports and have no GitHub posting step.
+Keep scan findings private. Required hosted checks still apply and a
+Codex result cannot serve as a hosted scan stand-in. Use the existing
+[stand-in procedure](#the-local-security-scan) for that purpose.
+
+Codex references checked on 2026-12-27:
+[non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[CLI flags](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-exec)
+and [models](https://learn.chatgpt.com/docs/models?surface=cli). Git's
+local-object and committed-attribute options are documented in
+[Git 2.45](https://git-scm.com/docs/git/2.45.0).
+
 ## Costs
 
 Observed on a small Next.js repository with Opus for review and Sonnet for
@@ -677,8 +900,8 @@ follow-up review of a further push $0.30 to $0.60, and a triage run about
 $0.10. Check the Console's usage page for your own key after the first
 runs.
 
-The security scan is two runs of the CLI, the scan and, when it found
-candidates, their verification. One scan on Opus at the CLI's default effort
+The scanner runs once and starts a fresh verification run when there
+are candidates. One scan on Opus at the CLI's default effort
 that found nothing cost $0.36 in 8 turns (on the pull request that added the
 scan, 2026-10-23). The scan now defaults to `xhigh`, which reads and reasons
 more and so costs more per run; neither that nor the verification has been
@@ -817,7 +1040,7 @@ What to know first (read 2026-10-23 unless a date is given):
   the Anthropic API; for DeepSeek V4.1 Flash it makes no reliable
   difference. (Tested on 2026-10-27 through Go with the pinned CLI, one
   turn and no tools, on a counting problem that needs reasoning.)
-- The scan's `xhigh` default applies only on the Anthropic API: on Go the
+- The scan defaults to `xhigh` on Anthropic and OpenAI. On Go the
   scan runs at the CLI's default unless `KIT_SECURITY_EFFORT` is set.
   OpenCode's CLI sends no effort level unless one is set, so DeepSeek's
   own default, `high`, applies ([OpenCode CLI](#opencode-cli)).
@@ -1028,8 +1251,8 @@ date is given):
   keeps no session to resume: a run there that ends without its report
   fails at the report check.
 - The review's prompt says it runs in OpenCode's CLI, so the report's
-  *Reviewer* line names OpenCode; a later round finds earlier reports by
-  either runner.
+  *Reviewer* line names OpenCode. Later rounds recognise reports from
+  Claude Code, OpenCode and OpenAI Responses.
 - The run log's `cost_usd (Go prices)` and `tokens` lines are OpenCode's
   own figures. On OpenCode Go with 2.5.1 the cost is `0` within Go's
   limits: Go reports what it charged to the balance, which is 0 there
@@ -1164,7 +1387,7 @@ code yourself before you mark the issue
 
 ### The security scan
 
-The security scan needs no MCP server: the workflow writes the pull
+The security scan needs no MCP server. In each run, the workflow writes the pull
 request's diff (`git diff` with the base's `.gitattributes`, so a head that
 marks its own files `-diff` cannot hide their content) and changed-file list
 to a directory outside the checkout, and the model reads those and the
@@ -1173,10 +1396,13 @@ places, and in `.git`, `/proc` and `/dev`, denied (in OpenCode's CLI, by
 its permissions and by moving `.git` out of the checkout for the two
 runs: [OpenCode CLI](#opencode-cli)). It never sees a GitHub
 token, the pull request's conversation or its title and body. Its answer is
-structured output against a schema the workflow wrote; a second run in a
+structured output against a schema the workflow wrote. A second run in a
 fresh session judges each candidate against the code, and only the
 candidates it keeps (or gives no verdict on, marked unverified) are posted.
-The workflow posts them on the job token, every field the model wrote shown
+On OpenAI the runner also checks complete reads of the phase inputs and
+the count of reviewed text changes. Verification must cover every candidate
+exactly once. An incomplete answer fails the step.
+The workflow posts findings on the job token, every field the model wrote shown
 as plain text, so a finding cannot mention anyone, link, or add markup. On
 a public repository that ships a public-content check, a finding the check
 finds something in is withheld instead, and so is the model's text in the
@@ -1245,6 +1471,9 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   `cli_attempt_max` is the highest attempt seen at a progress line, so a
   retry that was followed by another event before the line was sampled is
   not seen.
+- On OpenAI, the runner handles retries internally. The reporter shows
+  the phase, source and elapsed times. Retry counts, wait time, wrapper
+  state and model activity are `unknown`.
 - On Claude Code, which shows nothing until its run is over, `turns`,
   `since_event`, `model_progress` and the three `cli_` fields are
   `unknown`. On OpenCode before the event file holds an event, `turns`,
@@ -1283,6 +1512,10 @@ stderr), held to the base's public-content check as on an error, so a
 cancelled run shows whether the request was waiting, retrying or stalled.
 
 ### The local security scan
+
+When the hosted scanner uses OpenAI, there is no eligible local stand-in.
+Use [local Codex](#local-pre-pr-review-and-scan-with-codex) for pre-PR
+checks and resolve any hosted failure in Actions.
 
 **Arrived from an older installed block?** Before using these instructions,
 check `kit-manifest.txt` at the kit `ref` recorded in the target's
@@ -1685,10 +1918,14 @@ The workflows also:
   ([Repository review skills](#repository-review-skills)), every
   `AGENTS.md`, the scan's instructions file and the server from the
   base branch, so a pull request cannot change the instructions that
-  review it. A file the base lacks keeps the pull request's copy (on the
-  pull request that first installs the kit, the kit's own skills and
-  server), except an `AGENTS.md` or the instructions file, which is
-  removed. The reviewer runs with `--restricted`, which loads no project
+  review it. The review uses the pull request's copy of a missing skill
+  or server, as it does on first install. Claude Code and OpenCode use
+  the pull request's copy of a missing scan skill. Hosted OpenAI scanning
+  requires `.agents/skills/github-security-scan/SKILL.md` as a regular
+  file on the base branch, including on first install. The [hosted
+  OpenAI runner](#hosted-openai) always comes from the default branch.
+  An `AGENTS.md` or scan instructions file the base lacks is removed.
+  Claude Code reviews run with `--restricted`, which loads no project
   memory, and as a second guard every `CLAUDE.md` and `CLAUDE.local.md` in
   the checkout is removed before the reviewer starts, so no file a `CLAUDE.md` imports is read
   from the head; every symlink is removed too, so a link the head commits
@@ -1698,7 +1935,7 @@ The workflows also:
   `--strict-mcp-config`; on the `opencode` runner, remove the checkout's
   `.opencode`, `opencode.json` and `opencode.jsonc` too and give OpenCode's
   CLI its whole configuration inline ([OpenCode CLI](#opencode-cli));
-- remove every symlink from triage's checkout too, on either runner,
+- remove every symlink from triage's checkout on all runners,
   before the model starts. Triage checks out the branch it runs on, which
   takes write access to change, so this is defence in depth: a link there
   cannot lead the bot's reads to a runner file, such as the token file,
@@ -1784,15 +2021,16 @@ unchecked.
   cannot run, runs past 30 seconds or does not finish withholds every
   finding, with a warning in the run's log. The scan's count still
   includes withheld findings. The scan's log is held to the same check.
-  In the scan's and the verification's summaries, the model's last
-  message and the run's errors (and on an error OpenCode's log)
-  wait in the run steps and are printed by the step after each run once
-  the check passes them; the run's outcome, turns, cost and tokens are
-  printed at once. The excerpt of an answer that fails the schema and the
-  candidates the verification dropped are printed only when the check
-  passes them. Otherwise the log says the text is withheld and, when the
-  check refused it, the kinds. `PRIVATE_REPO_NAMES` reaches only the
-  steps that run the check, never a step that runs a model. Each finding
+  For Claude Code and OpenCode, the scan and verification print the
+  outcome, turns, cost and tokens at once. The summaries' last message
+  and errors, and OpenCode's log on an error, wait for the step after
+  each run to check them. That step also checks the hosted OpenAI
+  runner's diagnostic before printing it. The excerpt of an answer that
+  fails the schema and the candidates the verification dropped are
+  printed only when the check passes them. Otherwise the log says the
+  text is withheld and, when the check refused it, the kinds.
+  `PRIVATE_REPO_NAMES` reaches only the steps that run the check, never a
+  step that runs a model. Each finding
   is checked on its own, and the record names the kinds, a private repository name
   among them: unlike the review, which a pull request's text can steer,
   the scan reads only the pull request's head and diff, which reach it

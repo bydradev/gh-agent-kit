@@ -835,6 +835,18 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "", vars: { KIT_SECURITY_EFFORT: "extreme" } },
     { file: "", vars: { KIT_SECURITY_MODEL: "claude opus" } },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5-contributor\n", vars: {} },
+    { file: "KIT_SECURITY_PROVIDER: openai\n", vars: {} },
+    { file: "KIT_SECURITY_PROVIDER: openai\nKIT_SECURITY_RUNNER: codex\nKIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\n", vars: {} },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "a".repeat(100), KIT_SECURITY_EFFORT: "max" } },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "a".repeat(101) } },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_MODEL: "gpt--6" } },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_EFFORT: "ultra" } },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "openai", KIT_SECURITY_EFFORT: "extreme" } },
+    { file: "KIT_SECURITY_PROVIDER: openai\nKIT_SECURITY_RUNNER: claude-code\n", vars: {} },
+    { file: "KIT_SECURITY_PROVIDER: openai\nKIT_SECURITY_RUNNER: opencode\n", vars: {} },
+    { file: "", vars: { KIT_SECURITY_RUNNER: "codex" } },
+    { file: "", vars: { KIT_SECURITY_RUNNER: "unknown" } },
+    { file: "", vars: { KIT_SECURITY_PROVIDER: "unknown" } },
   ];
   for (const { file, vars } of cases) {
     const dir = tempDir(t);
@@ -899,6 +911,27 @@ test("the settings come from the default branch's file and the variables, checke
     }
     assert.deepEqual(localOut, hostedOut, JSON.stringify({ file, vars }));
   }
+});
+
+test("OpenAI hosted scans refuse a local stand-in before selecting a model CLI", (t) => {
+  const fx = fixture(t, { settings: "KIT_SECURITY_SCAN: open\nKIT_SECURITY_PROVIDER: openai\n" });
+  const env = { OPENAI_API_KEY: "openai-fixture-key", CODEX_API_KEY: "codex-fixture-key" };
+  for (const args of [[], ["--provider", "anthropic"], ["--provider", "opencode-go"]]) {
+    const scan = localScan(t, fx, { args, env });
+    assert.equal(scan.status, local.EXIT.INCOMPLETE, scan.stdout + scan.stderr);
+    assert.match(scan.stderr, /OpenAI hosted scans have no local stand-in/);
+    assert.match(scan.stderr, /codex-review-local\.mjs scan/);
+    assert.equal(scan.result.completed, false);
+    assert.equal(scan.result.eligible, false);
+    assert.equal(fx.claude.calls().length, 0);
+    assert.equal(fx.opencode.calls().length, 0);
+  }
+  const other = fixture(t);
+  const overridden = localScan(t, other, { args: ["--provider", "openai"], env });
+  assert.equal(overridden.status, local.EXIT.INCOMPLETE, overridden.stdout + overridden.stderr);
+  assert.match(overridden.stderr, /OpenAI hosted scans have no local stand-in/);
+  assert.equal(other.claude.calls().length, 0);
+  assert.equal(other.opencode.calls().length, 0);
 });
 
 test("a variable wins over the file, and variables that cannot be read leave the result unable to stand in", (t) => {

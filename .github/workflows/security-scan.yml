@@ -5,12 +5,12 @@ name: security-scan
 # OpenCode Go model instead, on the key in OPENCODE_API_KEY, in OpenCode's
 # CLI (see "Run the scan on OpenCode"), or in Claude Code with
 # KIT_SECURITY_RUNNER set to claude-code (as pr-review.yml's "Run the
-# review" explains). Either way the scan follows the github-security-scan
-# skill: one run of the pinned CLI (the review workflow's, see "Install
-# Claude Code" and "Install OpenCode") looks for vulnerabilities the change
-# introduces, and a second run, in a fresh session, checks each candidate
-# against the code and keeps only the ones it can trace. The model has no shell, no network and no GitHub
-# access; the workflow posts what it found. KIT_SECURITY_SCAN, a
+# review" explains). KIT_SECURITY_PROVIDER=openai runs on the Responses API
+# with OPENAI_API_KEY. The scan follows the github-security-scan skill: one
+# run looks for vulnerabilities the change introduces, and a second run, in
+# a fresh session, checks each candidate against the code and keeps only the
+# ones it can trace. The model has no shell, network or GitHub access. The
+# workflow posts what it found. KIT_SECURITY_SCAN, a
 # repository variable or a line of .github/gh-agent-kit.yml (the settings
 # job below), sets when:
 # "open" scans once when a PR opens or leaves draft (a later push is scanned
@@ -285,6 +285,16 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
+          # A model id for the OpenAI API. The API checks model availability.
+          openai_model() {
+            local name=$1 value=${2:-gpt-6.2-sol}
+            if ! [[ "$value" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || [ "${#value}" -gt 100 ]; then
+              echo "::error::the setting $name must be an OpenAI model id such as gpt-6.2-sol, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
           # An OpenCode Go model id, or the default when unset, as in
           # pr-review.yml: one Go serves on its Anthropic Messages endpoint,
           # and never a -contributor model, which trains on prompts.
@@ -324,8 +334,8 @@ jobs:
           # Go section,
           # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go).
           # The program that runs the skill. Unset, it follows the provider:
-          # OpenCode's CLI on OpenCode Go and Claude Code on the Anthropic
-          # API (OpenCode's CLI runs only on Go here). Claude Code can run on
+          # the Responses API on OpenAI, OpenCode's CLI on OpenCode Go,
+          # and Claude Code on the Anthropic API. Claude Code can run on
           # Go through Go's Anthropic endpoint, but it thinks far longer
           # there: 10k to 34k tokens a turn and a review past the time limit,
           # against under 2k a step on average and 7 minutes in OpenCode's
@@ -338,9 +348,16 @@ jobs:
           # against the pinned CLI's model list.
           case "$RUNNER" in
             '')
-              runner=claude-code
-              [ "$PROVIDER" != opencode-go ] || runner=opencode ;;
+              case "$PROVIDER" in
+                openai) runner=codex ;;
+                opencode-go) runner=opencode ;;
+                *) runner=claude-code ;;
+              esac ;;
             claude-code)
+              if [ "$PROVIDER" = openai ]; then
+                echo "::error::the setting KIT_SECURITY_RUNNER is claude-code, which cannot use KIT_SECURITY_PROVIDER=openai; use codex or leave the runner unset ($(from KIT_SECURITY_RUNNER); KIT_SECURITY_PROVIDER: $(from KIT_SECURITY_PROVIDER))"
+                exit 1
+              fi
               runner=claude-code
               if [ "$PROVIDER" = opencode-go ]; then
                 echo "::warning::the setting KIT_SECURITY_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI; the kit recommends leaving it unset ($(from KIT_SECURITY_RUNNER))"
@@ -351,8 +368,14 @@ jobs:
                 exit 1
               fi
               runner=opencode ;;
+            codex)
+              if [ "$PROVIDER" != openai ]; then
+                echo "::error::the setting KIT_SECURITY_RUNNER is codex, which needs KIT_SECURITY_PROVIDER set to openai, not '${PROVIDER:-unset}' ($(from KIT_SECURITY_RUNNER); KIT_SECURITY_PROVIDER: $(from KIT_SECURITY_PROVIDER))"
+                exit 1
+              fi
+              runner=codex ;;
             *)
-              echo "::error::the setting KIT_SECURITY_RUNNER must be claude-code, opencode or unset, not '$RUNNER' ($(from KIT_SECURITY_RUNNER))"
+              echo "::error::the setting KIT_SECURITY_RUNNER must be claude-code, opencode, codex or unset, not '$RUNNER' ($(from KIT_SECURITY_RUNNER))"
               exit 1 ;;
           esac
           echo "KIT_SECURITY_RUNNER=$runner" >> "$GITHUB_ENV"
@@ -368,8 +391,13 @@ jobs:
               echo "KIT_SECURITY_PROVIDER=opencode-go"
               go_model KIT_SECURITY_MODEL "$MODEL" deepseek-v4.1-flash
               effort KIT_SECURITY_EFFORT "$EFFORT" "" ;;
+            openai)
+              echo "KIT_SECURITY_PROVIDER=openai" >> "$GITHUB_ENV"
+              echo "KIT_SECURITY_PROVIDER=openai"
+              openai_model KIT_SECURITY_MODEL "$MODEL"
+              effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
             *)
-              echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
+              echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
               exit 1 ;;
           esac
           number KIT_SECURITY_MAX_TURNS "$MAX_TURNS" 80 500
@@ -715,6 +743,16 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
+          # A model id for the OpenAI API. The API checks model availability.
+          openai_model() {
+            local name=$1 value=${2:-gpt-6.2-sol}
+            if ! [[ "$value" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]] || [ "${#value}" -gt 100 ]; then
+              echo "::error::the setting $name must be an OpenAI model id such as gpt-6.2-sol, not '$value' ($(from "$name"))"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+            echo "$name=$value"
+          }
           # An OpenCode Go model id, or the default when unset, as in
           # pr-review.yml: one Go serves on its Anthropic Messages endpoint,
           # and never a -contributor model, which trains on prompts.
@@ -754,8 +792,8 @@ jobs:
           # Go section,
           # https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#opencode-go).
           # The program that runs the skill. Unset, it follows the provider:
-          # OpenCode's CLI on OpenCode Go and Claude Code on the Anthropic
-          # API (OpenCode's CLI runs only on Go here). Claude Code can run on
+          # the Responses API on OpenAI, OpenCode's CLI on OpenCode Go,
+          # and Claude Code on the Anthropic API. Claude Code can run on
           # Go through Go's Anthropic endpoint, but it thinks far longer
           # there: 10k to 34k tokens a turn and a review past the time limit,
           # against under 2k a step on average and 7 minutes in OpenCode's
@@ -768,9 +806,16 @@ jobs:
           # against the pinned CLI's model list.
           case "$RUNNER" in
             '')
-              runner=claude-code
-              [ "$PROVIDER" != opencode-go ] || runner=opencode ;;
+              case "$PROVIDER" in
+                openai) runner=codex ;;
+                opencode-go) runner=opencode ;;
+                *) runner=claude-code ;;
+              esac ;;
             claude-code)
+              if [ "$PROVIDER" = openai ]; then
+                echo "::error::the setting KIT_SECURITY_RUNNER is claude-code, which cannot use KIT_SECURITY_PROVIDER=openai; use codex or leave the runner unset ($(from KIT_SECURITY_RUNNER); KIT_SECURITY_PROVIDER: $(from KIT_SECURITY_PROVIDER))"
+                exit 1
+              fi
               runner=claude-code
               if [ "$PROVIDER" = opencode-go ]; then
                 echo "::warning::the setting KIT_SECURITY_RUNNER is claude-code on OpenCode Go, where Claude Code runs Go's models slower than OpenCode's CLI; the kit recommends leaving it unset ($(from KIT_SECURITY_RUNNER))"
@@ -781,8 +826,14 @@ jobs:
                 exit 1
               fi
               runner=opencode ;;
+            codex)
+              if [ "$PROVIDER" != openai ]; then
+                echo "::error::the setting KIT_SECURITY_RUNNER is codex, which needs KIT_SECURITY_PROVIDER set to openai, not '${PROVIDER:-unset}' ($(from KIT_SECURITY_RUNNER); KIT_SECURITY_PROVIDER: $(from KIT_SECURITY_PROVIDER))"
+                exit 1
+              fi
+              runner=codex ;;
             *)
-              echo "::error::the setting KIT_SECURITY_RUNNER must be claude-code, opencode or unset, not '$RUNNER' ($(from KIT_SECURITY_RUNNER))"
+              echo "::error::the setting KIT_SECURITY_RUNNER must be claude-code, opencode, codex or unset, not '$RUNNER' ($(from KIT_SECURITY_RUNNER))"
               exit 1 ;;
           esac
           echo "KIT_SECURITY_RUNNER=$runner" >> "$GITHUB_ENV"
@@ -798,8 +849,13 @@ jobs:
               echo "KIT_SECURITY_PROVIDER=opencode-go"
               go_model KIT_SECURITY_MODEL "$MODEL" deepseek-v4.1-flash
               effort KIT_SECURITY_EFFORT "$EFFORT" "" ;;
+            openai)
+              echo "KIT_SECURITY_PROVIDER=openai" >> "$GITHUB_ENV"
+              echo "KIT_SECURITY_PROVIDER=openai"
+              openai_model KIT_SECURITY_MODEL "$MODEL"
+              effort KIT_SECURITY_EFFORT "$EFFORT" xhigh ;;
             *)
-              echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
+              echo "::error::the setting KIT_SECURITY_PROVIDER must be anthropic, opencode-go, openai or unset, not '$PROVIDER' ($(from KIT_SECURITY_PROVIDER))"
               exit 1 ;;
           esac
           number KIT_SECURITY_MAX_TURNS "$MAX_TURNS" 80 500
@@ -945,9 +1001,10 @@ jobs:
       # review-guidelines skill AGENTS.md points to, and the instructions
       # file) are taken from the base branch, and an AGENTS.md or an
       # instructions file the base lacks is removed: a pull request cannot
-      # supply what the scanner follows. A skill the base does not have (a
-      # first adoption) keeps the head copy, as the reviewer's does in
-      # pr-review.yml. Paths travel NUL-delimited, so git quotes none.
+      # supply what the scanner follows. On first adoption the CLI runners
+      # keep a skill the base lacks. The OpenAI runner passes the scan skill
+      # as developer instructions, so it requires a regular base copy.
+      # Paths travel NUL-delimited, so git quotes none.
       - name: Use the base branch's scan rules
         if: env.RUN != 'false'
         env:
@@ -957,6 +1014,14 @@ jobs:
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
             git fetch --no-tags --no-recurse-submodules origin "$BASE"
+          scan_skill=.agents/skills/github-security-scan/SKILL.md
+          if [ "${KIT_SECURITY_RUNNER:-}" = codex ]; then
+            entry=$(git ls-tree "origin/$BASE" -- "$scan_skill")
+            case "${entry%% *}" in
+              100644|100755) ;;
+              *) echo "::error::the OpenAI scan requires $scan_skill as a regular file on the base branch"; exit 1 ;;
+            esac
+          fi
           find . -path ./.git -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md \) -print0 \
             | xargs -0 -r rm -rf --
           # Every AGENTS.md the base has, at any depth: the root rules send
@@ -964,7 +1029,7 @@ jobs:
           # one.
           {
             printf '%s\0' .github/security-review-instructions.md \
-              .agents/skills/github-security-scan/SKILL.md \
+              "$scan_skill" \
               .agents/skills/review-guidelines/SKILL.md
             git ls-tree -r -z --name-only "origin/$BASE" | grep -zE '(^|/)AGENTS\.md$' || true
           } | while IFS= read -r -d '' f; do
@@ -1218,7 +1283,7 @@ jobs:
       # allowed_non_write_users path (v1.0.256), including its Ubuntu 24.04
       # AppArmor relaxation.
       - name: Install subprocess isolation dependencies
-        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER != 'opencode'
+        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'claude-code'
         run: |
           # The image ships apt sources the kit does not use, and one failing
           # (a 403 from packages.microsoft.com on 2026-10-22) fails the
@@ -1563,6 +1628,19 @@ jobs:
             exit "$2"
           }
 
+          # OpenAI's runner reports failures with fixed exit codes. Its stderr
+          # can stay behind the scan's log guard without hiding the cause.
+          openai_error_class() {
+            case $1 in
+              10) echo "key or credit" ;;
+              11) echo "rate limit" ;;
+              12) echo "provider overload or server error" ;;
+              13) echo "turn limit" ;;
+              14) echo "time budget" ;;
+              15) echo "runner shutdown or cancel" ;;
+              *) echo "other" ;;
+            esac
+          }
           # model_signal STATUS: ", ended by SIG<name>" when STATUS is 128
           # plus a signal's number (143 is SIGTERM, 137 SIGKILL), as bash
           # gives for a command a signal ended; nothing otherwise.
@@ -1578,7 +1656,7 @@ jobs:
       # The progress lines of the scan's model runs, written into the
       # run's temporary directory, never read from the checkout, and
       # sourced by "Run the scan", "Verify the candidate findings" and
-      # their OpenCode steps, before the model runs and before any EXIT
+      # their OpenCode and OpenAI steps, before the model runs and before any EXIT
       # trap is set: with an EXIT trap set, bash 3.2.57 ends a step whose
       # `.` of a missing file failed with status 0 (seen 2026-12-07).
       #
@@ -1589,8 +1667,10 @@ jobs:
       # (elapsed) and since the job's first model step began (total, from
       # the step's started), whether the wrapper is running the model or
       # waiting out a retry of its own, and that wrapper's retries and
-      # their waits in all. On OpenCode (progress_source=opencode, with
-      # the step's progress_events file) it also reads the attempt's JSON
+      # their waits in all. OpenAI reports elapsed and total time; wrapper,
+      # retry and model event fields show unknown. On OpenCode
+      # (progress_source=opencode, with the step's progress_events file)
+      # it also reads the attempt's JSON
       # event stream: the steps the model has finished, the seconds since an
       # event was last written (since_event) and whether one was since the
       # line before (model_progress), and the run's own retry state
@@ -1690,10 +1770,14 @@ jobs:
                 read -r -t "$progress_every" -u 7 _
                 kill -0 $$ 2>/dev/null || exit 0
                 now=$(date +%s)
-                case $progress_source in opencode | claude-code) ;; *) progress_source=unknown ;; esac
-                progress_read
-                wrapper=running
-                [ "$progress_waiting" != 1 ] || wrapper=waiting
+                case $progress_source in opencode | claude-code | openai) ;; *) progress_source=unknown ;; esac
+                if [ "$progress_source" = openai ]; then
+                  wrapper=unknown retries=unknown retry_wait=unknown
+                else
+                  progress_read
+                  wrapper=running retries=$progress_count retry_wait="${progress_waited}s"
+                  [ "$progress_waiting" != 1 ] || wrapper=waiting
+                fi
                 total=unknown
                 case ${started:-} in '' | *[!0-9]*) ;; *) total="$((now - started))s" ;; esac
                 turns=unknown since=unknown moved=unknown state=unknown attempt=unknown
@@ -1719,9 +1803,9 @@ jobs:
                   if [ "$state" != unknown ] && [ "$attempt_max" = unknown ]; then attempt_max=0; fi
                   if [ "$attempt" != unknown ] && [ "$attempt" -gt "$attempt_max" ]; then attempt_max=$attempt; fi
                 fi
-                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%ss cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
+                printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%s cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
                   "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$total" \
-                  "$turns" "$since" "$moved" "$progress_count" "$progress_waited" "$state" "$attempt" "$attempt_max"
+                  "$turns" "$since" "$moved" "$retries" "$retry_wait" "$state" "$attempt" "$attempt_max"
               done
             ) 8>&- &
             reporter=$!
@@ -1741,7 +1825,7 @@ jobs:
       # installed root-owned outside the checkout. Move the pin as that
       # step says, in the three workflows together.
       - name: Install Claude Code
-        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER != 'opencode'
+        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'claude-code'
         env:
           VERSION: 2.1.352
           SHA256: 8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa
@@ -1790,6 +1874,49 @@ jobs:
           sudo install -o root -g root -m 0755 "$RUNNER_TEMP/opencode-release/opencode" /opt/agent-kit/opencode
           rm -rf -- "$RUNNER_TEMP/opencode.tar.gz" "$RUNNER_TEMP/opencode-release"
           HOME="$RUNNER_TEMP" OPENCODE_DISABLE_AUTOUPDATE=1 /opt/agent-kit/opencode --version
+      # Load executable code from the repository's default branch. Resolve
+      # that branch once, then walk its immutable Git trees to require a
+      # regular blob at the exact path, including real parent directories.
+      # The checkout supplies no part of this script, even on first install.
+      - name: Install the default branch's OpenAI runner
+        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'codex'
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          missing_runner() {
+            echo "::error::could not load .github/scripts/openai-runner.mjs as a regular file from the default branch"
+            exit 1
+          }
+          repo="repos/$GITHUB_REPOSITORY"
+          branch=$(gh api "$repo" --jq .default_branch) || missing_runner
+          [ -n "$branch" ] && [ "$branch" != null ] || missing_runner
+          ref=$(jq -nr --arg branch "$branch" '$branch | split("/") | map(@uri) | join("/")')
+          commit=$(gh api "$repo/git/ref/heads/$ref" | jq -er --arg ref "refs/heads/$branch" '
+            select(.ref == $ref and .object.type == "commit")
+            | .object.sha | select(test("^[0-9a-f]{40}$"))') || missing_runner
+          tree=$(gh api "$repo/git/commits/$commit" | jq -er --arg commit "$commit" '
+            select(.sha == $commit) | .tree.sha | select(test("^[0-9a-f]{40}$"))') || missing_runner
+          tree_entry() {
+            gh api "$repo/git/trees/$1" | jq -er --arg sha "$1" --arg path "$2" --arg type "$3" '
+              select(.sha == $sha and .truncated == false)
+              | [.tree[] | select(.path == $path)]
+              | select(length == 1) | .[0]
+              | select(.type == $type
+                and (if $type == "tree" then .mode == "040000" else .mode == "100644" or .mode == "100755" end))
+              | .sha | select(test("^[0-9a-f]{40}$"))'
+          }
+          tree=$(tree_entry "$tree" .github tree) || missing_runner
+          tree=$(tree_entry "$tree" scripts tree) || missing_runner
+          blob=$(tree_entry "$tree" openai-runner.mjs blob) || missing_runner
+          umask 077
+          runner=$(mktemp "$RUNNER_TEMP/openai-runner.XXXXXX")
+          trap 'rm -f -- "$runner"' EXIT
+          gh api "$repo/git/blobs/$blob" | jq -er --arg blob "$blob" '
+            select(.sha == $blob and .encoding == "base64" and .size > 0) | .content' \
+            | base64 --decode > "$runner" || missing_runner
+          [ "$(git hash-object --stdin < "$runner")" = "$blob" ] || missing_runner
+          mv -- "$runner" "$RUNNER_TEMP/openai-runner.mjs"
       # OpenCode's grep and glob tools take a path and are checked only
       # against their pattern, so the read rules for .git do not cover them
       # (issue-triage.yml, tried with 1.19.3 on 2026-10-26). So on the
@@ -2294,6 +2421,44 @@ jobs:
             echo "::error::OpenCode's run reached the turn limit (KIT_SECURITY_MAX_TURNS=$KIT_SECURITY_MAX_TURNS); cause: turn limit"
             exit 1
           fi
+      - id: scan_openai
+        name: Run the scan on OpenAI
+        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'codex'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          HELD: ${{ runner.temp }}/scan-run-log
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RESULT: ${{ runner.temp }}/scan-result.json
+          PROGRESS_PHASE: scan
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::KIT_SECURITY_PROVIDER is openai but the OPENAI_API_KEY secret is not set"
+            exit 1
+          fi
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
+          unset GH_TOKEN GITHUB_TOKEN
+          rm -f -- "$RESULT"
+          export PROMPT="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: files.txt lists the changed files and diff.patch is the diff."
+          . "$RUNNER_TEMP/progress-reporter.sh"
+          progress_source=openai
+          started=${AGENT_KIT_STARTED:-$(date +%s)}
+          [ -n "${AGENT_KIT_STARTED:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
+          trap progress_stop EXIT
+          progress_start
+          status=0
+          model_wait node "$RUNNER_TEMP/openai-runner.mjs" scan > "$HELD" 2>&1 || status=$?
+          progress_stop
+          trap - EXIT
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status")); cause: $(openai_error_class "$status")"
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then
+            echo "::error::the OpenAI run produced no successful result"
+            exit 1
+          fi
       # The scan run's log text from the model (the last message and
       # the errors in its summary, and on an error OpenCode's log),
       # which the run step held back for the base's public-content check: printed with
@@ -2307,7 +2472,7 @@ jobs:
       # show whether the model's request was waiting, retried or stalled
       # (#198).
       - name: Print the scan run's log
-        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}
+        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped' || steps.scan_openai.outcome != 'skipped') }}
         env:
           HELD: ${{ runner.temp }}/scan-run-log
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
@@ -2858,8 +3023,46 @@ jobs:
       # log's last lines are held and printed here as on an error: they
       # show whether the model's request was waiting, retried or stalled
       # (#198).
+      - id: verify_openai
+        name: Verify the candidate findings on OpenAI
+        if: env.RUN != 'false' && env.KIT_SECURITY_RUNNER == 'codex' && env.CANDIDATES != '' && env.CANDIDATES != '0'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          HELD: ${{ runner.temp }}/verify-run-log
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RESULT: ${{ runner.temp }}/verify-result.json
+          PROGRESS_PHASE: verification
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::KIT_SECURITY_PROVIDER is openai but the OPENAI_API_KEY secret is not set"
+            exit 1
+          fi
+          . "$RUNNER_TEMP/model-error-guard.sh"
+          model_traps
+          unset GH_TOKEN GITHUB_TOKEN
+          rm -f -- "$RESULT"
+          export PROMPT="Read .agents/skills/github-security-scan/SKILL.md and follow it. This is the verification of the scan of $REPO pull request $PR. The input directory is $SCAN_INPUT: candidates.json holds the $CANDIDATES candidate findings, files.txt lists the changed files and diff.patch is the diff."
+          . "$RUNNER_TEMP/progress-reporter.sh"
+          progress_source=openai
+          started=${AGENT_KIT_STARTED:-$(date +%s)}
+          [ -n "${AGENT_KIT_STARTED:-}" ] || echo "AGENT_KIT_STARTED=$started" >> "$GITHUB_ENV"
+          trap progress_stop EXIT
+          progress_start
+          status=0
+          model_wait node "$RUNNER_TEMP/openai-runner.mjs" verify > "$HELD" 2>&1 || status=$?
+          progress_stop
+          trap - EXIT
+          if [ "$status" -ne 0 ]; then
+            echo "::error::the OpenAI run failed (exit status $status$(model_signal "$status")); cause: $(openai_error_class "$status")"
+            exit 1
+          fi
+          if ! jq -e 'type == "object" and .type == "result" and .subtype == "success" and .is_error == false' "$RESULT" >/dev/null 2>&1; then
+            echo "::error::the OpenAI run produced no successful result"
+            exit 1
+          fi
       - name: Print the verification run's log
-        if: ${{ always() && env.RUN != 'false' && (steps.verify.outcome != 'skipped' || steps.verify_opencode.outcome != 'skipped') }}
+        if: ${{ always() && env.RUN != 'false' && (steps.verify.outcome != 'skipped' || steps.verify_opencode.outcome != 'skipped' || steps.verify_openai.outcome != 'skipped') }}
         env:
           HELD: ${{ runner.temp }}/verify-run-log
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
@@ -2968,7 +3171,7 @@ jobs:
       # output never reaches the log. Without a base copy the findings go as
       # before.
       - name: Hold the findings to the base's public-content check
-        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}
+        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped' || steps.scan_openai.outcome != 'skipped') }}
         env:
           RESULTS: ${{ runner.temp }}/scan-results.json
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
@@ -3068,7 +3271,7 @@ jobs:
       # model wrote in a code span with backticks and line breaks taken
       # out, so a finding cannot mention anyone, link, or add markup.
       - name: Summarise the scan's findings
-        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped') }}
+        if: ${{ always() && env.RUN != 'false' && (steps.scan.outcome != 'skipped' || steps.scan_opencode.outcome != 'skipped' || steps.scan_openai.outcome != 'skipped') }}
         env:
           RESULTS: ${{ runner.temp }}/scan-results.json
           BASE: ${{ github.event.pull_request.base.ref }}

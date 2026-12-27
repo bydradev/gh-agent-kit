@@ -81,11 +81,12 @@ test("pr-review.yml: the runner follows the provider unless set, and opencode ne
   assert.doesNotMatch(anthropic.stdout, /::warning::/);
 
   for (const [env, message] of [
-    [{ RUNNER: "codex" }, /KIT_REVIEW_RUNNER must be claude-code, opencode or unset, not 'codex' \(unset\)/],
+    [{ RUNNER: "codex" }, /KIT_REVIEW_RUNNER is codex, which needs KIT_REVIEW_PROVIDER set to openai, not 'unset'/],
+    [{ RUNNER: "unknown" }, /KIT_REVIEW_RUNNER must be claude-code, opencode, codex or unset, not 'unknown' \(unset\)/],
     // The error names where the value came from.
     [
-      { RUNNER: "codex", FROM_KIT_REVIEW_RUNNER: ".github/gh-agent-kit.yml line 3" },
-      /not 'codex' \(\.github\/gh-agent-kit\.yml line 3\)/,
+      { RUNNER: "unknown", FROM_KIT_REVIEW_RUNNER: ".github/gh-agent-kit.yml line 3" },
+      /not 'unknown' \(\.github\/gh-agent-kit\.yml line 3\)/,
     ],
     [{ RUNNER: "opencode" }, /KIT_REVIEW_RUNNER is opencode, which needs KIT_REVIEW_PROVIDER set to opencode-go, not 'unset'/],
     [{ PROVIDER: "anthropic", RUNNER: "opencode" }, /needs KIT_REVIEW_PROVIDER set to opencode-go, not 'anthropic'/],
@@ -123,16 +124,19 @@ function stepIf(name) {
   return line.slice(4);
 }
 
-test("pr-review.yml: each runner installs and runs only its own CLI", () => {
+test("pr-review.yml: each runner installs and runs only its own implementation", () => {
   // Every step reads the value the settings job checked, so an unknown
   // runner never reaches the review job.
-  const notOpencode = "env.RUN != 'false' && env.KIT_REVIEW_RUNNER != 'opencode'";
+  const claude = "env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'claude-code'";
+  const openai = "env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'codex'";
   const opencode = "env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'opencode'";
-  assert.equal(stepIf("Install subprocess isolation dependencies"), notOpencode);
-  assert.equal(stepIf("Install Claude Code"), notOpencode);
+  assert.equal(stepIf("Install subprocess isolation dependencies"), claude);
+  assert.equal(stepIf("Install Claude Code"), claude);
   assert.equal(stepIf("Remove the checkout's OpenCode configuration"), opencode);
   assert.equal(stepIf("Install OpenCode"), opencode);
-  assert.equal(stepIf("Run the review"), "env.RUN != 'false' && env.KIT_REVIEW_RUNNER == 'claude-code'");
+  assert.equal(stepIf("Run the review"), claude);
+  assert.equal(stepIf("Install the default branch's OpenAI runner"), openai);
+  assert.equal(stepIf("Run the review on OpenAI"), openai);
   assert.equal(stepIf("Move .git out of the checkout for OpenCode"), opencode);
   assert.equal(stepIf("Run the review on OpenCode"), opencode);
   assert.equal(stepIf("Put .git back in the checkout"), "always() && env.KIT_REVIEW_RUNNER == 'opencode'");
@@ -185,22 +189,27 @@ test("pr-review.yml: the OpenCode install checks the binary before installing it
   assert.deepEqual(pin(FILE), pin("issue-triage.yml"));
 });
 
-test("pr-review.yml: both runners get the same base skill list, and OpenCode's prompt says where it runs", () => {
+test("pr-review.yml: all runners get the same base skill list, and OpenCode's prompt says where it runs", () => {
   const prompts = workflow()
     .split("\n")
     .filter((l) => l.trim().startsWith('PROMPT: "Read .agents/skills/github-pr-review/SKILL.md'))
     .map((l) => l.trim());
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 3);
   const baseSkills = "Repository review skills restored from the base branch: ${{ env.KIT_BASE_REVIEW_SKILLS || '(none)' }}.";
   assert.ok(prompts[0].includes(baseSkills));
+  assert.equal(prompts[2], prompts[0]);
+  assert.ok(stepScript(FILE, "Run the review on OpenAI").includes("OpenAI Responses ($KIT_REVIEW_MODEL)"));
   assert.equal(prompts[1], prompts[0].slice(0, -1) + ' The review runs in OpenCode\'s CLI."');
 });
 
-test("github-pr-review: the Reviewer line and the round search name both runners", () => {
+test("github-pr-review: the Reviewer line and the round search name all runners", () => {
   const skill = fs.readFileSync(path.join(root, ".agents/skills/github-pr-review/SKILL.md"), "utf8");
   const flat = skill.replace(/\s+/g, " ");
-  assert.match(flat, /Your \*Reviewer\* line is `Claude Code \(<model>\)`, or `OpenCode \(<model>\)` when the prompt says the review runs in OpenCode's CLI/);
-  assert.match(flat, /whose \*Reviewer\* line names Claude Code or OpenCode/);
+  assert.match(flat, /Include the \*Reviewer\* line in every report and addendum/);
+  assert.match(flat, /`OpenAI Responses \(<model>\)` for the hosted OpenAI runner/);
+  assert.match(flat, /`OpenCode \(<model>\)` for OpenCode's CLI/);
+  assert.match(flat, /`Claude Code \(<model>\)` for Claude Code/);
+  assert.match(flat, /whose \*Reviewer\* line names Claude Code, OpenCode or OpenAI Responses/);
 });
 
 const SUCCESS = [

@@ -201,8 +201,15 @@ test("a verification runs on its runner only when the scan found candidates", ()
     ]);
 });
 
-test("the log, hold and summary steps run after either runner's step, even when it failed", () => {
-  const steps = (a, b) => ({ scan: { outcome: a }, scan_opencode: { outcome: b }, verify: { outcome: a }, verify_opencode: { outcome: b } });
+test("the log, hold and summary steps run after any runner's step, even when it failed", () => {
+  const steps = (claude, opencode, openai = "skipped") => ({
+    scan: { outcome: claude },
+    scan_opencode: { outcome: opencode },
+    scan_openai: { outcome: openai },
+    verify: { outcome: claude },
+    verify_opencode: { outcome: opencode },
+    verify_openai: { outcome: openai },
+  });
   for (const step of [
     "Print the scan run's log",
     "Hold the findings to the base's public-content check",
@@ -212,8 +219,10 @@ test("the log, hold and summary steps run after either runner's step, even when 
     check({ step }, [
       ["Claude Code's step ran", ctx({ steps: steps("success", "skipped") }), true],
       ["OpenCode's step ran", ctx({ steps: steps("skipped", "success") }), true],
+      ["OpenAI's step ran", ctx({ steps: steps("skipped", "skipped", "success") }), true],
       ["Claude Code's step failed", ctx({ steps: steps("failure", "skipped"), status: "failure" }), true],
-      ["neither ran", ctx({ steps: steps("skipped", "skipped") }), false],
+      ["OpenAI's step failed", ctx({ steps: steps("skipped", "skipped", "failure"), status: "failure" }), true],
+      ["all were skipped", ctx({ steps: steps("skipped", "skipped") }), false],
       ["after the skip", ctx({ steps: steps("success", "skipped"), env: { RUN: "false" } }), false],
     ]);
 });

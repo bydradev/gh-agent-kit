@@ -24,6 +24,7 @@ const JOBS = [
     claudeDefault: "claude-opus-5-5",
     goDefault: "deepseek-v4.1-flash",
     claudeEffort: "",
+    openaiEffort: "xhigh",
   },
   {
     file: "security-scan.yml",
@@ -35,9 +36,10 @@ const JOBS = [
     effort: "KIT_SECURITY_EFFORT",
     claudeDefault: "claude-opus-5-5",
     goDefault: "deepseek-v4.1-flash",
-    // The scan defaults to xhigh on the Anthropic API only: on Go no level
+    // The scan defaults to xhigh on Anthropic and OpenAI. On Go no level
     // had a reliable effect on the default model, so there it passes none.
     claudeEffort: "xhigh",
+    openaiEffort: "xhigh",
   },
   {
     file: "issue-triage.yml",
@@ -51,6 +53,7 @@ const JOBS = [
     // The one Go model backtested for triage (2026-10-25).
     goDefault: "deepseek-v4.1-flash",
     claudeEffort: "",
+    openaiEffort: "low",
   },
 ];
 
@@ -94,7 +97,7 @@ for (const job of JOBS) {
     }
 
     for (const [env, message] of [
-      [{ PROVIDER: "openai" }, new RegExp(`${job.provider} must be anthropic, opencode-go or unset`)],
+      [{ PROVIDER: "unknown" }, new RegExp(`${job.provider} must be anthropic, opencode-go, openai or unset`)],
       [{ PROVIDER: "anthropic", MODEL: "minimax-m3" }, new RegExp(`${job.model} must be a Claude model name`)],
       [{ PROVIDER: "opencode-go", MODEL: "Bad Model" }, new RegExp(`${job.model} must be an OpenCode Go model id`)],
       [{ PROVIDER: "opencode-go", MODEL: "muse-spark-1.3-contributor" }, /Contributor model, which trains on prompts/],
@@ -103,6 +106,46 @@ for (const job of JOBS) {
       const bad = settings(t, job, env);
       assert.equal(bad.status, 1, JSON.stringify(env));
       assert.match(bad.stdout, message);
+    }
+  });
+
+  test(`${job.file}: OpenAI has its own runner, model and effort settings`, (t) => {
+    const runner = job.provider.replace("_PROVIDER", "_RUNNER");
+    const openai = settings(t, job, { PROVIDER: "openai" });
+    assert.equal(openai.status, 0, openai.stdout);
+    assert.equal(openai.env[job.provider], "openai");
+    assert.equal(openai.env[runner], "codex");
+    assert.equal(openai.env[job.model], "gpt-6.2-sol");
+    assert.equal(openai.env[job.effort], job.openaiEffort);
+
+    for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+      const model = "gpt-6.2_sol-2026-12-27";
+      const explicit = settings(t, job, { PROVIDER: "openai", RUNNER: "codex", MODEL: model, EFFORT: effort });
+      assert.equal(explicit.status, 0, explicit.stdout);
+      assert.equal(explicit.env[runner], "codex");
+      assert.equal(explicit.env[job.model], model);
+      assert.equal(explicit.env[job.effort], effort);
+    }
+    const maxLength = settings(t, job, { PROVIDER: "openai", MODEL: "a".repeat(100) });
+    assert.equal(maxLength.status, 0, maxLength.stdout);
+
+    for (const [env, message] of [
+      [{ RUNNER: "codex" }, /is codex, which needs .*_PROVIDER set to openai, not 'unset'/],
+      [{ PROVIDER: "anthropic", RUNNER: "codex" }, /which needs .*_PROVIDER set to openai, not 'anthropic'/],
+      [{ PROVIDER: "opencode-go", RUNNER: "codex" }, /which needs .*_PROVIDER set to openai, not 'opencode-go'/],
+      [{ PROVIDER: "openai", RUNNER: "claude-code" }, /is claude-code, which cannot use .*_PROVIDER=openai/],
+      [{ PROVIDER: "openai", RUNNER: "opencode" }, /is opencode, which needs .*_PROVIDER set to opencode-go/],
+      [{ PROVIDER: "openai", EFFORT: "extreme" }, /must be low, medium, high, xhigh or max/],
+      [{ PROVIDER: "anthropic", EFFORT: "ultra" }, /must be low, medium, high, xhigh or max/],
+      [{ PROVIDER: "openai", EFFORT: "ultra" }, /must be low, medium, high, xhigh or max/],
+      ...["gpt/a", "openai:gpt", "-gpt", "gpt-", "gpt..a", "gpt-_a", "GPT", "a".repeat(101)].map(
+        (MODEL) => [{ PROVIDER: "openai", MODEL }, /must be an OpenAI model id/],
+      ),
+    ]) {
+      const bad = settings(t, job, env);
+      assert.equal(bad.status, 1, JSON.stringify(env));
+      assert.match(bad.stdout, message);
+      oneError(bad.stdout);
     }
   });
 
