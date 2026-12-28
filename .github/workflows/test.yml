@@ -57,4 +57,4 @@ jobs:
         run: |
           node --version
           git --version
-          node --test tests/security-scan-local.test.mjs tests/codex-review-local.test.mjs
+          node --test tests/security-scan-local.test.mjs tests/codex-review-local.test.mjs tests/review-local.test.mjs

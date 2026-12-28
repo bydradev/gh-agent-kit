@@ -216,8 +216,8 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | --- | --- | --- | --- |
 | `KIT_REVIEW_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for review |
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
-| `KIT_REVIEW_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
-| `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_REVIEW_MODEL` | `claude-opus-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
+| `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, `high` on Go, `high` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
@@ -225,27 +225,50 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_SKILLS` | unset (none) | skill names joined by commas, with no spaces, such as `acme-code-review,acme-api-rules` | The repository's own review skills, each a directory under `.agents/skills/`, which the review reads from the base branch ([Repository review skills](#repository-review-skills)) |
 | `KIT_SECURITY_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for scan and verification |
 | `KIT_SECURITY_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
-| `KIT_SECURITY_MODEL` | `claude-opus-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for scan and verification |
-| `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, unset on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_SECURITY_MODEL` | `claude-opus-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for scan and verification |
+| `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, `max` on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_SECURITY_MAX_TURNS` | `80` | 4 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The turn limit for each scan and verification run. |
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
 | `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for triage and sweep |
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
-| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-5` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
-| `KIT_TRIAGE_EFFORT` | `medium` on the default Anthropic model, unset on Go, `low` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
+| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
+| `KIT_TRIAGE_EFFORT` | `high` on the default Anthropic model, `high` on Go, `medium` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
 For hosted review and triage, a different Claude model uses its CLI
-default unless you also set effort. The security scan keeps its own
-effort setting.
+default unless you also set effort. The Anthropic security scan defaults
+to `xhigh` even with a different model. Go's defaults above apply to
+DeepSeek V4.1 Flash with OpenCode. With a different Go model or the
+Claude Code runner on Go, omitting effort lets the runner or model
+choose its default.
 
 The size limits can only be lowered. The workflows check the change
 against the pull request's own file and line counts, which stop being exact
 past GitHub's diff limits (300 files, 20,000 lines), so a larger change
 could be read in part.
+
+### Upgrading model defaults
+
+Explicit model and effort settings carry forward. To keep the previous
+hosted defaults, set the relevant overrides in your repository variables
+or settings file.
+
+- **Anthropic** uses `KIT_REVIEW_MODEL=claude-opus-5-5`,
+  `KIT_SECURITY_MODEL=claude-opus-5-5` and
+  `KIT_TRIAGE_MODEL=claude-sonnet-5-5`. Set `KIT_REVIEW_EFFORT=medium`,
+  `KIT_SECURITY_EFFORT=xhigh` and `KIT_TRIAGE_EFFORT=medium` to pin the
+  previous efforts.
+- **OpenCode Go** uses the same model. Set `KIT_SECURITY_EFFORT=high`
+  to keep DeepSeek V4.1 Flash's previous effective scan effort with
+  OpenCode.
+- **OpenAI** uses the same model. Set `KIT_REVIEW_EFFORT=xhigh` and
+  `KIT_TRIAGE_EFFORT=low` to keep the previous efforts.
+
+For private runs and existing reports, see the
+[local model and effort options](#local-pre-pr-review-and-scan).
 
 ### Keys, providers and runners
 
@@ -263,6 +286,10 @@ Create the Anthropic key in the Anthropic Console under the organisation
 whose credit should pay for the runs, with one key per repository, so
 spend shows per repository and a leaked key revokes one place.
 
+Opus 5.6 requires 30-day data retention unless your organisation
+qualifies to use it with zero data retention. [Anthropic model-specific
+retention requirements, read 2026-12-28](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements).
+
 ### Hosted OpenAI
 
 Install the kit update on the default branch before enabling OpenAI.
@@ -277,7 +304,7 @@ and keep triage on OpenCode Go.
 KIT_REVIEW_PROVIDER: openai
 KIT_REVIEW_RUNNER: codex
 KIT_REVIEW_MODEL: gpt-6.2-sol
-KIT_REVIEW_EFFORT: xhigh
+KIT_REVIEW_EFFORT: high
 KIT_SECURITY_PROVIDER: openai
 KIT_SECURITY_EFFORT: xhigh
 KIT_TRIAGE_PROVIDER: opencode-go
@@ -286,7 +313,7 @@ KIT_TRIAGE_PROVIDER: opencode-go
 Existing repository variables override the file. Clear old runner, model
 and effort overrides or choose compatible replacements when switching.
 To use OpenAI for triage too, set `KIT_TRIAGE_PROVIDER` to `openai`.
-Its default effort is `low`. Each workflow keeps its own enable switch,
+Its default effort is `medium`. Each workflow keeps its own enable switch,
 turn limit and job timeout. To switch back, restore its prior settings.
 
 The hosted `codex` runner calls the OpenAI Responses API directly.
@@ -296,7 +323,7 @@ and, for scanning, structured output. Model IDs are at most 100 lowercase
 letters and digits with single internal dots, hyphens or underscores.
 The kit checks the ID syntax and accepts the five hosted effort levels above.
 OpenAI's [deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist)
-(checked 2026-12-27) lists those levels for [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+(checked 2026-12-28) lists those levels for [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 on the Responses API. Availability depends on the model and project.
 A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
@@ -792,9 +819,9 @@ and purpose before running it.
 
 | Runner | CLI and credential | Default model | Review effort | Scan effort |
 | --- | --- | --- | --- | --- |
-| `claude-code` (default) | Claude Code 2.1.352 and `ANTHROPIC_API_KEY` | `claude-opus-5-5` | `medium` | `xhigh` |
-| `opencode` | OpenCode 2.5.1 and `OPENCODE_API_KEY` for Go | `deepseek-v4.1-flash` | Model default | Model default |
-| `codex` | Codex CLI, saved sign-in or `CODEX_API_KEY` | `gpt-6.2-sol` | `xhigh` | `xhigh` |
+| `claude-code` (default) | Claude Code 2.1.352 and `ANTHROPIC_API_KEY` | `claude-opus-5-6` | `medium` | `xhigh` |
+| `opencode` | OpenCode 2.5.1 and `OPENCODE_API_KEY` for Go | `deepseek-v4.1-flash` | `high` | `max` |
+| `codex` | Codex CLI, saved sign-in or `CODEX_API_KEY` | `gpt-6.2-sol` | `high` | `xhigh` |
 
 The Codex commands were checked with Codex CLI 0.180.0 on 2026-12-27.
 A key uses a temporary Codex home. For saved sign-in, the selected
@@ -805,8 +832,9 @@ lets you keep your normal global guidance.
 Use `--model <id>` and `--effort <level>` to override the defaults.
 Confirm your CLI and account support the combination. Codex accepts
 `ultra` in addition to the [hosted effort levels](#hosted-openai) when the
-CLI and model support it. OpenCode requires a Go model and checks an
-explicit effort against that model's variants. Scan verification uses
+CLI and model support it. OpenCode requires a Go model and checks the
+selected effort against its variants. A different Go model uses its own
+default effort unless you pass `--effort`. Scan verification uses
 the same runner, model and effort as the scan. Local pre-PR runs resolve
 provider, model and effort from the command-line flags and defaults
 above, independently of hosted settings. They run without `gh` or a
@@ -817,13 +845,15 @@ a diagnostic.
 For Claude review, `review-local.mjs` uses the selected model's CLI
 effort when you override only the model with a different one.
 
-The standalone `codex-review-local.mjs` keeps its Codex default.
-When migrating to `review-local.mjs`, specify `--runner codex` for
-Codex runs. To resume a Claude review that used a different model and
-the legacy default effort, pass `--effort medium`. Keep any other
-explicit model and effort overrides. Continue to use
-[`security-scan-local.mjs`](#the-local-security-scan) for a local run of the
-hosted scan and its stand-in procedure.
+When moving from `codex-review-local.mjs` to `review-local.mjs`, specify
+`--runner codex` for Codex runs. Both launchers use the updated defaults
+for the selected runner. To resume reports made with previous defaults,
+pass the model and effort recorded in the reports. A Codex review
+that used the former default needs `--effort xhigh`. A Claude review
+on Opus 5.5 at medium needs `--model claude-opus-5-5 --effort medium`.
+For a DeepSeek V4.1 Flash report with unset effort, start a new round
+and reassess the earlier findings separately. For the separate hosted
+mode, see [The local security scan](#the-local-security-scan).
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. The launcher requires full Git history to cover the
@@ -984,22 +1014,17 @@ and verification costs in their logs, and check hosted OpenAI costs in your
 OpenAI project's usage dashboard. Set `KIT_SECURITY_EFFORT` lower to trade
 depth for cost.
 
-Models, effort and turn limits are the settings in step 3. Effort trades
-thoroughness for tokens within one model: a lower level costs less per run,
-a higher one reads and reasons more. With no effort set, Claude Code uses
-its default for the model: `medium` on Opus 5.5, Sonnet 5.5 and Haiku 5.5,
-`xhigh` on Opus 4.7 and `high` on the other Claude models that take effort
-(<https://code.claude.com/docs/en/model-config>, read 2026-10-27), and
-`high` on a Go model it does not know ([OpenCode Go](#opencode-go)). The
-CLI takes the five levels above and ignores any other value with a warning
-(checked against the then-pinned 2.1.306 binary on 2026-10-22),
-which is why the settings step refuses one instead. Which levels a model
-accepts is Anthropic's list for that model: Opus 5.5, Opus 5, Sonnet 5.5,
-Sonnet 5 and Haiku 5.5 take all five, while Opus 4.6 and Sonnet 4.6 have no
-`xhigh`. Claude Code runs a level the model lacks at the highest level
-below it, so `xhigh` runs as `high` on Opus 4.6
-(<https://platform.claude.com/docs/en/build-with-claude/effort> and
-<https://code.claude.com/docs/en/model-config>, read 2026-10-23).
+Choose model, effort and turn limits in step 3. Higher effort can increase
+token use and runtime. Opus 5.6 and Sonnet 5.6 support all five levels
+in the settings table. For other models, check [Anthropic's effort
+guide](https://platform.claude.com/docs/en/build-with-claude/effort).
+[Claude Code](https://code.claude.com/docs/en/model-config) can lower an
+unsupported level to one the model supports (both checked 2026-12-28).
+The pinned Claude Code 2.1.352 sends the requested 5.6 IDs and efforts
+but may warn that it assumes a 1M context window. That matches the
+published [Opus](https://platform.claude.com/docs/en/models/opus-5-6/overview)
+and [Sonnet](https://platform.claude.com/docs/en/models/sonnet-5-6/overview)
+limits (checked 2026-12-28).
 `--max-budget-usd` is also available on the pinned CLI and can be added to
 each workflow's *Run the …* step.
 
@@ -1116,10 +1141,10 @@ What to know first (read 2026-10-23 unless a date is given):
   the Anthropic API; for DeepSeek V4.1 Flash it makes no reliable
   difference. (Tested on 2026-10-27 through Go with the pinned CLI, one
   turn and no tools, on a counting problem that needs reasoning.)
-- The scan defaults to `xhigh` on Anthropic and OpenAI. On Go the
-  scan runs at the CLI's default unless `KIT_SECURITY_EFFORT` is set.
-  OpenCode's CLI sends no effort level unless one is set, so DeepSeek's
-  own default, `high`, applies ([OpenCode CLI](#opencode-cli)).
+- The scan defaults to `xhigh` on Anthropic and OpenAI. On Go with
+  OpenCode, the default model DeepSeek V4.1 Flash scans at `max`. Go
+  with Claude Code uses the CLI's default unless `KIT_SECURITY_EFFORT`
+  is set.
 
 ### OpenCode CLI
 
@@ -1198,16 +1223,17 @@ date is given):
 - An effort setting is added to the model id as `provider/model#variant`
   (v2's replacement for `--variant`), once the pinned release's `/api/model`
   shows the model offers it. Variants differ per model: DeepSeek V4.1 Flash
-  offers `low`, `high` and `max`. OpenCode v2 rejects a variant the model
+  offers `low`, `high` and `max` (checked with `GET /api/model` on 2.5.1,
+  2026-12-28). OpenCode v2 rejects a variant the model
   lacks (`VariantUnavailableError`, mapped to `provider.no-route`), so the
   run checks the model's variants first and fails with a clear message naming
-  the variants there are. Unset, it sends no variant and the model's own
-  default applies (`high` for DeepSeek V4.1 Flash). OpenCode's session title
+  the variants there are. With a different model and no explicit effort,
+  the model's own default applies. OpenCode's session title
   goes to the model in `agents.title.model`.
   An effort setting made for Claude Code on Go can fail once the runner
   follows the provider: DeepSeek V4.1 Flash has no `medium` or `xhigh`.
-  Change it to one of the model's variants, unset it, or set the runner to
-  `claude-code` to keep the old run.
+  Choose a supported variant, clear the override to use the kit default,
+  or set the runner to `claude-code` to keep the old run.
 - Every OpenCode run uses `opencode run --standalone --print-logs --format json`
   (v2's `--standalone` keeps a run on a private server instead of the shared
   background service). The review and triage read the JSON event stream
@@ -1602,11 +1628,23 @@ carry the kit update that adds this path.
 
 The [local pre-PR scan](#local-pre-pr-review-and-scan) sends bounded
 committed evidence to the chosen runner and supports repeat rounds with
-private reports. Use `security-scan-local.mjs` to reproduce the hosted
-scan with the repository's GitHub settings and the workflow's scanner
-in a prepared checkout. It also runs without a PR number. Each command
-embeds defaults generated from the same source so its trusted launcher
-needs no additional defaults file.
+private reports. To reproduce the hosted scan with the base repository's
+GitHub settings, use the trusted launcher prepared in the
+[local review guide](#local-pre-pr-review-and-scan). From a prepared
+checkout, supply the full base repository name, PR number and current
+head SHA. Verify the repository name yourself. Its default branch supplies
+the code that runs with your GitHub login and configured provider key.
+
+```sh
+"$node_bin" "$reviewer" scan --hosted --repo OWNER/REPO --pr 42 --head HEAD_SHA
+```
+
+Hosted mode uses `gh` to fetch `security-scan-local.mjs` from the base
+repository's default branch and runs that copy outside the checkout.
+Use plain `scan` for private pre-PR reports without `gh`. For a stand-in,
+follow the [installed procedure](../.github/gh-agent-kit/scan-stand-in.md),
+including its manual launch and separate `post` step. The direct
+`security-scan-local.mjs` command also supports runs without a PR number.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no

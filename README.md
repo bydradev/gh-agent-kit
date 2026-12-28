@@ -42,11 +42,10 @@ and scan commands run on macOS or Linux.
   verdict), with a record of what was scanned. Known-vulnerable
   dependencies are left to a dependency scanner such as Dependabot
   ([The security scan](docs/setup.md#the-security-scan)). Anthropic, OpenCode Go
-  and OpenAI can also run the scan locally. Its result can stand in for a hosted
-  scan that twice failed to complete, only under the conditions the
-  [installed procedure](.github/gh-agent-kit/scan-stand-in.md)
-  sets: the failures that qualify, a provider key the operator supplied,
-  and a result the command marks eligible.
+  and OpenAI also support [`scan --hosted`](docs/setup.md#the-local-security-scan)
+  to reproduce the workflow locally. After two qualifying hosted failures,
+  follow the [stand-in rules](.github/gh-agent-kit/scan-stand-in.md) for
+  credentials, eligibility and posting.
 - **Local pre-PR review and scan.** Run either check on committed changes
   with Claude Code, OpenCode Go or Codex. Fix findings in private repeat
   rounds and batch fixes before pushing to reduce hosted workflow runs.
@@ -153,11 +152,10 @@ the default runners, models and reasoning effort for each provider.
 
 | Provider | Runner | PR review | Security scan | Issue triage |
 | --- | --- | --- | --- | --- |
-| `anthropic` (default) | Claude Code | `claude-opus-5-5`, medium | `claude-opus-5-5`, xhigh | `claude-sonnet-5-5`, medium |
-| `opencode-go` | OpenCode CLI | `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | `deepseek-v4.1-flash` |
-| `openai` | `codex` (Responses API) | `gpt-6.2-sol`, xhigh | `gpt-6.2-sol`, xhigh | `gpt-6.2-sol`, low |
+| `anthropic` (default) | Claude Code | `claude-opus-5-6`, medium | `claude-opus-5-6`, xhigh | `claude-sonnet-5-6`, high |
+| `opencode-go` | OpenCode CLI | `deepseek-v4.1-flash`, high | `deepseek-v4.1-flash`, max | `deepseek-v4.1-flash`, high |
+| `openai` | `codex` (Responses API) | `gpt-6.2-sol`, high | `gpt-6.2-sol`, xhigh | `gpt-6.2-sol`, medium |
 
-On Go the model chooses the default effort ([OpenCode CLI](docs/setup.md#opencode-cli)).
 The update check, issue-link check and runner-shutdown retry use no model.
 
 - **[OpenAI](docs/setup.md#hosted-openai)** uses the Responses API directly.
@@ -181,13 +179,14 @@ The update check, issue-link check and runner-shutdown retry use no model.
 
 Every model, effort level, turn and time limit and size limit is a setting
 ([`docs/setup.md`](docs/setup.md#3-add-the-secret-and-the-settings) lists
-them). Each default was backtested against cheaper models on the same past
-work. [The backtests page](docs/reports/README.md) puts every model tested
-side by side, with what it found and what it cost:
+them). See [Upgrading model defaults](docs/setup.md#upgrading-model-defaults)
+for the settings that preserve previous defaults.
+The [historical backtests](docs/reports/README.md) compare what the tested
+models found and what they cost.
 
-- **Reviews and scans.** Opus 5.5 was the better reviewer and stays the
-  default. On Go, DeepSeek V4.1 Flash found 10 of Opus's 14 findings (one
-  in part), raised none that were wrong and cost about a tenth as much
+- **Reviews and scans.** In the backtest, DeepSeek V4.1 Flash on Go found
+  10 of Opus 5.5's 14 findings (one in part), raised none that were wrong
+  and cost about a tenth as much
   (off-peak; DeepSeek costs double at peak hours); it rates severity
   higher, so it blocks more often. It was also the only Go model tested
   that fit Go Plus's allowance at the maintainer's measured volume of 644
