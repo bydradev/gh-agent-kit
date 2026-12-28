@@ -1,4 +1,4 @@
-// issue-triage's sweep dispatches: the server in the triage job only queues
+// issue-triage's sweep dispatches: the triage job only queues
 // them, "Pass the sweep's dispatches on" hands the queue to the dispatch
 // job, and that job, the only one holding actions: write, starts one run
 // per queued issue. The steps are read from the workflow and run against
@@ -114,11 +114,17 @@ function dispatch(t, queue, rules) {
 const run = (n) => `workflow run issue-triage.yml --repo acme/widgets --ref main -f issue=${n}`;
 const read = (n) => `api repos/acme/widgets/issues/${n} --jq`;
 const DAY = 86400000;
-const issue = (n, labels = ["needs-triage"], { state = "open", updated = Date.now() } = {}) => ({
+const issue = (
+  n,
+  labels = ["needs-triage"],
+  { state = "open", updated = Date.now(), type = "User", pr = false } = {},
+) => ({
   match: `^api repos/acme/widgets/issues/${n} `,
   json: {
     number: n,
     state,
+    user: { type },
+    ...(pr ? { pull_request: { url: "x" } } : {}),
     labels: labels.map((name) => ({ name })),
     updated_at: new Date(updated).toISOString().replace(/\.\d+Z$/, "Z"),
   },
@@ -138,20 +144,24 @@ test("issue-triage.yml: the dispatch job starts one run per queued issue", (t) =
 });
 
 test("issue-triage.yml: the dispatch job leaves an issue that changed since it was queued", (t) => {
-  const r = dispatch(t, "8 12 15 21 30", [
+  const r = dispatch(t, "8 12 15 21 25 26 30", [
     issue(8, ["triaged", "bug"]),
     issue(12, [], { state: "closed" }),
     issue(15, ["in-progress"]),
     issue(21, ["needs-operator"]),
+    issue(25, ["needs-triage"], { type: "Bot" }),
+    issue(26, ["needs-triage"], { pr: true }),
     issue(30, ["in-progress"], { updated: Date.now() - 8 * DAY }),
     { match: "^workflow run ", stdout: "" },
   ]);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.deepEqual(calls(r), [read(8), read(12), read(15), read(21), read(30), run(30)]);
+  assert.deepEqual(calls(r), [read(8), read(12), read(15), read(21), read(25), read(26), read(30), run(30)]);
   assert.match(r.stdout, /not dispatched: #8 now carries triaged, since the sweep queued it/);
   assert.match(r.stdout, /not dispatched: #12 is closed, since the sweep queued it/);
   assert.match(r.stdout, /not dispatched: #15 now carries in-progress, since/);
   assert.match(r.stdout, /not dispatched: #21 now carries needs-operator, since/);
+  assert.match(r.stdout, /not dispatched: #25 was authored by a bot, since/);
+  assert.match(r.stdout, /not dispatched: #26 is a pull request, since/);
   assert.match(r.stdout, /dispatched issue-triage.yml for #30 on main/);
 });
 
@@ -212,7 +222,7 @@ test("issue-triage.yml: only the dispatch job can start workflow runs", () => {
   const job = block(lines.indexOf("  dispatch:"));
   assert.ok(job.includes(lines[writers[0]]), "the actions: write is the dispatch job's");
   assert.ok(job.some((l) => l.trim() === "needs: triage"));
-  assert.ok(!job.some((l) => /claude|opencode|mcp-server/.test(l.replace(/#.*/, ""))));
+  assert.ok(!job.some((l) => /claude|opencode|openai|mcp-server|actions\/checkout/.test(l.replace(/#.*/, ""))));
   // The triage job has no permissions of its own, so it runs with the
   // workflow's.
   const triage = block(lines.indexOf("  triage:"));

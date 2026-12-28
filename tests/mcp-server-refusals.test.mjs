@@ -195,35 +195,10 @@ test("triage refuses an empty comment", async (t) => {
   await refuses(server, [["comment", { body: " \n " }, /^body must be non-empty text/]]);
 });
 
-test("the sweep's dispatch refuses a bad number, one off the list, and a second dispatch", async (t) => {
-  const dir = tempDir(t);
-  const env = {
-    ELIGIBLE_ISSUES: path.join(dir, "eligible"),
-    DISPATCH_LOG: path.join(dir, "dispatched"),
-    DISPATCH_QUEUE: path.join(dir, "dispatch-queue"),
-    GITHUB_REF_NAME: "main",
-  };
-  fs.writeFileSync(env.ELIGIBLE_ISSUES, "8\n");
-  fs.writeFileSync(env.DISPATCH_LOG, "");
-  fs.writeFileSync(env.DISPATCH_QUEUE, "");
-  const server = await startServer(t, {
-    mode: "sweep",
-    env,
-    rules: [triageIssue({ labels: [{ name: "needs-triage" }] })],
-  });
-  const first = await server.call("dispatch", { number: 8 });
-  assert.equal(first.isError, false, first.text);
-  await refuses(server, [
-    ["dispatch", { number: 0 }, /^number must be a positive integer/],
-    ["dispatch", { number: 7 }, /^#7 is not in this sweep's eligible list/],
-    ["dispatch", { number: 8 }, /^#8 was already dispatched by this sweep/],
-  ]);
-  // One queued run, from the one call allowed.
-  assert.equal(fs.readFileSync(env.DISPATCH_QUEUE, "utf8"), "8\n");
-});
-
-test("the server refuses an unknown mode", async (t) => {
-  const server = await startServer(t, { mode: "deploy", env: {} });
-  assert.notEqual(await server.exited, 0);
-  assert.match(server.stderr(), /usage: mcp-server\.mjs review \| triage \| sweep/);
+test("the server refuses unknown modes and the retired sweep mode", async (t) => {
+  for (const mode of ["deploy", "sweep"]) {
+    const server = await startServer(t, { mode, env: {} });
+    assert.notEqual(await server.exited, 0);
+    assert.match(server.stderr(), /usage: mcp-server\.mjs review \| triage/);
+  }
 });

@@ -17,7 +17,6 @@ import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workfl
 const FILE = "issue-triage.yml";
 const TRIAGE_ALLOWED =
   "Read,Grep,Glob,mcp__agent-kit__view,mcp__agent-kit__comments,mcp__agent-kit__comment_body,mcp__agent-kit__search,mcp__agent-kit__read_issue,mcp__agent-kit__open_prs,mcp__agent-kit__info,mcp__agent-kit__add_label,mcp__agent-kit__remove_label,mcp__agent-kit__comment";
-const SWEEP_ALLOWED = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
 
 function settings(t, env) {
   const dir = tempDir(t);
@@ -367,17 +366,6 @@ test("issue-triage.yml, Run the triage on OpenCode: everything is denied but rea
   for (const k of ["bash", "edit", "webfetch", "websearch", "task", "skill"]) {
     assert.ok(!triage.some((rule) => rule.action === k), k);
   }
-
-  // The sweep's tools only, but still the reads the skill needs.
-  const sweep = run(t, { allowed: SWEEP_ALLOWED }).config.permissions;
-  assert.deepEqual(
-    sweep.filter((rule) => rule.action.startsWith("agent-kit_")),
-    [
-      { action: "agent-kit_list_eligible", resource: "*", effect: "allow" },
-      { action: "agent-kit_dispatch", resource: "*", effect: "allow" },
-    ],
-  );
-  assert.ok(sweep.some((rule) => rule.action === "read" && rule.resource === "*" && rule.effect === "allow"));
 
   const unknown = run(t, { allowed: "Read,Bash" });
   assert.equal(unknown.status, 5, unknown.stdout + unknown.stderr);

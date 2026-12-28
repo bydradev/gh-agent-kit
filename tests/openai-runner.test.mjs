@@ -126,6 +126,32 @@ async function expectNoResult(env) {
   await assert.rejects(fs.stat(env.RESULT), { code: "ENOENT" });
 }
 
+test("direct runs reject below-minimum turn budgets before starting the model or MCP", async (t) => {
+  const { env } = await fixture(t);
+  for (const [mode, settings, prefix, min] of [
+    ["review", reviewEnv(env), "KIT_REVIEW", 3],
+    ["scan", env, "KIT_SECURITY", 4],
+    ["verify", env, "KIT_SECURITY", 4],
+    ["triage", triageEnv(env), "KIT_TRIAGE", 5],
+  ]) {
+    const setting = prefix + "_MAX_TURNS";
+    await assert.rejects(
+      runOpenAI(mode, { ...settings, [setting]: String(min - 1) }, {
+        fetchImpl: () => assert.fail("OpenAI must not start"),
+        spawnImpl: () => assert.fail("MCP must not start"),
+      }),
+      (error) => {
+        assert.deepEqual(openAIFailure(mode, error), {
+          status: 1,
+          diagnostic: `Set ${setting} to a whole number from ${min} to 500; cause: other`,
+        });
+        return true;
+      },
+    );
+    await expectNoResult(env);
+  }
+});
+
 test("requests only the direct endpoint, retains stateless reasoning and confines scan reads", async (t) => {
   const { env, workspace, scan, temp } = await fixture(t);
   await fs.mkdir(path.join(workspace, ".git"));
@@ -233,16 +259,25 @@ test("scan requires complete input coverage, exact counts and schema", async (t)
     });
     await expectNoResult(env);
   }
+  const incomplete = [
+    files(),
+    output(fn("Read", { path: "sample.txt" }, "incomplete-1")),
+    output(fn("Grep", { query: "FINDME" }, "incomplete-2")),
+  ];
   await assert.rejects(
     runOpenAI(
       "scan",
-      { ...env, KIT_SECURITY_MAX_TURNS: "1" },
+      { ...env, KIT_SECURITY_MAX_TURNS: "4" },
       {
-        fetchImpl: () => assert.fail("a forced blind completion should not be sent"),
+        fetchImpl: () => {
+          assert.ok(incomplete.length, "a forced blind completion should not be sent");
+          return incomplete.shift();
+        },
       },
     ),
     (error) => error.message === "turn limit" && openAIFailure("scan", error).status === 13,
   );
+  assert.equal(incomplete.length, 0);
   const patch = path.join(scan, "diff.patch");
   const paged = [
     files(),
@@ -270,7 +305,10 @@ test("verification verifies the complete known candidate set", async (t) => {
   }
   const verdicts = [second, first];
   const replies = [...scanReads(scan, "verify"), answer({ verdicts })];
-  const result = await runOpenAI("verify", env, { fetchImpl: () => replies.shift() });
+  const result = await runOpenAI("verify", { ...env, KIT_SECURITY_MAX_TURNS: "4" }, {
+    fetchImpl: () => replies.shift(),
+  });
+  assert.equal(result.num_turns, 4);
   assert.deepEqual(result.structured_output, { verdicts });
 });
 
@@ -392,26 +430,47 @@ function stubMcp(t, names, onSpawn, { closed = false, hang = false, mode = "revi
   };
 }
 
-test("review and sweep requests use their phase defaults when settings are omitted", async (t) => {
+const triageNames = [
+  "view", "comments", "comment_body", "search", "read_issue",
+  "open_prs", "info", "add_label", "remove_label", "comment",
+];
+
+function triageEnv(env) {
+  return {
+    ...env,
+    RESULT: path.join(env.RUNNER_TEMP, "triage-result.json"),
+    TRIAGE_ALLOWED: [
+      "Read",
+      "Grep",
+      "Glob",
+      ...triageNames.map((name) => "mcp__agent-kit__" + name),
+    ].join(","),
+    MCP_CONFIG: JSON.stringify({
+      mcpServers: {
+        "agent-kit": {
+          command: "node",
+          args: ["/opt/agent-kit/mcp-server.mjs", "triage"],
+          env: {
+            GH_TOKEN_FILE: path.join(env.RUNNER_TEMP, "gh-token"),
+            STATE_FILE: path.join(env.RUNNER_TEMP, "agent-kit-state.json"),
+            TRIAGE_ISSUE: "8",
+            TRIAGE_EVENT: "dispatch",
+          },
+        },
+      },
+    }),
+  };
+}
+
+test("review and single-issue triage requests use their phase defaults when settings are omitted", async (t) => {
   const { env } = await fixture(t);
   const review = reviewEnv(env);
   delete review.KIT_REVIEW_MODEL;
   delete review.KIT_REVIEW_EFFORT;
-  const sweepNames = ["list_eligible", "dispatch"];
-  const config = JSON.parse(review.MCP_CONFIG);
-  const server = config.mcpServers["agent-kit"];
-  server.args[1] = "sweep";
-  delete server.env.GITHUB_WORKSPACE;
-  const sweep = {
-    ...env,
-    MCP_CONFIG: JSON.stringify(config),
-    TRIAGE_ALLOWED: sweepNames.map((name) => "mcp__agent-kit__" + name).join(","),
-    RESULT: path.join(env.RUNNER_TEMP, "sweep-result.json"),
-  };
 
-  for (const [mode, settings, names, serverMode, effort] of [
-    ["review", review, reviewNames, "review", "high"],
-    ["triage", sweep, sweepNames, "sweep", "medium"],
+  for (const [mode, settings, names, effort] of [
+    ["review", review, reviewNames, "high"],
+    ["triage", triageEnv(env), triageNames, "medium"],
   ]) {
     const result = await runOpenAI(mode, settings, {
       fetchImpl(_url, { body }) {
@@ -420,10 +479,24 @@ test("review and sweep requests use their phase defaults when settings are omitt
         assert.equal(request.reasoning.effort, effort);
         return answer("Done.");
       },
-      spawnImpl: stubMcp(t, names, undefined, { mode: serverMode }),
+      spawnImpl: stubMcp(t, names, undefined, { mode }),
     });
     assert.equal(result.num_turns, 1);
   }
+});
+
+test("the OpenAI runner refuses retired sweep configuration before starting the MCP server or any API call", async (t) => {
+  const { env } = await fixture(t);
+  const triage = triageEnv(env);
+  const config = JSON.parse(triage.MCP_CONFIG);
+  config.mcpServers["agent-kit"].args[1] = "sweep";
+  triage.MCP_CONFIG = JSON.stringify(config);
+  triage.TRIAGE_ALLOWED = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
+  await assert.rejects(runOpenAI("triage", triage, {
+    fetchImpl() { assert.fail("invalid sweep reached the API"); },
+    spawnImpl() { assert.fail("invalid sweep started MCP"); },
+  }), { message: "other" });
+  await expectNoResult(triage);
 });
 
 test("retries a transient request without replaying a GitHub tool or logging final prose", async (t) => {
@@ -463,6 +536,28 @@ test("retries a transient request without replaying a GitHub tool or logging fin
   assert.equal(result.num_turns, 2);
   assert.doesNotMatch(await fs.readFile(env.RESULT, "utf8"), /fixture private/);
 });
+
+for (const [mode, configure, setting, names, calls] of [
+  ["review", reviewEnv, "KIT_REVIEW_MAX_TURNS", reviewNames, ["pr", "post_report"]],
+  ["triage", triageEnv, "KIT_TRIAGE_MAX_TURNS", triageNames, ["view", "comments", "add_label", "comment"]],
+]) {
+  test(`${mode} completes its required tool calls and finishes at the minimum budget`, async (t) => {
+    const { env } = await fixture(t);
+    const replies = [
+      ...calls.map((name, i) => output(fn("mcp__agent-kit__" + name, { body: "", page: null }, i))),
+      answer("Done."),
+    ];
+    const budget = replies.length;
+    const result = await runOpenAI(mode, { ...configure(env), [setting]: String(budget) }, {
+      fetchImpl(_url, { body }) {
+        if (replies.length === 1) assert.equal(JSON.parse(body).tool_choice, "none");
+        return replies.shift();
+      },
+      spawnImpl: stubMcp(t, names, undefined, { mode }),
+    });
+    assert.equal(result.num_turns, budget);
+  });
+}
 
 test("rejects duplicate calls, untrusted MCP configuration and closed state", async (t) => {
   const { env } = await fixture(t);

@@ -267,12 +267,12 @@ jobs:
         run: |
           # Where a setting's value came from, for the errors below.
           from() { local v="FROM_$1"; printf '%s' "${!v:-unset}"; }
-          # A whole number from 1 to the maximum, or the default when unset.
+          # A whole number in range (minimum 1 unless given), or the default when unset.
           number() {
-            local name=$1 value=$2 default=$3 max=$4
+            local name=$1 value=$2 default=$3 max=$4 min=${5:-1}
             [ -n "$value" ] || value=$default
-            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -gt "$max" ]; then
-              echo "::error::the setting $name must be a whole number from 1 to $max, not '$value' ($(from "$name"))"
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
+              echo "::error::the setting $name must be a whole number from $min to $max, not '$value' ($(from "$name"))"
               exit 1
             fi
             echo "$name=$value" >> "$GITHUB_ENV"
@@ -411,7 +411,9 @@ jobs:
             default_effort=""
           fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
-          number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
+          min_turns=1
+          if [ "$provider" = openai ]; then min_turns=3; fi
+          number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500 "$min_turns"
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
           number KIT_REVIEW_TIMEOUT_MINUTES "$TIMEOUT" 30 360
@@ -846,12 +848,12 @@ jobs:
         run: |
           # Where a setting's value came from, for the errors below.
           from() { local v="FROM_$1"; printf '%s' "${!v:-unset}"; }
-          # A whole number from 1 to the maximum, or the default when unset.
+          # A whole number in range (minimum 1 unless given), or the default when unset.
           number() {
-            local name=$1 value=$2 default=$3 max=$4
+            local name=$1 value=$2 default=$3 max=$4 min=${5:-1}
             [ -n "$value" ] || value=$default
-            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -gt "$max" ]; then
-              echo "::error::the setting $name must be a whole number from 1 to $max, not '$value' ($(from "$name"))"
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
+              echo "::error::the setting $name must be a whole number from $min to $max, not '$value' ($(from "$name"))"
               exit 1
             fi
             echo "$name=$value" >> "$GITHUB_ENV"
@@ -990,7 +992,9 @@ jobs:
             default_effort=""
           fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
-          number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500
+          min_turns=1
+          if [ "$provider" = openai ]; then min_turns=3; fi
+          number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500 "$min_turns"
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
           number KIT_REVIEW_TIMEOUT_MINUTES "$TIMEOUT" 30 360

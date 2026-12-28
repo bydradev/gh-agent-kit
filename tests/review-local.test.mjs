@@ -412,3 +412,186 @@ test(
     assertClean();
   },
 );
+
+test(
+  "hosted mode interrupts discovery before starting the scanner",
+  { timeout: 30000 },
+  async (t) => {
+    const { options, assertClean, calls, scanLog } = fixture(t, { stall: "discovery" });
+    const child = spawn(process.execPath, [wrapper, ...hostArgs], {
+      cwd: options.cwd,
+      env: { ...options.env, SCAN_LOG: scanLog },
+      stdio: "ignore",
+    });
+    t.after(() => child.kill("SIGTERM"));
+    const closed = once(child, "close");
+    for (let attempts = 0; attempts < 650 && child.exitCode === null && !calls().length; attempts++)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    const [discovery] = calls();
+    assert.ok(discovery);
+    child.kill("SIGINT");
+    assert.deepEqual(await closed, [130, null]);
+    assert.throws(() => process.kill(discovery.pid, 0), { code: "ESRCH" });
+    assert.equal(existsSync(scanLog), false);
+    assertClean();
+  },
+);
+
+function networkFixture(t, request, timeout = false) {
+  const f = fixture(t);
+  const dir = dirname(f.work);
+  const started = join(dir, "request.json");
+  const out = join(dir, "result.json");
+  const source = join(dir, "real-scanner.mjs");
+  const checkedIn = readFileSync(
+    fileURLToPath(new URL(`../${scannerPath}`, import.meta.url)),
+    "utf8",
+  );
+  const deadline = request === "git" ? "GIT_FETCH_TIMEOUT_MS" : "GH_REQUEST_TIMEOUT_MS";
+  const scanner = timeout
+    ? checkedIn.replace(new RegExp(`const ${deadline} = [0-9_]+;`), `const ${deadline} = 5000;`)
+    : checkedIn;
+  if (timeout) assert.notEqual(scanner, checkedIn);
+  const bytes = Buffer.from(scanner);
+  const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  writeFileSync(source, bytes);
+
+  // The GitHub fixture serves the real scanner blob. Once that scanner
+  // starts, it either stalls on its repository API read or reaches Git.
+  const stalled = `
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(started)}, JSON.stringify({
+  pid: process.pid, parent: process.ppid,
+}));
+// The fixture ends even if a regression prevents cancellation.
+setTimeout(() => process.exit(98), 15000);
+`;
+  writeFileSync(
+    join(f.bin, "gh"),
+    nodeStub(
+      process.execPath,
+      `
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(1);
+if (args.includes("--hostname") && args.includes("graphql")) {
+  console.log(JSON.stringify(${JSON.stringify(
+    metadata({
+      ...validFile,
+      object: { oid, byteSize: bytes.length },
+    }),
+  )}));
+} else if (args.includes("repos/${repo}/git/blobs/${oid}")) {
+  const bytes = readFileSync(${JSON.stringify(source)});
+  console.log(JSON.stringify({
+    sha: ${JSON.stringify(oid)}, size: bytes.length, encoding: "base64",
+    content: bytes.toString("base64"),
+  }));
+} else if (args.includes("repos/${repo}")) {
+  ${request === "github" ? stalled : 'console.log(JSON.stringify({ owner: { type: "User" }, default_branch: "main" }));'}
+} else {
+  process.exitCode = 9;
+}
+`,
+    ),
+    { mode: 0o700 },
+  );
+
+  // Use Git itself for the fetch, with its SSH transport replaced by a
+  // stall. No network, host credentials or user Git config are needed.
+  const git = spawnSync("which", ["git"], { encoding: "utf8" });
+  assert.equal(git.status, 0, git.stderr);
+  rmSync(join(f.bin, "git"));
+  symlinkSync(realpathSync(git.stdout.trim()), join(f.bin, "git"));
+  const ssh = join(f.bin, "ssh");
+  writeFileSync(
+    ssh,
+    nodeStub(process.execPath, `import { writeFileSync } from "node:fs";${stalled}`),
+    {
+      mode: 0o700,
+    },
+  );
+  Object.assign(f.options.env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_SSH: ssh,
+    GIT_SSH_VARIANT: "ssh",
+    HOME: dir,
+  });
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    ["remote", "add", "origin", `git@github.com:${repo}.git`],
+  ]) {
+    const result = spawnSync(git.stdout.trim(), args, f.options);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  return { ...f, out, started };
+}
+
+function runningProcess(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+  // A dead transport may still be waiting for the system to reap it.
+  const ps = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+  return !ps.stdout?.trim().startsWith("Z");
+}
+
+for (const [request, signal] of [
+  ["github", "SIGINT"],
+  ["git", "SIGTERM"],
+  ["github", null],
+  ["git", null],
+]) {
+  test(
+    `the real hosted scanner cleans up a stalled ${request} request after ${signal ?? "its timeout"}`,
+    { timeout: 30000 },
+    async (t) => {
+      const f = networkFixture(t, request, !signal);
+      const child = spawn(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
+        cwd: f.options.cwd,
+        env: f.options.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      const closed = once(child, "close");
+      try {
+        for (
+          let attempts = 0;
+          attempts < 650 && child.exitCode === null && !existsSync(f.started);
+          attempts++
+        )
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.ok(existsSync(f.started), output);
+        const { pid, parent } = JSON.parse(readFileSync(f.started, "utf8"));
+        assert.ok(runningProcess(pid), output);
+        assert.ok(runningProcess(parent), output);
+        assert.ok(readdirSync(f.work).some((entry) => entry.startsWith("security-scan-local-")));
+        if (signal) child.kill(signal);
+        assert.deepEqual(await closed, [3, null], output);
+        assert.match(output, /The scan did not complete\./);
+        assert.equal(runningProcess(pid), false, `the ${request} transport survived: pid ${pid}`);
+        assert.equal(runningProcess(parent), false, `its parent survived: pid ${parent}`);
+        const result = JSON.parse(readFileSync(f.out, "utf8"));
+        assert.equal(result.completed, false);
+        assert.equal(result.eligible, false);
+        if (signal) assert.equal(result.error, `interrupted by ${signal}`);
+        else if (request === "git")
+          assert.match(result.error, /^git fetch .* failed: request timed out$/);
+        else assert.equal(result.error, "gh request timed out");
+        f.assertClean();
+      } finally {
+        child.kill("SIGTERM");
+        if (existsSync(f.started)) {
+          const { pid } = JSON.parse(readFileSync(f.started, "utf8"));
+          if (runningProcess(pid)) process.kill(pid, "SIGKILL");
+        }
+      }
+    },
+  );
+}

@@ -51,7 +51,7 @@ for (const [file, kind, phases] of jobs) {
     assert.match(install, /^ {10}GH_TOKEN: \$\{\{ secrets.GITHUB_TOKEN \}\}$/m);
     for (const [, step] of phases) assert.ok(text.indexOf(INSTALL) < text.indexOf(step));
 
-    const env = { [`KIT_${kind}_RUNNER`]: "codex", CANDIDATES: "1" };
+    const env = { [`KIT_${kind}_RUNNER`]: "codex", CANDIDATES: "1", TRIAGE_ISSUE: "8" };
     for (const [phase, name] of [["install", INSTALL], ...phases]) {
       const condition = ifOf(file, { step: name });
       assert.equal(runs(condition, { env }), true, name);
@@ -63,6 +63,7 @@ for (const [file, kind, phases] of jobs) {
         );
       }
       if (kind === "TRIAGE") {
+        assert.equal(runs(condition, { env: { ...env, TRIAGE_ISSUE: "" } }), false, name);
         assert.equal(
           runs(condition, { env, steps: { gate: { outputs: { skip: "true" } } } }),
           false,
@@ -227,7 +228,6 @@ function runOpenAI(
     GITHUB_TOKEN: "also-job-token",
     PROMPT: "Read the appropriate kit skill.",
     MCP_CONFIG: '{"mcpServers":{}}',
-    MCP_MODE: "triage",
     ALLOWED: "Read,mcp__agent-kit__view",
     REVIEW_ALLOWED: "Read,mcp__agent-kit__files",
     SCAN_ALLOWED: "Read,Grep,Glob",
@@ -321,8 +321,7 @@ test("OpenAI wrappers report one annotation with a fixed cause", (t) => {
   const phases = jobs.flatMap(([file, kind, entries]) =>
     entries.map(([phase, step]) => ({ file, kind, phase, step })),
   );
-  phases.push({ ...phases.find(({ phase }) => phase === "triage"), env: { MCP_MODE: "sweep" } });
-  for (const { file, kind, phase, step, env } of phases) {
+  for (const { file, kind, phase, step } of phases) {
     for (const [status, cause] of [
       [10, "key or credit"],
       [11, "rate limit"],
@@ -332,7 +331,7 @@ test("OpenAI wrappers report one annotation with a fixed cause", (t) => {
       [15, "runner shutdown or cancel"],
       [7, "other"],
     ]) {
-      const failed = runOpenAI(t, file, kind, phase, step, { status, env });
+      const failed = runOpenAI(t, file, kind, phase, step, { status });
       assert.equal(failed.status, 1, step);
       assert.ok(
         failed.stdout.includes(
@@ -349,24 +348,6 @@ test("OpenAI wrappers report one annotation with a fixed cause", (t) => {
       }
     }
   }
-});
-
-test("OpenAI triage sweeps use only listing and dispatch, with an explicit sweep prompt", (t) => {
-  const allow = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
-  const { seen, status } = runOpenAI(
-    t,
-    "issue-triage.yml",
-    "TRIAGE",
-    "triage",
-    "Run the triage on OpenAI",
-    {
-      env: { MCP_MODE: "sweep", ALLOWED: allow, PROMPT: "Read the kit skill." },
-    },
-  );
-  assert.equal(status, 0);
-  assert.equal(seen.env.TRIAGE_ALLOWED, allow);
-  assert.match(seen.env.PROMPT, /list_eligible tool and use its dispatch tool/);
-  assert.doesNotMatch(seen.env.PROMPT, /Read the kit skill/);
 });
 
 test("the OpenAI scan's results pass through candidate collection and fresh verification", (t) => {

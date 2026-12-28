@@ -131,7 +131,7 @@ const relayStream = (stream) => {
 // What an interrupt (SIGINT, SIGTERM) stops and removes: the CLI processes
 // running, and the scan's work directory and incomplete result.
 const children = new Set();
-const running = { work: null, abort: null, interrupted: null };
+const running = { work: null, abort: null, interrupted: null, network: null };
 
 // ---------------------------------------------------------------------------
 // Settings: the settings job's "Read the settings file and variables" and
@@ -539,18 +539,129 @@ function git(dir, args, { env, raw = false, ok = false, input } = {}) {
     maxBuffer: 1 << 30,
     encoding: raw ? "buffer" : "utf8",
   });
+  checkGitResult(args, r, ok);
+  return r.status === 0 ? (raw ? r.stdout : r.stdout.replace(/\n$/, "")) : null;
+}
+
+function checkGitResult(args, r, ok = false) {
   if (r.error?.code === "ENOENT")
     fail("git is not on PATH outside this repository and the scan's working directory");
-  if (r.status !== 0) {
-    if (ok) return null;
+  if (r.status !== 0 && !ok) {
     fail(
       `git ${args.join(" ")} failed: ${String(r.stderr ?? r.error)
         .trim()
         .slice(0, 300)}`,
     );
   }
-  return raw ? r.stdout : r.stdout.replace(/\n$/, "");
 }
+
+// Scan network commands need to yield to signal handlers. On macOS and Linux,
+// a process group includes the transport and credential helpers Git starts.
+const GH_REQUEST_TIMEOUT_MS = 30_000;
+const GIT_FETCH_TIMEOUT_MS = 300_000;
+const NETWORK_TIMEOUT = "request timed out";
+function runNetwork(command, args, { cwd, timeout, maxBuffer }) {
+  const group = process.platform !== "win32";
+  const child = spawn(tool(command), args, {
+    cwd,
+    env: toolEnv(),
+    detached: group,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const signal = (name) => {
+    if (!child.pid) return false;
+    if (!group)
+      return name === 0 ? child.exitCode === null && child.signalCode === null : child.kill(name);
+    try {
+      return process.kill(-child.pid, name);
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      return false;
+    }
+  };
+  let reason;
+  let closed = false;
+  let forced = false;
+  let force;
+  const stop = (why) => {
+    if (reason) return;
+    reason = why;
+    // Allow Git to handle termination, including removing locks.
+    signal("SIGTERM");
+    force = setTimeout(() => {
+      forced = true;
+      signal("SIGKILL");
+      if (closed) finish(null);
+      else {
+        // A helper retaining a pipe must not prevent the child from closing.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    }, 1000);
+  };
+  const timeoutTimer = setTimeout(() => stop(NETWORK_TIMEOUT), timeout);
+  const stdout = [];
+  const stderr = [];
+  let finish;
+  const done = new Promise((resolve) => {
+    finish = (status, error) => {
+      clearTimeout(timeoutTimer);
+      clearTimeout(force);
+      running.network = null;
+      resolve({
+        status: reason || error ? null : status,
+        stdout: reason || error ? "" : Buffer.concat(stdout).toString("utf8"),
+        stderr: reason ?? error?.message ?? Buffer.concat(stderr).toString("utf8"),
+        error,
+      });
+    };
+    for (const [stream, chunks] of [
+      [child.stdout, stdout],
+      [child.stderr, stderr],
+    ]) {
+      let size = 0;
+      stream.on("data", (chunk) => {
+        if (reason) return;
+        size += chunk.length;
+        if (size > maxBuffer) stop("request output exceeded the buffer limit");
+        else chunks.push(chunk);
+      });
+    }
+    let spawnError;
+    child.once("error", (error) => {
+      spawnError = error;
+    });
+    child.once("close", (status) => {
+      closed = true;
+      if (!reason || forced || !signal(0)) finish(status, spawnError);
+    });
+  });
+  running.network = { stop, done };
+  return done.then((result) => {
+    if (running.interrupted) fail(`interrupted by ${running.interrupted}`);
+    if (command === "gh" && reason === NETWORK_TIMEOUT) fail(`gh ${NETWORK_TIMEOUT}`);
+    return result;
+  });
+}
+
+async function fetchBranch(dir, branch) {
+  const args = [
+    "fetch",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "origin",
+    `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+  ];
+  const r = await runNetwork("git", [...GIT_SAFE, ...args], {
+    cwd: dir,
+    timeout: GIT_FETCH_TIMEOUT_MS,
+    maxBuffer: 1 << 30,
+  });
+  checkGitResult(args, r);
+}
+
+const scanGh = (args) =>
+  runNetwork("gh", args, { timeout: GH_REQUEST_TIMEOUT_MS, maxBuffer: 1 << 26 });
 
 // A repository of the command's own in work, whose object store is the
 // user's (through objects/info/alternates) and whose git reads no
@@ -612,8 +723,8 @@ export const isRepoName = (s) =>
 
 // The repository's owner type and default branch from the API, or null with
 // the reason when gh cannot read them.
-function readRepository(repo) {
-  const r = gh(["api", "--method", "GET", `repos/${repo}`]);
+async function readRepository(repo) {
+  const r = await scanGh(["api", "--method", "GET", `repos/${repo}`]);
   if (r.status !== 0) {
     warn(`gh could not read ${repo}: ${(r.stderr || "gh is not installed").trim().slice(0, 200)}`);
     return { info: null, why: "gh could not read the repository" };
@@ -631,9 +742,9 @@ function readRepository(repo) {
 // The repository's default branch and its commit, as GitHub has them now,
 // or null with the reason. GraphQL takes the names as variables, so no
 // branch name goes into a URL.
-function readDefaultBranchTip(repo) {
+function defaultBranchRequest(repo) {
   const [owner, name] = repo.split("/");
-  const r = gh([
+  return [
     "api",
     "graphql",
     "-f",
@@ -642,7 +753,10 @@ function readDefaultBranchTip(repo) {
     `owner=${owner}`,
     "-f",
     `name=${name}`,
-  ]);
+  ];
+}
+
+function readDefaultBranchTip(repo, r) {
   if (r.status !== 0) {
     warn(`gh could not read ${repo}: ${(r.stderr || "gh is not installed").trim().slice(0, 200)}`);
     return { tip: null, why: "gh could not read the repository's default branch" };
@@ -663,13 +777,13 @@ function readDefaultBranchTip(repo) {
 // the reason when they cannot be read. Only an organization's repository has
 // organization variables: for a user's, GitHub answers that endpoint with
 // HTTP 422 (seen on 2026-12-07), so it is not asked.
-function readVariables(repo, ownerType) {
+async function readVariables(repo, ownerType) {
   if (!ownerType) return { vars: null, why: "the repository's owner could not be read with gh" };
   const vars = {};
   const scopes =
     ownerType === "Organization" ? ["organization-variables", "variables"] : ["variables"];
   for (const scope of scopes) {
-    const r = gh([
+    const r = await scanGh([
       "api",
       "--method",
       "GET",
@@ -2778,7 +2892,7 @@ export async function scan(
     );
     let repo = opts.repo ?? originRepo;
     if (!repo) {
-      const r = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+      const r = await scanGh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
       repo = r.status === 0 ? r.stdout.trim() : null;
     }
     if (!isRepoName(repo)) fail("could not tell the repository's name; pass --repo owner/name");
@@ -2788,12 +2902,12 @@ export async function scan(
       );
     result.repo = repo;
     // The repository: its owner, for the variables, and its default branch.
-    const { info, why: infoWhy } = readRepository(repo);
+    const { info, why: infoWhy } = await readRepository(repo);
     // The pull request, read only.
     let pr = null;
     if (opts.pr !== undefined) {
       if (!/^[1-9][0-9]*$/.test(opts.pr)) fail("--pr takes a pull request number");
-      const r = gh([
+      const r = await scanGh([
         "pr",
         "view",
         opts.pr,
@@ -2838,7 +2952,7 @@ export async function scan(
       if (pr.author.is_bot && pr.headRefName.startsWith("release-please--"))
         ineligible.push("the pull request is a release-please one, which the hosted scan skips");
       if (ineligible.length === 0) {
-        const p = gh([
+        const p = await scanGh([
           "api",
           "--method",
           "GET",
@@ -2882,15 +2996,7 @@ export async function scan(
       ineligible.push(
         "--no-fetch: the base and the default branch were not fetched, so they may be older than GitHub's",
       );
-    else
-      for (const b of new Set([baseName, defaultBranch]))
-        git(repoDir, [
-          "fetch",
-          "--no-tags",
-          "--no-recurse-submodules",
-          "origin",
-          `+refs/heads/${b}:refs/remotes/origin/${b}`,
-        ]);
+    else for (const b of new Set([baseName, defaultBranch])) await fetchBranch(repoDir, b);
     const baseRef = `refs/remotes/origin/${baseName}`;
     const base = git(repoDir, ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
       ok: true,
@@ -2950,7 +3056,9 @@ export async function scan(
         .toString("utf8")
         .replace(/\n+$/, "");
     }
-    const { vars, why } = info ? readVariables(repo, info.ownerType) : { vars: null, why: infoWhy };
+    const { vars, why } = info
+      ? await readVariables(repo, info.ownerType)
+      : { vars: null, why: infoWhy };
     if (!vars) ineligible.push(`${why}, so the settings may not be the hosted scan's`);
     const raw = pickSettings(parseSettingsFile(fileText), vars ?? {});
     const overrides = {
@@ -3005,7 +3113,10 @@ export async function scan(
     let runner;
     const temp = openai ? path.join(workPath, "responses") : work;
     if (openai) {
-      const { tip, why: tipWhy } = readDefaultBranchTip(repo);
+      const { tip, why: tipWhy } = readDefaultBranchTip(
+        repo,
+        await scanGh(defaultBranchRequest(repo)),
+      );
       if (!tip) fail(`${tipWhy}, so the OpenAI runner cannot be trusted`);
       if (tip.name !== defaultBranch || tip.oid !== defaultCommit)
         fail(
@@ -3173,9 +3284,11 @@ export async function scan(
     say("The scan did not complete.");
     return EXIT.INCOMPLETE;
   } finally {
-    running.work = null;
-    running.abort = null;
-    if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (!running.interrupted) {
+      running.work = null;
+      running.abort = null;
+      if (work) fs.rmSync(work, { recursive: true, force: true });
+    }
   }
 }
 
@@ -3461,7 +3574,7 @@ export async function post(argv, { cwd = process.cwd(), env = process.env } = {}
       fail(
         `the result's repository ${result.repo} is not origin's, ${originRepo ?? "not a GitHub repository"}; post from a checkout of the repository it scanned`,
       );
-    const { tip, why } = readDefaultBranchTip(result.repo);
+    const { tip, why } = readDefaultBranchTip(result.repo, gh(defaultBranchRequest(result.repo)));
     if (!tip)
       fail(
         `${why}, so the default branch this command trusts cannot be checked; nothing is posted`,
@@ -3667,6 +3780,8 @@ if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === 
     interrupting = true;
     running.interrupted = signal;
     const kids = [...children];
+    const network = running.network;
+    network?.stop(`interrupted by ${signal}`);
     for (const child of kids) child.kill("SIGTERM");
     sayError(`interrupted by ${signal}`);
     try {
@@ -3684,6 +3799,7 @@ if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === 
     for (const child of kids)
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await Promise.race([Promise.all(kids.map(gone)), realSleep(1)]);
+    await network?.done;
     if (running.work) {
       try {
         fs.rmSync(running.work, { recursive: true, force: true });
@@ -3697,5 +3813,7 @@ if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === 
   };
   process.on("SIGINT", interrupted);
   process.on("SIGTERM", interrupted);
-  main().then((code) => process.exit(code), crash);
+  main().then((code) => {
+    if (!running.interrupted) process.exit(code);
+  }, crash);
 }

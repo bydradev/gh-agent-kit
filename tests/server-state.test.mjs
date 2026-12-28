@@ -46,30 +46,21 @@ test("pr-review.yml: the review's server keeps the run's posts in a file under R
   assert.equal(server.env.STATE_FILE, path.join(dir, "agent-kit-state.json"));
 });
 
-test("issue-triage.yml: triage's and the sweep's server keep the run's posts in a file under RUNNER_TEMP", (t) => {
-  for (const mode of ["triage", "sweep"]) {
-    const { dir, server } = settings(t, "issue-triage.yml", {
-      MCP_MODE: mode,
-      TRIAGE_ISSUE: mode === "triage" ? "8" : "",
-      TRIAGE_EVENT: "issues",
-      ELIGIBLE_ISSUES: "eligible",
-      DISPATCH_LOG: "dispatched",
-    });
-    assert.deepEqual(server.args, ["/opt/agent-kit/mcp-server.mjs", mode]);
-    assert.equal(server.env.STATE_FILE, path.join(dir, "agent-kit-state.json"));
-    assert.equal(server.env.DISPATCH_LOG, "dispatched");
-  }
+test("issue-triage.yml: triage's server keeps the run's posts in a file under RUNNER_TEMP", (t) => {
+  const { dir, server } = settings(t, "issue-triage.yml", {
+    TRIAGE_ISSUE: "8",
+    TRIAGE_EVENT: "issues",
+  });
+  assert.deepEqual(server.args, ["/opt/agent-kit/mcp-server.mjs", "triage"]);
+  assert.equal(server.env.STATE_FILE, path.join(dir, "agent-kit-state.json"));
 });
 
 // A vouched github-actions[bot] issue's hash, from the gate, reaches the
 // server; any other run passes none.
 test("issue-triage.yml: the server gets the vouched text's hash only when the gate wrote one", (t) => {
   const base = {
-    MCP_MODE: "triage",
     TRIAGE_ISSUE: "8",
     TRIAGE_EVENT: "labeled",
-    ELIGIBLE_ISSUES: "eligible",
-    DISPATCH_LOG: "dispatched",
   };
   const vouched = settings(t, "issue-triage.yml", {
     ...base,

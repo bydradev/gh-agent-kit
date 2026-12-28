@@ -226,7 +226,6 @@ function settings(t, wf, env) {
     PR: "7",
     EVENT_HEAD: "a".repeat(40),
     EVENT_BASE: "main",
-    MCP_MODE: "triage",
     TRIAGE_ISSUE: "8",
     TRIAGE_EVENT: "issues",
     ...env,

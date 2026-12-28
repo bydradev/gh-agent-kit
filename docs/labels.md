@@ -79,18 +79,20 @@ Side paths:
   *Triage (revised)* comment and removes `agent:approved`: the plan
   changed, so the approval no longer applies. `in-progress` is removed on a
   reopen.
-- **Stale claim.** The weekly sweep looks at `in-progress` issues with no
-  activity for seven days. If no open pull request closes the issue (one
-  whose author has write access or is a GitHub App), the bot posts one
-  *Triage: stale claim* comment; it never removes the claim itself.
-- **Untriaged backlog.** The sweep also triages open issues that carry
-  `needs-triage` or no state label at all, one run per issue.
+- **Stale claim.** The weekly sweep queues `in-progress` issues idle for
+  at least seven days that have no stale claim warning. If no open pull
+  request closes the issue (one whose author has write access or is a
+  GitHub App), its triage run posts one *Triage: stale claim* comment
+  and leaves the claim in place.
+- **Untriaged backlog.** The sweep also queues open issues that carry
+  `needs-triage` or no state label at all. Queueing uses GitHub metadata.
+  Each queued issue gets its own triage run if it is still eligible.
 - **Issues the reviewer files.** The reviewer needs [standing operator
   permission](setup.md#issues-the-reviewer-files). An issue `github-actions[bot]` opened
-  (the reviewer's `file_issue`) starts under `needs-operator`, and no event
-  on it reaches the bot, nor does the sweep, until the operator adds
-  `needs-triage`, which vouches for its text as it stands. It then follows
-  the main path; after an edit it needs `needs-triage` again. Until then,
+  (the reviewer's `file_issue`) starts under `needs-operator`. The operator
+  adds `needs-triage` to vouch for the text and trigger individual triage.
+  The sweep excludes bot-authored issues. After an edit, the operator
+  adds `needs-triage` again. Until then,
   the triage bot and the reviewer see it in other runs with its title and
   body withheld.
 - **Work the operator asked for directly.** The agent the operator asked

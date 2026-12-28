@@ -302,6 +302,7 @@ for (const [phase, file, prefix] of workflows) {
         ["RUNNER", overrides.RUNNER ?? defaults.runner],
         ["MODEL", overrides.MODEL ?? defaults.model],
         ["EFFORT", overrides.EFFORT ?? customModelEffort ?? defaults.effort ?? ""],
+        ["MAX_TURNS", phase === "triage" ? "40" : "80"],
       ]) {
         const assignment = `${prefix}_${setting}=`;
         assert.deepEqual(
@@ -309,6 +310,35 @@ for (const [phase, file, prefix] of workflows) {
           [assignment + value],
           result,
         );
+      }
+    }
+  });
+
+  test(`${phase}: turn budgets use the OpenAI floor only for OpenAI`, (t) => {
+    const dir = tempDir(t);
+    const envFile = path.join(dir, "github-env");
+    const script = stepScript(file, `Read the ${phase} settings`);
+    const min = { review: 3, scan: 4, triage: 5 }[phase];
+    const setting = `${prefix}_MAX_TURNS`;
+    for (const [provider, value, status] of [
+      ["openai", min - 1, 1],
+      ["openai", min, 0],
+      ["anthropic", 1, 0],
+      ["opencode-go", 1, 0],
+    ]) {
+      writeFileSync(envFile, "");
+      const run = runStep(dir, script, {
+        GITHUB_ENV: envFile,
+        PROVIDER: provider,
+        MAX_TURNS: String(value),
+      });
+      assert.equal(run.status, status, run.stdout + run.stderr);
+      const assignments = readFileSync(envFile, "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith(setting + "="));
+      assert.deepEqual(assignments, status ? [] : [`${setting}=${value}`]);
+      if (status) {
+        assert.ok(run.stdout.includes(`${setting} must be a whole number from ${min} to 500`));
       }
     }
   });

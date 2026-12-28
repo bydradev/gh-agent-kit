@@ -255,12 +255,12 @@ jobs:
         run: |
           # Where a setting's value came from, for the errors below.
           from() { local v="FROM_$1"; printf '%s' "${!v:-unset}"; }
-          # A whole number from 1 to the maximum, or the default when unset.
+          # A whole number in range (minimum 1 unless given), or the default when unset.
           number() {
-            local name=$1 value=$2 default=$3 max=$4
+            local name=$1 value=$2 default=$3 max=$4 min=${5:-1}
             [ -n "$value" ] || value=$default
-            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -gt "$max" ]; then
-              echo "::error::the setting $name must be a whole number from 1 to $max, not '$value' ($(from "$name"))"
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
+              echo "::error::the setting $name must be a whole number from $min to $max, not '$value' ($(from "$name"))"
               exit 1
             fi
             echo "$name=$value" >> "$GITHUB_ENV"
@@ -399,7 +399,9 @@ jobs:
             default_effort=""
           fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
-          number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
+          min_turns=1
+          if [ "$provider" = openai ]; then min_turns=5; fi
+          number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500 "$min_turns"
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
           number KIT_TRIAGE_TIMEOUT_MINUTES "$TIMEOUT" 15 360
@@ -441,9 +443,6 @@ jobs:
       dispatch: ${{ steps.queue.outputs.issues }}
     # Checked by the settings job, which fails on a value outside 1 to 360.
     timeout-minutes: ${{ fromJSON(vars.KIT_TRIAGE_TIMEOUT_MINUTES || needs.settings.outputs.KIT_TRIAGE_TIMEOUT_MINUTES || '15') }}
-    # The runner context is not available in a job's env (GitHub's context
-    # availability table), so the two files under the runner's temp
-    # directory are named by the first step below.
     env:
       TRIAGE_ISSUE: ${{ github.event.issue.number || github.event.inputs.issue }}
       TRIAGE_EVENT: ${{ github.event.action || 'dispatch' }}
@@ -621,12 +620,12 @@ jobs:
         run: |
           # Where a setting's value came from, for the errors below.
           from() { local v="FROM_$1"; printf '%s' "${!v:-unset}"; }
-          # A whole number from 1 to the maximum, or the default when unset.
+          # A whole number in range (minimum 1 unless given), or the default when unset.
           number() {
-            local name=$1 value=$2 default=$3 max=$4
+            local name=$1 value=$2 default=$3 max=$4 min=${5:-1}
             [ -n "$value" ] || value=$default
-            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -gt "$max" ]; then
-              echo "::error::the setting $name must be a whole number from 1 to $max, not '$value' ($(from "$name"))"
+            if ! [[ "$value" =~ ^[1-9][0-9]*$ ]] || [ "${#value}" -gt 6 ] || [ "$value" -lt "$min" ] || [ "$value" -gt "$max" ]; then
+              echo "::error::the setting $name must be a whole number from $min to $max, not '$value' ($(from "$name"))"
               exit 1
             fi
             echo "$name=$value" >> "$GITHUB_ENV"
@@ -765,7 +764,9 @@ jobs:
             default_effort=""
           fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
-          number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500
+          min_turns=1
+          if [ "$provider" = openai ]; then min_turns=5; fi
+          number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500 "$min_turns"
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
           number KIT_TRIAGE_TIMEOUT_MINUTES "$TIMEOUT" 15 360
@@ -773,7 +774,7 @@ jobs:
       # lacked write access (docs/security.md at v1.0.256); this step keeps
       # that gate. On every single-issue run, the issue's author needs
       # write access for the model to read the issue's text, since that
-      # text can try to steer it (the sweep leaves such issues out, above,
+      # text can try to steer it (the sweep leaves such issues out,
       # but this holds for a dispatch by hand too); on an issue event the
       # actor (its editor or labeller) needs it as well. The permission
       # field reports the base role: maintain as write, triage as read
@@ -913,7 +914,7 @@ jobs:
       # No step needs git credentials, so keep the job token out of the
       # checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -924,25 +925,14 @@ jobs:
       # tool, so gh (whose subcommands accept --web, which launches a
       # configured program with the token) is never in its hands. The
       # server runs from a root-owned copy outside the checkout, so nothing
-      # in the checkout is executed. The sweep reads the list the workflow
-      # wrote and queues a run per issue through the server's dispatch
-      # tool, which takes only a number from that list (gh workflow run
-      # would accept --ref, and so a branch's edited workflow); the
-      # dispatch job, which runs no model, starts the queued runs on this
-      # branch, and the sweep writes nothing else. The issue number is
-      # validated before it reaches the server's environment, because a
-      # dispatch input could otherwise rewrite it.
+      # in the checkout is executed.
       - name: Scope the bot's tools to this run
-        if: steps.gate.outputs.skip != 'true'
-        env:
-          ISSUE: ${{ github.event.issue.number || github.event.inputs.issue }}
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         run: |
-          case "$ISSUE" in
-            *[!0-9]*) echo "::error::issue must be a number, got '$ISSUE'"; exit 1 ;;
-          esac
-          echo "DISPATCH_LOG=$RUNNER_TEMP/dispatched" >> "$GITHUB_ENV"
-          echo "DISPATCH_QUEUE=$RUNNER_TEMP/dispatch-queue" >> "$GITHUB_ENV"
-          echo "ELIGIBLE_ISSUES=$RUNNER_TEMP/eligible-issues" >> "$GITHUB_ENV"
+          if ! [[ "$TRIAGE_ISSUE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::issue must be a positive integer"
+            exit 1
+          fi
           # Root copies the server out of the checkout, before "Remove the
           # checkout's symlinks" runs, so a link there would copy whatever
           # it leads to, as pr-review.yml's restore step says.
@@ -958,13 +948,7 @@ jobs:
           # no subagent and no worktree (pr-review.yml says why); its file
           # reads stay inside the checkout and out of .git.
           echo "DENIED=Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Workflow,Skill,SendMessage,TaskStop,ScheduleWakeup,CronCreate,CronDelete,RemoteTrigger,EnterWorktree,ExitWorktree,Monitor,PushNotification,Artifact,SendUserFile,ShareOnboardingGuide,Read(//proc/**),Read(//dev/**),Read(//${GITHUB_WORKSPACE#/}/.git/**)" >> "$GITHUB_ENV"
-          if [ -n "$ISSUE" ]; then
-            echo "MCP_MODE=triage" >> "$GITHUB_ENV"
-            echo "ALLOWED=Read,Grep,Glob,mcp__agent-kit__view,mcp__agent-kit__comments,mcp__agent-kit__comment_body,mcp__agent-kit__search,mcp__agent-kit__read_issue,mcp__agent-kit__open_prs,mcp__agent-kit__info,mcp__agent-kit__add_label,mcp__agent-kit__remove_label,mcp__agent-kit__comment" >> "$GITHUB_ENV"
-          else
-            echo "MCP_MODE=sweep" >> "$GITHUB_ENV"
-            echo "ALLOWED=mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch" >> "$GITHUB_ENV"
-          fi
+          echo "ALLOWED=Read,Grep,Glob,mcp__agent-kit__view,mcp__agent-kit__comments,mcp__agent-kit__comment_body,mcp__agent-kit__search,mcp__agent-kit__read_issue,mcp__agent-kit__open_prs,mcp__agent-kit__info,mcp__agent-kit__add_label,mcp__agent-kit__remove_label,mcp__agent-kit__comment" >> "$GITHUB_ENV"
       # A public repository's public-content check, which the server runs
       # on the triage comment before posting it, is the repository's rule,
       # so it comes from the default branch through the contents API (which
@@ -973,7 +957,7 @@ jobs:
       # any other failure, or a path that is not a file the API returns
       # whole, fails the run rather than post unchecked.
       - name: Install the default branch's public-content check
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -1012,43 +996,61 @@ jobs:
             break
           done
           rm -f -- "$RUNNER_TEMP/public-content.json" "$RUNNER_TEMP/public-content.err"
-      # The sweep's candidates are computed here, not by the model: every
-      # open issue labelled needs-triage, carrying no state label, or
-      # labelled in-progress with no activity for 7 days. The server's
-      # dispatch tool queues a run only for a number in this list, once.
+      # A sweep lists candidates from issue metadata and rechecks them before
+      # queuing. Only the separate dispatch job can start the queued runs.
       - name: List the issues a sweep dispatches
         if: env.TRIAGE_ISSUE == '' && env.KIT_ISSUE_TRIAGE == 'on'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
+          eligible="$RUNNER_TEMP/eligible-issues"
+          log="$RUNNER_TEMP/dispatched"
+          queue="$RUNNER_TEMP/dispatch-queue"
+          : > "$log"
+          : > "$queue"
+          echo "ELIGIBLE_ISSUES=$eligible" >> "$GITHUB_ENV"
+          echo "DISPATCH_LOG=$log" >> "$GITHUB_ENV"
+          echo "DISPATCH_QUEUE=$queue" >> "$GITHUB_ENV"
           # Every page (the issues endpoint also lists pull requests; drop
-          # them), so no open issue falls past a fetch limit.
+          # them). A failed page fails the step before it queues anything.
           gh api --paginate "repos/$REPO/issues?state=open&per_page=100" \
             --jq '.[] | select(.pull_request == null and .user.type != "Bot") | select(
                 (.labels | map(.name) | index("needs-triage")) != null
                 or ((.labels | map(.name)) - ["needs-triage","triaged","in-progress","needs-operator"] | length) == (.labels | length)
-                or ((.labels | map(.name) | index("in-progress")) != null and (now - (.updated_at | fromdate)) > 7 * 86400)
-              ) | .number' | sort -n > "$RUNNER_TEMP/candidates"
-          : > "$DISPATCH_LOG"
-          : > "$DISPATCH_QUEUE"
-          # A stale in-progress claim that already carries the warning is not
-          # dispatched again: the warning is posted once.
-          : > "$ELIGIBLE_ISSUES"
-          while IFS= read -r n; do
-            [ -n "$n" ] || continue
-            # Plain assignments: a failed call fails the sweep (a process
-            # substitution or an || fallback would quietly drop the issue).
-            # Labels one a line: a label name may contain a comma or a space.
-            info=$(gh api --method GET "repos/$REPO/issues/$n" --jq '.user.login, .labels[].name')
-            author=$(head -n 1 <<<"$info")
-            labels=$(tail -n +2 <<<"$info")
-            # An issue whose author lacks write access is not dispatched:
-            # the gate below would refuse its run (every sweep, until an
-            # operator handles the issue), so it is left out here too. A
-            # 404 (a login GitHub no longer resolves for this repository)
-            # counts as no access, so one such issue cannot stall every
-            # sweep; any other failure fails the sweep.
+                or ((.labels | map(.name) | index("in-progress")) != null and (now - (.updated_at | fromdate)) >= 7 * 86400)
+              ) | .number' | sort -un > "$eligible"
+          echo "candidates: $(tr '\n' ' ' < "$eligible")"
+
+          while IFS= read -r n <&3; do
+            if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::the sweep listed an invalid issue number"
+              exit 1
+            fi
+            # A failed API call fails the sweep, leaving already queued
+            # issues available to the dispatch job. The list may be stale.
+            info=$(gh api --method GET "repos/$REPO/issues/$n" --jq '
+              (.labels | map(.name)) as $l
+              | .user.login,
+                (if .state != "open" then "is closed"
+                 elif .pull_request != null then "is a pull request"
+                 elif .user.type == "Bot" then "was authored by a bot"
+                 elif ($l | index("needs-triage")) != null or
+                      ($l - ["needs-triage","triaged","in-progress","needs-operator"] | length) == ($l | length)
+                 then "eligible"
+                 elif ($l | index("in-progress")) != null and (now - (.updated_at | fromdate)) >= 7 * 86400
+                 then "stale"
+                 else "was triaged or has an active claim"
+                 end)')
+            author=${info%%$'\n'*}
+            state=${info#*$'\n'}
+            if [ "$state" != "eligible" ] && [ "$state" != "stale" ]; then
+              echo "not dispatched: #$n $state, since the sweep listed it"
+              echo "$n" >> "$log"
+              continue
+            fi
+            # An unresolved login (404) counts as no access. Any other
+            # failure must be visible and leave this issue unhandled.
             if permission=$(gh api --method GET "repos/$REPO/collaborators/$author/permission" --jq .permission 2>"$RUNNER_TEMP/permission-error"); then
               :
             elif grep -q 'HTTP 404' "$RUNNER_TEMP/permission-error"; then
@@ -1059,16 +1061,23 @@ jobs:
             fi
             case "$permission" in
               admin|write) ;;
-              *) echo "#$n: author $author has '$permission' access, not write; not dispatched"; continue ;;
+              *)
+                echo "not dispatched: #$n author lacks write access"
+                echo "$n" >> "$log"
+                continue ;;
             esac
-            if grep -qxF -- in-progress <<<"$labels" && ! grep -qxF -- needs-triage <<<"$labels"; then
+            if [ "$state" = "stale" ]; then
               warned=$(gh api --paginate "repos/$REPO/issues/$n/comments" \
                 --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | split("\n") | index("## Triage: stale claim")) != null) | .id' | wc -l)
-              [ "$warned" -eq 0 ] || continue
+              if [ "$warned" -ne 0 ]; then
+                echo "not dispatched: #$n already has a stale claim warning"
+                echo "$n" >> "$log"
+                continue
+              fi
             fi
-            echo "$n" >> "$ELIGIBLE_ISSUES"
-          done < "$RUNNER_TEMP/candidates"
-          echo "eligible: $(tr '\n' ' ' < "$ELIGIBLE_ISSUES")"
+            echo "$n" >> "$queue"
+            echo "$n" >> "$log"
+          done 3< "$eligible"
       # The model's GitHub reads and writes go through the MCP server in
       # .github/scripts/mcp-server.mjs (installed root-owned above), which
       # Claude Code starts from the --mcp-config below. The token is not in
@@ -1080,11 +1089,9 @@ jobs:
       # (blockReadsOutsideWorkingDirectories); and its own process and
       # subprocesses see empty GH_TOKEN and GITHUB_TOKEN. The server keeps
       # what the run has posted in a file beside the token's (STATE_FILE),
-      # and the sweep's dispatches in DISPATCH_LOG and DISPATCH_QUEUE, so
-      # its per-run limits hold when OpenCode carries the run on in a new
-      # process.
+      # so its per-run limits hold when OpenCode carries the run on.
       - name: Write the model's settings and the MCP server's configuration
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PRIVATE_REPO_NAMES: ${{ secrets.PRIVATE_REPO_NAMES }}
@@ -1106,9 +1113,9 @@ jobs:
           if [ -n "${PUBLIC_CONTENT_CHECK:-}" ]; then
             (umask 077 && printf '%s' "$PRIVATE_REPO_NAMES" > "$RUNNER_TEMP/private-repo-names")
           fi
-          mcp=$(jq -cn --arg check "${PUBLIC_CONTENT_CHECK:-}" --arg names "$RUNNER_TEMP/private-repo-names" --arg tokenfile "$RUNNER_TEMP/gh-token" --arg repo "$REPO" --arg mode "$MCP_MODE" --arg issue "$TRIAGE_ISSUE" --arg event "$TRIAGE_EVENT" \
-            --arg eligible "$ELIGIBLE_ISSUES" --arg log "$DISPATCH_LOG" --arg queue "$DISPATCH_QUEUE" --arg ref "$GITHUB_REF_NAME" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg state "$RUNNER_TEMP/agent-kit-state.json" --arg vouched "${VOUCHED_TEXT_SHA256:-}" \
-            '{mcpServers: {"agent-kit": {command: "node", args: ["/opt/agent-kit/mcp-server.mjs", $mode], env: ({GH_TOKEN_FILE: $tokenfile, GITHUB_REPOSITORY: $repo, TRIAGE_ISSUE: $issue, TRIAGE_EVENT: $event, ELIGIBLE_ISSUES: $eligible, DISPATCH_LOG: $log, DISPATCH_QUEUE: $queue, GITHUB_REF_NAME: $ref, GITHUB_RUN_ID: $run, GITHUB_RUN_ATTEMPT: $attempt, STATE_FILE: $state} + (if $check == "" then {} else {PUBLIC_CONTENT_CHECK: $check, PRIVATE_REPO_NAMES_FILE: $names} end) + (if $vouched == "" then {} else {VOUCHED_TEXT_SHA256: $vouched} end))}}}')
+          mcp=$(jq -cn --arg check "${PUBLIC_CONTENT_CHECK:-}" --arg names "$RUNNER_TEMP/private-repo-names" --arg tokenfile "$RUNNER_TEMP/gh-token" --arg repo "$REPO" --arg issue "$TRIAGE_ISSUE" --arg event "$TRIAGE_EVENT" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg state "$RUNNER_TEMP/agent-kit-state.json" --arg vouched "${VOUCHED_TEXT_SHA256:-}" \
+            '{mcpServers: {"agent-kit": {command: "node", args: ["/opt/agent-kit/mcp-server.mjs", "triage"], env: ({GH_TOKEN_FILE: $tokenfile, GITHUB_REPOSITORY: $repo, TRIAGE_ISSUE: $issue, TRIAGE_EVENT: $event, GITHUB_RUN_ID: $run, GITHUB_RUN_ATTEMPT: $attempt, STATE_FILE: $state} + (if $check == "" then {} else {PUBLIC_CONTENT_CHECK: $check, PRIVATE_REPO_NAMES_FILE: $names} end) + (if $vouched == "" then {} else {VOUCHED_TEXT_SHA256: $vouched} end))}}}')
           echo "MCP_CONFIG=$mcp" >> "$GITHUB_ENV"
       # The classifier the run steps source to name why a model run failed
       # (docs/setup.md, "When a model run fails"), written here from the
@@ -1155,7 +1162,7 @@ jobs:
       # is "other". The same file in pr-review.yml, security-scan.yml and
       # issue-triage.yml.
       - name: Write the model-error classifier
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         run: |
           cat > "$RUNNER_TEMP/model-error-guard.sh" <<'GUARD'
           # Written by "Write the model-error classifier" and sourced by the
@@ -1414,7 +1421,7 @@ jobs:
       # allowed_non_write_users path (v1.0.256), including its Ubuntu 24.04
       # AppArmor relaxation.
       - name: Install subprocess isolation dependencies
-        if: env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
         run: |
           # The image ships apt sources the kit does not use, and one failing
           # (a 403 from packages.microsoft.com on 2026-10-22) fails the
@@ -1435,7 +1442,7 @@ jobs:
       # date): a fresher claim, made after the sweep listed the issue, is
       # left alone.
       - name: Record when the run started
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -1460,7 +1467,7 @@ jobs:
       # server. Move the pin as that step says, in the three workflows
       # together.
       - name: Install Claude Code
-        if: env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
         env:
           VERSION: 2.1.352
           SHA256: 8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa
@@ -1487,7 +1494,7 @@ jobs:
       # opencode runner they go before the CLI first runs, as in the review
       # and the scan; triage needs none of them.
       - name: Remove the checkout's OpenCode configuration
-        if: env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         run: |
           rm -rf -- .opencode opencode.json opencode.jsonc
       # On the opencode runner the model runs in OpenCode's CLI
@@ -1499,7 +1506,7 @@ jobs:
       # installed root-owned outside the checkout, like Claude Code.
       # Retried the same way as Claude Code's download.
       - name: Install OpenCode
-        if: env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         env:
           VERSION: 2.5.1
           SHA256: 68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b
@@ -1525,7 +1532,7 @@ jobs:
       # branch's own workflow, so this is defence in depth rather than a
       # boundary. .git stays (OpenCode's step below moves it out).
       - name: Remove the checkout's symlinks
-        if: steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         run: |
           find . -path ./.git -prune -o -type l -print0 | while IFS= read -r -d '' link; do
             rm -f -- "$link"
@@ -1536,7 +1543,7 @@ jobs:
       # regular blob at the exact path, including real parent directories.
       # The checkout supplies no part of this script, even on first install.
       - name: Install the default branch's OpenAI runner
-        if: env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
         working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1593,7 +1600,7 @@ jobs:
       # ANTHROPIC_AUTH_TOKEN, every model alias mapped to the triage model,
       # and experimental betas and MCP tool search off.
       - name: Run the triage
-        if: env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -1601,7 +1608,7 @@ jobs:
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
           DISABLE_AUTOUPDATER: "1"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue || 'sweep' }} ${{ github.event.action || 'dispatch' }}"
+          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue }} ${{ github.event.action || 'dispatch' }}"
           RESULT: ${{ runner.temp }}/claude-result.json
         run: |
           if [ "$KIT_TRIAGE_PROVIDER" = opencode-go ]; then
@@ -1699,14 +1706,14 @@ jobs:
       # OpenCode's grep and glob tools take a path inside the checkout and
       # are checked only against their pattern, so the read rules for .git
       # do not cover them. So on the opencode runner, .git moves out of
-      # the checkout (the server's triage and sweep tools use gh, not git),
+      # the checkout (the server's triage tools use gh),
       # as the security scan does; the checkout's symlinks are already gone
       # (see "Remove the checkout's symlinks"). Paths outside the checkout
       # stay denied, and without .git OpenCode still scopes them to it
       # (tried with 1.19.3, 2026-10-26). A later step puts .git back for
       # the checkout action's cleanup, as the review and the scan do.
       - name: Hide .git from OpenCode
-        if: env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         run: mv -- .git "$RUNNER_TEMP/checkout-git"
       # The same run on OpenCode's CLI (the opencode runner), held
       # to what the Claude Code run allows (opencode.ai/docs: config,
@@ -1731,8 +1738,8 @@ jobs:
       #   step limit and title's model. v2 still translates v1 keys, but
       #   the kit does not rely on that compatibility layer.
       # - Every permission is denied, and only read, grep and glob (which
-      #   Claude Code offers without asking, the sweep included) and the
-      #   server's tools that ALLOWED names, as agent-kit_<tool>, are
+      #   Claude Code offers without asking) and the server's tools that
+      #   ALLOWED names, as agent-kit_<tool>, are
       #   allowed again. A denied tool is not offered to the model at all.
       #   Paths outside the checkout are denied (external_directory), so no
       #   rule is left at ask, whose effect in a run without a terminal the
@@ -1755,10 +1762,10 @@ jobs:
       #
       # Cost and tokens are OpenCode's own; the cost is 0 within Go's limits.
       - name: Run the triage on OpenCode
-        if: env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         env:
           AGENT_KIT_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue || 'sweep' }} ${{ github.event.action || 'dispatch' }}"
+          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue }} ${{ github.event.action || 'dispatch' }}"
           RESULT: ${{ runner.temp }}/opencode-events.jsonl
         run: |
           if [ -z "$AGENT_KIT_OPENCODE_API_KEY" ]; then
@@ -2063,10 +2070,10 @@ jobs:
             exit 1
           fi
       - name: Run the triage on OpenAI
-        if: env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
+        if: env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'codex' && steps.gate.outputs.skip != 'true'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue || 'sweep' }} ${{ github.event.action || 'dispatch' }}"
+          PROMPT: "Read .agents/skills/github-issue-triage/SKILL.md and follow it as invoked by: /github-issue-triage ${{ github.repository }} ${{ github.event.issue.number || github.event.inputs.issue }} ${{ github.event.action || 'dispatch' }}"
           RESULT: ${{ runner.temp }}/openai-result.json
         run: |
           if [ -z "$OPENAI_API_KEY" ]; then
@@ -2078,11 +2085,6 @@ jobs:
           unset GH_TOKEN GITHUB_TOKEN
           rm -f -- "$RESULT"
           export TRIAGE_ALLOWED="$ALLOWED"
-          # The sweep has only list and dispatch tools. Give it its task
-          # directly, without adding workspace reads to those permissions.
-          if [ "$MCP_MODE" = sweep ]; then
-            export PROMPT="Call the agent-kit list_eligible tool and use its dispatch tool to queue each returned issue number once. Skip issues the tool reports were not dispatched. Post nothing. End with one summary line per issue dispatched."
-          fi
           status=0
           model_wait node "$RUNNER_TEMP/openai-runner.mjs" triage || status=$?
           if [ "$(state_closed "$RUNNER_TEMP/agent-kit-state.json")" = true ]; then
@@ -2100,13 +2102,13 @@ jobs:
       # Back where actions/checkout's post step cleans its configuration,
       # whether or not the run succeeded.
       - name: Put .git back in the checkout
-        if: always() && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
+        if: always() && env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'
         run: |
           if [ -d "$RUNNER_TEMP/checkout-git" ] && [ ! -e .git ]; then
             mv -- "$RUNNER_TEMP/checkout-git" .git
           fi
       - name: Remove the token file
-        if: always() && steps.gate.outputs.skip != 'true'
+        if: always() && env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'
         run: rm -f -- "$RUNNER_TEMP/gh-token" "$RUNNER_TEMP/private-repo-names"
       # Claude Code succeeds when its turn ends, whether or not the issue
       # was touched. Every single-issue path posts one comment and leaves
@@ -2254,9 +2256,8 @@ jobs:
             has agent:approved && fail "agent:approved survived a $ACTION event"
           fi
           if [ "$ACTION" = "reopened" ] && has in-progress; then fail "in-progress survived a reopened event"; fi
-      # The sweep ends successfully whether or not it dispatched anything.
-      # the dispatch tool records each issue it queued or found handled;
-      # every issue in the list above must be in that record.
+      # Each candidate must be accounted for, either queued or skipped
+      # after checking its current eligibility.
       - name: Fail when the sweep left an eligible issue undispatched
         if: env.TRIAGE_ISSUE == '' && env.KIT_ISSUE_TRIAGE == 'on'
         run: |
@@ -2265,11 +2266,8 @@ jobs:
             echo "::error::the sweep did not dispatch triage for issue(s): $(printf '%s' "$missing" | tr '\n' ' ')"
             exit 1
           fi
-      # The issues the sweep's server queued, for the dispatch job below.
-      # Passed on whether or not this job ended well, since the server
-      # checked each when it queued it, as when it dispatched at once. Every
-      # number must also be on the list the workflow computed, so nothing
-      # but that list reaches the dispatch job.
+      # Pass on validated entries even after a failure. Every queued issue
+      # must also be on the candidate list.
       - name: Pass the sweep's dispatches on
         id: queue
         if: ${{ !cancelled() && env.TRIAGE_ISSUE == '' && env.KIT_ISSUE_TRIAGE == 'on' }}
@@ -2285,13 +2283,9 @@ jobs:
           echo "queued: ${queue:-none}"
           echo "issues=$queue" >> "$GITHUB_OUTPUT"
 
-  # The sweep's runs, started here rather than by the server in the triage
-  # job, so the token that can start a workflow run (actions: write) is
-  # never in a job where a model runs. Each number was checked by the
-  # server against the sweep's list and the issue's state when it was
-  # queued, and by the step that passed it on against the list; the
-  # issue's state is checked again here, since minutes can pass between
-  # the two. This job runs no model and starts one run per number. A
+  # This job holds the dispatch token (actions: write) and runs no model.
+  # Recheck each queued issue's state since minutes can pass after it
+  # was queued. This job starts one run per eligible number. A
   # dispatch on the job token starts a run, where a label it adds would
   # not ("Triggering a workflow from a workflow" in GitHub's docs: only
   # workflow_dispatch and repository_dispatch events, read 2026-10-29).
@@ -2320,14 +2314,15 @@ jobs:
             case "$n" in
               *[!0-9]*) echo "::error::'$n' is not an issue number"; exit 1 ;;
             esac
-            # The sweep's eligibility, as the list step and the server
-            # read it: open, and needs-triage, no state label, or an
+            # The issue must still be open, with needs-triage, no state label, or an
             # in-progress claim idle for 7 days.
             if ! now=$(gh api "repos/$REPO/issues/$n" --jq '(.labels | map(.name)) as $l
                 | if .state != "open" then "is \(.state)"
+                  elif .pull_request != null then "is a pull request"
+                  elif .user.type == "Bot" then "was authored by a bot"
                   elif ($l | index("needs-triage")) != null
                     or ($l - ["needs-triage","triaged","in-progress","needs-operator"] | length) == ($l | length)
-                    or (($l | index("in-progress")) != null and (now - (.updated_at | fromdate)) > 7 * 86400)
+                    or (($l | index("in-progress")) != null and (now - (.updated_at | fromdate)) >= 7 * 86400)
                   then "eligible"
                   else "now carries \($l | map(select(. == "triaged" or . == "in-progress" or . == "needs-operator")) | join(", "))"
                   end'); then
