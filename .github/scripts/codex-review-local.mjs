@@ -1487,8 +1487,8 @@ function invoke(executable, args, prompt, cwd, runner, env) {
     let stderrBytes = 0;
     const stderrLimit = 64 * 1024;
     function diagnostic(message) {
-      if (runner === "claude-code" && /\b(?:bubblewrap|socat)\b/i.test(message)) {
-        return "Claude Code could not start its sandbox. Check bubblewrap and socat";
+      if (runner === "claude-code" && /\b(?:bubblewrap|bwrap|socat)\b/i.test(message)) {
+        return "Claude Code could not start its sandbox. On Linux, check that bubblewrap (bwrap) and socat are on the restricted PATH: the resolved Node directory, /usr/bin, /bin, /usr/sbin or /sbin, outside the reviewed checkout";
       }
       if (
         /\b(?:unauthorized|unauthenticated|invalid[_ -]api[_ -]key|authentication(?: is)? (?:failed|required)|not logged in|access token (?:has )?expired|HTTP(?: status)? 401|status(?: code)? 401)\b/i.test(

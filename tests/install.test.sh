@@ -252,10 +252,18 @@ check test -z "$(ls -A "$work/claude-elsewhere")"
 check contains "$work/out" "kept       .claude/skills (a symlink"
 
 # Every path in a target with its mode, size, time and checksum, so a check
-# can show that nothing was written.
+# can show that nothing was written. Race fixtures write expected contents
+# and actual contents separately, so omit timestamps from those comparisons.
 snapshot() {
+  local entry
   (cd "$1" && find . -path ./.git -prune -o -print | LC_ALL=C sort | while IFS= read -r f; do
-    ls -ld -- "$f"
+    if [ "${2:-}" = without-times ]; then
+      entry=$(ls -ld -- "$f")
+      printf '%s %s\n' "${entry%% *}" "$f"
+      if [ -L "$f" ]; then readlink -- "$f"; fi
+    else
+      ls -ld -- "$f"
+    fi
     if [ -f "$f" ] && [ ! -L "$f" ]; then cksum < "$f"; fi
   done)
 }
@@ -336,13 +344,20 @@ exec "$RACE_REAL_CP" "$@"
 EOF
 chmod +x "$work/racing-bin/cp"
 race_real_cp=$(command -v cp)
-check test "$(PATH="$work/racing-bin:$PATH" RACE_REAL_CP="$race_real_cp" \
-  RACE_LAUNCHER_SOURCE="$kit/$review_launcher" RACE_LAUNCHER_TARGET="$t/$review_launcher" \
-  install "$t"; echo $?)" = 2
+with_racing_launcher() {
+  PATH="$work/racing-bin:$PATH" RACE_REAL_CP="$race_real_cp" \
+    RACE_LAUNCHER_SOURCE="$kit/$review_launcher" RACE_LAUNCHER_TARGET="$t/$review_launcher" \
+    install "$t"
+}
+mkdir -p "$t/.github/scripts"
+printf 'Local review command.\n' > "$t/$review_launcher"
+snapshot "$t" without-times > "$work/expected"
+rm -- "$t/$review_launcher"
+check test "$(with_racing_launcher; echo $?)" = 2
 check contains "$work/out" "could not create $t/$review_launcher without overwriting it"
 check contains "$t/$review_launcher" "Local review command."
-check test ! -e "$t/.github/gh-agent-kit.lock"
-check test -z "$(temp_files "$t")"
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/expected" "$work/after"
 
 it "a fresh install can adopt an identical review launcher"
 new_target
@@ -555,6 +570,23 @@ check cmp -s "$work/before" "$work/after"
 check install "$t"
 check contains "$work/out" "updated    $review_launcher"
 check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
+
+it "an upgrade preserves a managed launcher edited after preflight without changing other files"
+new_target
+git -C "$kit" checkout -q "$head"
+check install "$t"
+printf 'Edited managed workflow.\n' > "$t/.github/workflows/pr-review.yml"
+rm -- "$t/.github/workflows/security-scan.yml"
+cp "$t/$review_launcher" "$work/previous-launcher"
+printf 'Local review command.\n' > "$t/$review_launcher"
+snapshot "$t" without-times > "$work/expected"
+cp "$work/previous-launcher" "$t/$review_launcher"
+git -C "$kit" checkout -q review-launcher-upgrade
+check test "$(with_racing_launcher; echo $?)" = 2
+check contains "$work/out" "$t/$review_launcher changed during installation"
+check contains "$work/out" "save the existing file aside before retrying"
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/expected" "$work/after"
 
 it "an upgrade with missing kit history tells the operator how to verify review launcher ownership"
 new_target

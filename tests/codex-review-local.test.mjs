@@ -994,6 +994,21 @@ test("findings use a separate exit and follow-up records the fixed ID", (t) => {
   assert.equal(followUp.dispositions[0].id, id);
 });
 
+test("Claude Code sandbox diagnostics name the trusted helper locations without raw output", (t) => {
+  const { run } = fixture(t);
+  const result = run("review", {
+    launcher: neutralScript,
+    extraArgs: ["--runner", "claude-code"],
+    env: { ANTHROPIC_API_KEY: "fixture" },
+    diagnostic: { source: "stderr", message: "bwrap is missing. RAW_SANDBOX_DIAGNOSTIC" },
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /bubblewrap \(bwrap\) and socat/);
+  assert.match(result.stderr, /the resolved Node directory, \/usr\/bin, \/bin, \/usr\/sbin or \/sbin/);
+  assert.doesNotMatch(result.stderr, /RAW_SANDBOX_DIAGNOSTIC/);
+});
+
 test("incomplete results never emit a clean report or raw CLI diagnostics", (t) => {
   const { run } = fixture(t);
   for (const options of [
