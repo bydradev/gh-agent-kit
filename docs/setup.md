@@ -751,9 +751,11 @@ tab.
 
 ## Local pre-PR review and scan
 
-The installer creates `.github/scripts/review-local.mjs` when missing and
-accepts an identical file. A differing file stops the install even when
-the lock lists it as managed. Inspect the file, save it aside and retry.
+The installer creates `.github/scripts/review-local.mjs` when missing.
+It accepts the same launcher with LF or uniform CRLF checkout line
+endings and leaves its bytes untouched. Any other difference stops the
+install even when the lock lists the file as managed. Inspect the file,
+save it aside and retry.
 Upgrades normally update the implementation in `codex-review-local.mjs`.
 Run the installer with exclusive write access to the target checkout.
 Creating the launcher requires hard-link support within its target

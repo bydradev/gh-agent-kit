@@ -118,12 +118,19 @@ is_seed() { local p; for p in "${seeds[@]+"${seeds[@]}"}"; do [ "$p" = "$1" ] &&
 # name, and the temporary file's path is absolute, so it never starts with -.
 review_launcher=.github/scripts/review-local.mjs
 launcher_stage=""
+launcher_created_parents=()
 clean_launcher_stage() {
   if [ -n "$launcher_stage" ]; then
     rm -f -- "$launcher_stage/${review_launcher##*/}"
     rmdir -- "$launcher_stage"
     launcher_stage=""
   fi
+}
+clean_launcher_parents() {
+  local dir
+  for dir in "${launcher_created_parents[@]+"${launcher_created_parents[@]}"}"; do
+    rmdir -- "$dir" 2>/dev/null || true
+  done
 }
 put() {
   local tmp link_status=0 destination="$target/$1"
@@ -273,7 +280,7 @@ block_start='<!-- gh-agent-kit:work-tracking:start -->'
 block_end='<!-- gh-agent-kit:work-tracking:end -->'
 block_file=$(mktemp)
 new_agents=$(mktemp)
-trap 'rm -f -- "$block_file" "$new_agents"; clean_launcher_stage' EXIT
+trap 'rm -f -- "$block_file" "$new_agents"; clean_launcher_stage; clean_launcher_parents' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -291,12 +298,37 @@ check_destination() {
     exit 2
   fi
 }
+matches_kit_file() {
+  if cmp -s -- "$kit/$1" "$target/$1"; then
+    return 0
+  fi
+  # Git may render the stable launcher with LF or CRLF. Compare the
+  # alternate uniform rendering, preserving any CR within a line.
+  [ "$1" = "$review_launcher" ] && LC_ALL=C awk '
+    { crlf = sub(/\r$/, "") }
+    NR == 1 { original_crlf = crlf }
+    crlf != original_crlf { exit 1 }
+    { printf "%s%s", $0, crlf ? "\n" : "\r\n" }
+  ' "$kit/$1" | cmp -s -- - "$target/$1"
+}
 install_path() {
-  local p=$1
-  # mkdir -p, not install -d, which would reset an existing directory's mode.
-  [ "$check" -eq 1 ] || mkdir -p -- "$target/$(dirname "$p")"
+  local p=$1 dir
+  if [ "$check" -eq 0 ]; then
+    if [ "$p" = "$review_launcher" ]; then
+      # Roll back only the empty parents created for a failed publication.
+      for dir in "$target/.github" "$target/${review_launcher%/*}"; do
+        if [ ! -d "$dir" ]; then
+          mkdir -- "$dir"
+          launcher_created_parents=("$dir" "${launcher_created_parents[@]+"${launcher_created_parents[@]}"}")
+        fi
+      done
+    else
+      # mkdir -p keeps an existing directory's mode.
+      mkdir -p -- "$target/$(dirname "$p")"
+    fi
+  fi
   if [ "$p" = "$review_launcher" ]; then check_destination "$p"; fi
-  if [ -e "$target/$p" ] && cmp -s -- "$kit/$p" "$target/$p"; then
+  if [ -e "$target/$p" ] && matches_kit_file "$p"; then
     if [ "$p" = "$review_launcher" ]; then
       check_destination "$p"
       if [ ! -f "$target/$p" ]; then
@@ -318,6 +350,7 @@ install_path() {
     put "$p"
     changed "added      $p"
   fi
+  if [ "$p" = "$review_launcher" ]; then launcher_created_parents=(); fi
 }
 
 # Every destination, the paths to prune and the lock are checked before
@@ -330,7 +363,7 @@ for p in "${paths[@]}"; do
   fi
   install_launcher_first=1
   # The stable launcher can share a path with a repository's own script.
-  if [ -f "$target/$p" ] && ! cmp -s -- "$kit/$p" "$target/$p"; then
+  if [ -f "$target/$p" ] && ! matches_kit_file "$p"; then
     echo "error: $target/$p differs from the kit's copy; move it aside to preserve it before retrying" >&2
     exit 2
   fi

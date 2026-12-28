@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
-import { modelDefaultUpdates } from "../scripts/sync-model-defaults.mjs";
+import { modelDefaultUpdates, replaceModelDefaultBlocks } from "../scripts/sync-model-defaults.mjs";
 import { tempDir } from "./helpers/server.mjs";
 import { runStep, stepScript } from "./helpers/workflow.mjs";
 
@@ -12,6 +12,30 @@ test("installed workflow and runner defaults match the maintainer source", () =>
     modelDefaultUpdates().map(({ file }) => file),
     [],
     "Regenerate these defaults with node scripts/sync-model-defaults.mjs",
+  );
+});
+
+test("regeneration rejects malformed markers and preserves text outside valid blocks", () => {
+  const begin = "// BEGIN GENERATED MODEL DEFAULTS";
+  const end = "// END GENERATED MODEL DEFAULTS";
+  const old = `${begin}\nold defaults\n${end}`;
+  const block = `${begin}\nnew defaults\n${end}`;
+  const replace = (text) => replaceModelDefaultBlocks(text, "// ", block, 2, "fixture.mjs");
+
+  for (const text of [
+    `${begin}\nhand-written code\n${old}\n${old}`,
+    `${end}\n${old}\n${old}`,
+    `${old}\n${begin}`,
+    old,
+    `${old}\n${old}\n${old}`,
+    `${end}\n${begin}\n${old}`,
+  ]) {
+    assert.throws(() => replace(text), /fixture\.mjs has malformed model defaults markers/);
+  }
+
+  assert.equal(
+    replace(`before\n${old}\nhand-written code\n${old}\nafter\n`),
+    `before\n${block}\nhand-written code\n${block}\nafter\n`,
   );
 });
 

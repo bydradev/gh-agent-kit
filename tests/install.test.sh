@@ -359,17 +359,22 @@ check contains "$t/$review_launcher" "Local review command."
 snapshot "$t" without-times > "$work/after"
 check cmp -s "$work/expected" "$work/after"
 
-it "a link failure at a vacant launcher path explains the hard-link requirement"
-new_target
+it "a link failure at a vacant launcher path explains the requirement and preserves its parents"
 mkdir "$work/reject-link"
 printf '#!/bin/sh\nexit 1\n' > "$work/reject-link/ln"
 chmod +x "$work/reject-link/ln"
-mkdir -p "$t/.github/scripts"
-snapshot "$t" without-times > "$work/before"
-check test "$(PATH="$work/reject-link:$PATH" install "$t"; echo $?)" = 2
-check contains "$work/out" "could not create $t/$review_launcher; installing the review launcher requires hard-link support"
-snapshot "$t" without-times > "$work/after"
-check cmp -s "$work/before" "$work/after"
+for parents in none github scripts; do
+  new_target
+  case "$parents" in
+    github) mkdir "$t/.github" ;;
+    scripts) mkdir -p "$t/.github/scripts" ;;
+  esac
+  snapshot "$t" without-times > "$work/before"
+  check test "$(PATH="$work/reject-link:$PATH" install "$t"; echo $?)" = 2
+  check contains "$work/out" "could not create $t/$review_launcher; installing the review launcher requires hard-link support"
+  snapshot "$t" without-times > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
 
 it "an interrupted launcher install removes its staging directory"
 new_target
@@ -417,7 +422,43 @@ check install "$t"
 check contains "$work/out" "unchanged  $review_launcher"
 check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
 
+it "a uniform CRLF review launcher is adopted without rewriting it"
+new_target
+mkdir -p "$t/.github/scripts"
+while IFS= read -r line; do
+  printf '%s\r\n' "$line"
+done < "$kit/$review_launcher" > "$work/launcher-crlf"
+cp "$work/launcher-crlf" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "unchanged  $review_launcher"
+check install "$t"
+check contains "$work/out" "unchanged  $review_launcher"
+check cmp -s "$work/launcher-crlf" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 0
+
+it "launcher adoption rejects CRLF edits, embedded CR, mixed endings and a missing final newline"
+for variant in edited embedded mixed unterminated; do
+  new_target
+  mkdir -p "$t/.github/scripts"
+  case "$variant" in
+    edited) { cat "$work/launcher-crlf"; printf '// Edited.\r\n'; } ;;
+    embedded) { printf '\r'; cat "$work/launcher-crlf"; } ;;
+    mixed) { head -n 1 "$kit/$review_launcher"; tail -n +2 "$work/launcher-crlf"; } ;;
+    unterminated) printf '%s' "$(cat "$work/launcher-crlf")" ;;
+  esac > "$t/$review_launcher"
+  snapshot "$t" > "$work/before"
+  for run in check_mode install; do
+    check test "$("$run" "$t"; echo $?)" = 2
+    check contains "$work/out" "$review_launcher differs from the kit's copy"
+    snapshot "$t" > "$work/after"
+    check cmp -s "$work/before" "$work/after"
+  done
+done
+
 it "an edited launcher is refused even when the current kit lock lists it"
+new_target
+check install "$t"
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
 printf 'Edited.\n' > "$t/$review_launcher"
 snapshot "$t" > "$work/before"
 for run in check_mode install; do

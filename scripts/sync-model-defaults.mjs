@@ -53,6 +53,20 @@ function openaiDefaults() {
   ];
 }
 
+export function replaceModelDefaultBlocks(text, prefix, block, expectedCount, file) {
+  const opening = prefix + begin;
+  const closing = prefix + end;
+  const markers = text
+    .split("\n")
+    .filter((line) =>
+      /^[ \t]*(?:#|\/\/)[ \t]*(?:BEGIN|END) GENERATED MODEL DEFAULTS\s*$/.test(line),
+    );
+  const expected = Array.from({ length: expectedCount }, () => [opening, closing]).flat();
+  assert.deepEqual(markers, expected, file + " has malformed model defaults markers");
+
+  return text.replace(new RegExp(`^${opening}\\n[\\s\\S]*?^${closing}$`, "gm"), () => block);
+}
+
 export function modelDefaultUpdates() {
   const projections = [
     [".github/workflows/pr-review.yml", "          # ", workflowDefaults("review"), 2],
@@ -68,19 +82,12 @@ export function modelDefaultUpdates() {
     const before = readFileSync(url, "utf8");
     const indent = prefix.match(/^ */)[0];
     const block = [prefix + begin, ...lines.map((line) => indent + line), prefix + end].join("\n");
-    let count = 0;
-    const after = before.replace(
-      new RegExp(`^${prefix}${begin}\\n[\\s\\S]*?^${prefix}${end}$`, "gm"),
-      () => {
-        count++;
-        return block;
-      },
-    );
-    assert.equal(count, expectedCount, file + " model defaults block count");
+    const after = replaceModelDefaultBlocks(before, prefix, block, expectedCount, file);
     return before === after ? [] : [{ file, url, after }];
   });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  for (const { url, after } of modelDefaultUpdates()) writeFileSync(url, after);
+  const updates = modelDefaultUpdates();
+  for (const { url, after } of updates) writeFileSync(url, after);
 }
