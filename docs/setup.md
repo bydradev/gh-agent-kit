@@ -235,7 +235,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_TRIAGE_MODEL` | `claude-sonnet-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for individual triage runs |
 | `KIT_TRIAGE_EFFORT` | `high` on the default Anthropic model, `high` on Go, `medium` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_TRIAGE_MAX_TURNS` | `40` | 9 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The triage turn limit |
+| `KIT_TRIAGE_MAX_TURNS` | `40` | 10 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
 For hosted review and triage, a different Claude model uses its CLI
@@ -332,12 +332,13 @@ single tool request, except the last turn, which can only answer. Review
 requires at least 15 turns to read the skill, base instructions, PR
 context and commit history, then post the report and answer.
 Scan and verification use at least four turns so verification can read the
-file list, diff and candidates, then answer. Nine turns is the triage
-settings floor. An unlabelled, plan-ready issue needs at least those nine
-turns to read the skill, issue, comments and repository instructions, add
-type, priority and `triaged` labels, post the plan and answer. The same
-issue with `needs-triage` already applied needs ten turns to also remove
-that label. Inspecting affected code, reading linked issues or paging
+file list, diff and candidates, then answer. An unlabelled, plan-ready
+issue can finish triage in nine turns by reading the skill, issue,
+comments and repository instructions, adding type, priority and `triaged`
+labels, posting the plan and answering. The ten-turn settings floor leaves
+room to also remove `needs-triage` when it is already applied, so the next
+sweep does not queue the issue again because that label was left behind.
+Inspecting affected code, reading linked issues or paging
 through longer results can require more turns. Keep the default budgets
 of 80 for review and 40 for triage.
 The runner accepts up to 8 MiB per text file,

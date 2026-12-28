@@ -58,6 +58,34 @@ test("issue-triage.yml: the triage job hands the passed-on queue to the dispatch
   assert.equal(runs(ifOf(FILE, { job: "dispatch" }), { needs: { triage: { outputs: { dispatch } } } }), true);
 });
 
+test("issue-triage.yml: a failed sweep hands off its validated queue unless cancelled", (t) => {
+  const handoffIf = ifOf(FILE, { step: "Pass the sweep's dispatches on" });
+  const dispatchIf = ifOf(FILE, { job: "dispatch" });
+  const dispatchOutput = jobOutputs(FILE, "triage").dispatch;
+  const env = { TRIAGE_ISSUE: "", KIT_ISSUE_TRIAGE: "on" };
+  // The queue fixtures represent the entries validated before the
+  // listing step failed or the run was cancelled.
+  for (const [status, queue, shouldHandoff, expected] of [
+    ["failure", "8\n", true, "8 "],
+    ["failure", "", true, ""],
+    ["cancelled", "8\n", false, ""],
+  ]) {
+    const doHandoff = runs(handoffIf, { env, status });
+    assert.equal(doHandoff, shouldHandoff, status);
+    const result = doHandoff ? pass(t, queue) : { status: 0, outputs: {} };
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const issued = value(dispatchOutput, { steps: { queue: { outputs: result.outputs } } });
+    assert.equal(issued ?? "", expected, status);
+    const dispatchRuns = runs(dispatchIf, { status, needs: { triage: { outputs: { dispatch: issued } } } });
+    assert.equal(dispatchRuns, expected !== "", status);
+    if (dispatchRuns) {
+      const r = dispatch(t, issued, [issue(8), { match: "^workflow run ", stdout: "" }]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.deepEqual(calls(r), [read(8), run(8)]);
+    }
+  }
+});
+
 test("issue-triage.yml: the sweep's queue is passed on as issue numbers, once each", (t) => {
   const r = pass(t, "12\n8\n12\n");
   assert.equal(r.status, 0, r.stdout + r.stderr);

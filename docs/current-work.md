@@ -20,7 +20,7 @@ itself. The files the kit installs in other repositories are unchanged.
 local scans interruptible during GitHub and Git requests and makes weekly
 and manual triage sweeps queue issues without a model. Individual triage
 still uses its selected provider. Hosted OpenAI settings require at least
-15 turns for review, four for scan and verification, and nine for
+15 turns for review, four for scan and verification, and ten for
 triage. Default budgets and other providers' ranges carry forward.
 
 ### Model defaults and hosted scan launcher (2026-12-28)

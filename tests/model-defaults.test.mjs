@@ -318,7 +318,7 @@ for (const [phase, file, prefix] of workflows) {
     const dir = tempDir(t);
     const envFile = path.join(dir, "github-env");
     const script = stepScript(file, `Read the ${phase} settings`);
-    const min = { review: 15, scan: 4, triage: 9 }[phase];
+    const min = { review: 15, scan: 4, triage: 10 }[phase];
     const setting = `${prefix}_MAX_TURNS`;
     for (const [provider, value, status] of [
       ["openai", min - 1, 1],

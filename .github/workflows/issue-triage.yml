@@ -400,7 +400,7 @@ jobs:
           fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
           min_turns=1
-          if [ "$provider" = openai ]; then min_turns=9; fi
+          if [ "$provider" = openai ]; then min_turns=10; fi
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500 "$min_turns"
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -765,7 +765,7 @@ jobs:
           fi
           effort KIT_TRIAGE_EFFORT "${EFFORT:-$default_effort}"
           min_turns=1
-          if [ "$provider" = openai ]; then min_turns=9; fi
+          if [ "$provider" = openai ]; then min_turns=10; fi
           number KIT_TRIAGE_MAX_TURNS "$MAX_TURNS" 40 500 "$min_turns"
           # The triage job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.

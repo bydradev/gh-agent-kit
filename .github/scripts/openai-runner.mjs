@@ -66,7 +66,7 @@ const KIT_PREFIX = {
 // OpenAI permits one tool call per turn and reserves the last turn for an answer.
 const MIN_TURNS = {
   review: 15, // skill, three base reads, nine PR and commit reads, report, answer
-  triage: 9, // skill, issue, comments, AGENTS.md, three label operations, comment, answer
+  triage: 10, // skill, issue, comments, AGENTS.md, four label operations, comment, answer
   scan: 4, // the shared scan/verify budget must cover all three verification inputs
   verify: 4,
 };
@@ -185,6 +185,7 @@ function selectMcp(mode, env) {
     Array.isArray(server.args) && server.args.length === 2 && server.args[0] === MCP_SCRIPT,
   );
   const [, serverMode] = server.args;
+  if (mode === "triage" && serverMode === "sweep") throw new RunnerError("other", "retired_sweep");
   requireCondition(serverMode === mode);
   const allowedEnv = [
     ...MCP_COMMON_ENV,
@@ -1081,6 +1082,8 @@ export function openAIFailure(mode, error) {
     effort_setting: "Set " + effort + " to low, medium, high, xhigh or max",
     turn_setting:
       "Set " + prefix + "_MAX_TURNS to a whole number from " + MIN_TURNS[mode] + " to 500",
+    retired_sweep:
+      "OpenAI sweep mode was retired. Start a new sweep on a ref with the updated issue-triage workflow",
     model_access:
       "Check that " +
       model +

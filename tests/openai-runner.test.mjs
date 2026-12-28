@@ -127,20 +127,35 @@ async function expectNoResult(env) {
   await assert.rejects(fs.stat(env.RESULT), { code: "ENOENT" });
 }
 
+async function expectSettingsRejection(mode, settings, expectedError) {
+  let fetchAttempts = 0;
+  let spawnAttempts = 0;
+  await assert.rejects(runOpenAI(mode, settings, {
+    fetchImpl() {
+      fetchAttempts++;
+      throw new Error("OpenAI must not start");
+    },
+    spawnImpl() {
+      spawnAttempts++;
+      throw new Error("MCP must not start");
+    },
+  }), expectedError);
+  assert.equal(fetchAttempts, 0, "OpenAI must not start");
+  assert.equal(spawnAttempts, 0, "MCP must not start");
+  await expectNoResult(settings);
+}
+
 test("direct runs reject below-minimum turn budgets before starting the model or MCP", async (t) => {
   const { env } = await fixture(t);
   for (const [mode, settings, prefix, min] of [
     ["review", reviewEnv(env), "KIT_REVIEW", 15],
     ["scan", env, "KIT_SECURITY", 4],
     ["verify", env, "KIT_SECURITY", 4],
-    ["triage", triageEnv(env), "KIT_TRIAGE", 9],
+    ["triage", triageEnv(env), "KIT_TRIAGE", 10],
   ]) {
     const setting = prefix + "_MAX_TURNS";
-    await assert.rejects(
-      runOpenAI(mode, { ...settings, [setting]: String(min - 1) }, {
-        fetchImpl: () => assert.fail("OpenAI must not start"),
-        spawnImpl: () => assert.fail("MCP must not start"),
-      }),
+    await expectSettingsRejection(
+      mode, { ...settings, [setting]: String(min - 1) },
       (error) => {
         assert.deepEqual(openAIFailure(mode, error), {
           status: 1,
@@ -149,7 +164,6 @@ test("direct runs reject below-minimum turn budgets before starting the model or
         return true;
       },
     );
-    await expectNoResult(env);
   }
 });
 
@@ -493,11 +507,22 @@ test("the OpenAI runner refuses retired sweep configuration before starting the 
   config.mcpServers["agent-kit"].args[1] = "sweep";
   triage.MCP_CONFIG = JSON.stringify(config);
   triage.TRIAGE_ALLOWED = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
-  await assert.rejects(runOpenAI("triage", triage, {
-    fetchImpl() { assert.fail("invalid sweep reached the API"); },
-    spawnImpl() { assert.fail("invalid sweep started MCP"); },
-  }), { message: "other" });
-  await expectNoResult(triage);
+  await expectSettingsRejection("triage", triage, (error) => {
+    assert.deepEqual(openAIFailure("triage", error), {
+      status: 1,
+      diagnostic: "OpenAI sweep mode was retired. Start a new sweep on a ref with the updated issue-triage workflow; cause: other",
+    });
+    return true;
+  });
+  config.mcpServers["agent-kit"].args[1] = "unexpected";
+  triage.MCP_CONFIG = JSON.stringify(config);
+  await expectSettingsRejection("triage", triage, (error) => {
+    assert.deepEqual(openAIFailure("triage", error), {
+      status: 1,
+      diagnostic: "OpenAI Responses did not complete; cause: other",
+    });
+    return true;
+  });
 });
 
 test("individual triage accepts legacy workflow variables without passing them to MCP", async (t) => {
@@ -522,14 +547,12 @@ test("individual triage accepts legacy workflow variables without passing them t
     },
   });
   assert.equal(result.num_turns, 1);
+  await fs.unlink(triage.RESULT);
 
   for (const invalid of [{ UNKNOWN: "value" }, { DISPATCH_LOG: 1 }, { GITHUB_REF_NAME: "x\0y" }]) {
     server.env = { ...server.env, ...legacy, ...invalid };
-    await assert.rejects(
-      runOpenAI("triage", { ...triage, MCP_CONFIG: JSON.stringify(config) }, {
-        fetchImpl: () => assert.fail("invalid environment reached the API"),
-        spawnImpl: () => assert.fail("invalid environment started MCP"),
-      }),
+    await expectSettingsRejection(
+      "triage", { ...triage, MCP_CONFIG: JSON.stringify(config) },
       { message: "other" },
     );
     for (const name of Object.keys(invalid)) delete server.env[name];
@@ -619,7 +642,7 @@ async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv =
         }
       }
       if (turn === calls.length) {
-        assert.equal(request.tool_choice, "none");
+        assert.equal(request.tool_choice, turn + 1 === budget ? "none" : "auto");
         return answer("Done.");
       }
       const [tool, args] = calls[turn++];
@@ -631,7 +654,7 @@ async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv =
     },
   });
   assert.equal(turn, calls.length);
-  assert.equal(result.num_turns, budget);
+  assert.equal(result.num_turns, calls.length + 1);
 }
 
 test("review completes the ordinary checks and posts its report in 15 turns", async (t) => {
@@ -672,8 +695,8 @@ test("review completes the ordinary checks and posts its report in 15 turns", as
   assert.ok(writes[0].stdin.includes(`Head reviewed: ${head}`));
 });
 
-for (const [initialLabels, budget] of [[[], 9], [["needs-triage"], 10]]) {
-  test(`triage finishes in ${budget} turns with initial labels ${JSON.stringify(initialLabels)}`, async (t) => {
+for (const initialLabels of [[], ["needs-triage"]]) {
+  test(`triage completes with a ten-turn budget and initial labels ${JSON.stringify(initialLabels)}`, async (t) => {
     const { env, workspace, temp } = await fixture(t);
     const skill = ".agents/skills/github-issue-triage/SKILL.md";
     for (const file of [skill, "AGENTS.md"]) {
@@ -696,7 +719,7 @@ for (const [initialLabels, budget] of [[[], 9], [["needs-triage"], 10]]) {
       ["add_label", { label: "triaged" }],
       ...initialLabels.map((label) => ["remove_label", { label }]),
     ];
-    await runBudgetFixture("triage", triageEnv(env), budget, calls, gh);
+    await runBudgetFixture("triage", triageEnv(env), 10, calls, gh);
     const writes = ghCalls(gh).filter(({ args }) => args[0] === "issue" || args.includes("POST"));
     assert.deepEqual(writes.map(({ args }) => args[0] === "issue" ? args.slice(-2) : "comment"), [
       ["--add-label", "feature"], ["--add-label", "P2"], "comment", ["--add-label", "triaged"],
