@@ -259,6 +259,16 @@ for p in "${paths[@]}"; do
     echo "error: $target/$p exists and is not a regular file; move it aside" >&2
     exit 2
   fi
+  # The new launcher can collide with a repository's own script. Use the
+  # validated previous ownership before replacing any differing copy.
+  if [ "$p" = .github/scripts/review-local.mjs ] && [ -f "$target/$p" ] && ! is_seed "$p" \
+    && ! cmp -s -- "$kit/$p" "$target/$p"; then
+    if ! printf '%s\n' "${previous[@]+"${previous[@]}"}" | grep -qxF -- "$p" \
+      || printf '%s\n' "$previous_seeds" | grep -qxF -- "$p"; then
+      echo "error: $target/$p differs from the kit's copy and is not managed by the previous install; move it aside" >&2
+      exit 2
+    fi
+  fi
 done
 for p in "${prune[@]+"${prune[@]}"}"; do
   no_symlink_on "$(dirname "$p")"

@@ -750,6 +750,10 @@ tab.
 
 ## Local pre-PR review and scan
 
+The kit now manages `.github/scripts/review-local.mjs`. Before upgrading,
+move any unrelated file at that path aside. Installation stops before
+writing if the file differs and the previous install did not manage it.
+
 Use `.github/scripts/review-local.mjs` with its sibling
 `.github/scripts/codex-review-local.mjs`. Extract both from the same
 verified kit commit into one fresh private directory outside the
@@ -769,7 +773,9 @@ test -s "$review_dir/codex-review-local.mjs"
 ```
 
 On macOS or Linux, use Node, Git 2.45 or later and the selected CLI on
-the trusted PATH. Both `review` and `scan` accept `--runner`. Before
+the trusted PATH. For Claude Code on Linux, install `bubblewrap` and
+`socat` for [subprocess isolation](#data-and-access).
+Both `review` and `scan` accept `--runner`. Before
 running a check, obtain the operator's approval to send its inputs to the
 selected provider for this repository and purpose.
 
@@ -932,8 +938,8 @@ still apply. Claude Code and OpenCode use isolated temporary working and
 configuration directories and receive only the selected provider's
 credential. The command checks the CLI version without the key and
 refuses recognized host-managed settings that could override the
-restrictions. On Linux, install `bubblewrap` and `socat` for Claude Code's
-subprocess isolation, as in [the review workflow](../.github/workflows/pr-review.yml).
+restrictions. See [the review workflow](../.github/workflows/pr-review.yml)
+for the Linux sandbox setup.
 Review the CLI documentation for
 [Claude Code's tool restrictions](https://code.claude.com/docs/en/cli-reference)
 and [OpenCode's standalone mode](https://opencode.ai/v2/docs/cli/),
@@ -2413,9 +2419,10 @@ Dependabot keeps each release's pins current.
 
 The provider, model and effort defaults come from
 [`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). After editing
-it, run `node scripts/sync-model-defaults.mjs` and
-`node --test tests/model-defaults.test.mjs`, then include the regenerated
-workflows and launchers in the same PR. Hosted workflows and the local
+it, run `node scripts/sync-model-defaults.mjs`. Update the examples and
+any fixtures that exercise specific model IDs. Check generated copies
+with `node --test tests/model-defaults.test.mjs` and run the full suite
+before pushing. Include the regenerated files in the same PR. Hosted workflows and the local
 copy of the hosted scan still apply the repository's settings at run time.
 
 When updating either Claude Code or OpenCode, change its native pre-PR

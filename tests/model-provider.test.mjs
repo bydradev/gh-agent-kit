@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
 import { MARK, annotated, hasLine } from "./helpers/model-errors.mjs";
 import { sleepStub } from "./helpers/opencode.mjs";
 import { root, tempDir } from "./helpers/server.mjs";
@@ -21,10 +22,7 @@ const JOBS = [
     provider: "KIT_REVIEW_PROVIDER",
     model: "KIT_REVIEW_MODEL",
     effort: "KIT_REVIEW_EFFORT",
-    claudeDefault: "claude-opus-5-5",
-    goDefault: "deepseek-v4.1-flash",
-    claudeEffort: "medium",
-    openaiEffort: "xhigh",
+    defaults: modelDefaults.review,
   },
   {
     file: "security-scan.yml",
@@ -34,12 +32,7 @@ const JOBS = [
     provider: "KIT_SECURITY_PROVIDER",
     model: "KIT_SECURITY_MODEL",
     effort: "KIT_SECURITY_EFFORT",
-    claudeDefault: "claude-opus-5-5",
-    goDefault: "deepseek-v4.1-flash",
-    // The scan defaults to xhigh on Anthropic and OpenAI. On Go no level
-    // had a reliable effect on the default model, so there it passes none.
-    claudeEffort: "xhigh",
-    openaiEffort: "xhigh",
+    defaults: modelDefaults.scan,
   },
   {
     file: "issue-triage.yml",
@@ -49,11 +42,7 @@ const JOBS = [
     provider: "KIT_TRIAGE_PROVIDER",
     model: "KIT_TRIAGE_MODEL",
     effort: "KIT_TRIAGE_EFFORT",
-    claudeDefault: "claude-sonnet-5-5",
-    // The one Go model backtested for triage (2026-10-25).
-    goDefault: "deepseek-v4.1-flash",
-    claudeEffort: "medium",
-    openaiEffort: "low",
+    defaults: modelDefaults.triage,
   },
 ];
 
@@ -76,15 +65,15 @@ for (const job of JOBS) {
   test(`${job.file}: the provider sets which model names the settings step takes`, (t) => {
     const unset = settings(t, job, {});
     assert.equal(unset.status, 0, unset.stdout);
-    assert.equal(unset.env[job.provider], "anthropic");
-    assert.equal(unset.env[job.model], job.claudeDefault);
-    assert.equal(unset.env[job.effort], job.claudeEffort);
+    assert.equal(unset.env[job.provider], defaultProvider);
+    assert.equal(unset.env[job.model], job.defaults[defaultProvider].model);
+    assert.equal(unset.env[job.effort], job.defaults[defaultProvider].effort ?? "");
 
     const go = settings(t, job, { PROVIDER: "opencode-go" });
     assert.equal(go.status, 0, go.stdout);
     assert.equal(go.env[job.provider], "opencode-go");
-    assert.equal(go.env[job.model], job.goDefault);
-    assert.equal(go.env[job.effort], "");
+    assert.equal(go.env[job.model], job.defaults["opencode-go"].model);
+    assert.equal(go.env[job.effort], job.defaults["opencode-go"].effort ?? "");
 
     const chosen = settings(t, job, { PROVIDER: "opencode-go", MODEL: "qwen3.8-flash" });
     assert.equal(chosen.env[job.model], "qwen3.8-flash");
@@ -115,8 +104,8 @@ for (const job of JOBS) {
     assert.equal(openai.status, 0, openai.stdout);
     assert.equal(openai.env[job.provider], "openai");
     assert.equal(openai.env[runner], "codex");
-    assert.equal(openai.env[job.model], "gpt-6.2-sol");
-    assert.equal(openai.env[job.effort], job.openaiEffort);
+    assert.equal(openai.env[job.model], job.defaults.openai.model);
+    assert.equal(openai.env[job.effort], job.defaults.openai.effort);
 
     for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
       const model = "gpt-6.2_sol-2026-12-27";

@@ -282,6 +282,57 @@ check contains "$work/out" "nothing was written"
 snapshot "$t" > "$work/after"
 check cmp -s "$work/before" "$work/after"
 
+review_launcher=.github/scripts/review-local.mjs
+
+it "a fresh install refuses a different repository-owned review launcher before changing anything"
+new_target
+mkdir -p "$t/.github/scripts"
+printf 'Local review command.\n' > "$t/$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+it "an upgrade refuses a different repository-owned review launcher even if the old lock lists it"
+new_target
+review_launcher_added=$(git -C "$kit" log -1 --format=%H --diff-filter=A -- "$review_launcher")
+git -C "$kit" checkout -q "${review_launcher_added}^"
+check install "$t"
+check test ! -e "$t/$review_launcher"
+printf 'Local review command.\n' > "$t/$review_launcher"
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/scripts/codex-review-local.mjs",' "    \"$review_launcher\","
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+git -C "$kit" checkout -q "$head"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+it "an identical review launcher can be adopted and a managed launcher can be updated"
+new_target
+mkdir -p "$t/.github/scripts"
+cp "$kit/$review_launcher" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "unchanged  $review_launcher"
+check install "$t"
+check contains "$work/out" "unchanged  $review_launcher"
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+printf 'Edited.\n' > "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "updated    $review_launcher"
+check contains "$t/$review_launcher" "Edited."
+check install "$t"
+check contains "$work/out" "updated    $review_launcher"
+check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
+
 it "--check reports an edited file and a lost exec bit without fixing them"
 new_target
 check install "$t"
