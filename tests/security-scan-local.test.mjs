@@ -239,7 +239,7 @@ function fixture(t, { instructions = false, settings = "KIT_SECURITY_SCAN: open\
 // asked for (sleep, recorded and cut short, but for the one-second polls
 // for OpenCode's model-list server), the results and candidates files, and the
 // directories.
-function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model = "claude-opus-5-5", effort = "xhigh", maxTurns = "80", timeout = "30" } = {}) {
+function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model = "claude-opus-5-6", effort = "xhigh", maxTurns = "80", timeout = "30" } = {}) {
   const dir = tempDir(t);
   const bin = path.join(dir, "bin");
   const slept = path.join(dir, "slept");
@@ -629,7 +629,7 @@ test("on OpenCode the command gives the model what the workflow gives it, and tr
   ];
   opencodeServerStub(path.dirname(fx.opencode.stub), { runs });
   fx.opencode.reset();
-  const h = hosted(t, fx, { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "" });
+  const h = hosted(t, fx, { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "max" });
   assert.equal(h.failed, null, JSON.stringify(h.failed));
   const hostedCalls = fx.opencode.calls();
   fx.opencode.reset();
@@ -760,6 +760,8 @@ test("on OpenCode the model gets no token and an empty home of its own", (t) => 
   assert.deepEqual(config.plugins, []);
   assert.equal(run.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS, "1");
   assert.equal(config.model, "opencode-go/deepseek-v4.1-flash");
+  assert.equal(run.args[run.args.indexOf("-m") + 1], "opencode-go/deepseek-v4.1-flash#max");
+  assert.equal(l.result.settings.effort, "max");
   assert.equal(config.small_model, undefined);
   assert.equal(config.providers["opencode-go"].settings.headerTimeout, 600000);
   assert.deepEqual(config.permissions.map((rule) => [rule.action, rule.resource, rule.effect]), [
@@ -823,6 +825,8 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "KIT_SECURITY_PROVIDER: opencode-go\n", vars: { KIT_SECURITY_PROVIDER: "anthropic", KIT_SECURITY_EFFORT: "max" } },
     { file: "---\n# a comment\nKIT_SECURITY_MODEL: 'claude-sonnet-5'  # pinned\r\nKIT_SECURITY_MAX_TURNS: \"40\"\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_RUNNER: claude-code\n", vars: {} },
+    { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: {} },
+    { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: { KIT_SECURITY_EFFORT: "high" } },
     { file: "KIT_SECURITY_MAX_FILES: 301\n", vars: {} },
     { file: "KIT_SECURITY_RUNNER: opencode\n", vars: {} },
     { file: "KIT_SECURITY_MODEL: gpt-5\n", vars: {} },
@@ -2048,7 +2052,7 @@ test("on Claude Code a second failure is final, and a later turn, the turn limit
 
 // OpenCode: the run stub's event streams, an error a wait can fix, and the
 // settings the scan runs with.
-const OC = { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "" };
+const OC = { runner: "opencode", provider: "opencode-go", model: "deepseek-v4.1-flash", effort: "max" };
 const OC_ANSWER = ocAnswer(JSON.stringify(EMPTY));
 const PROSE = ocAnswer("No findings.");
 const CAPACITY = { name: "APIError", data: { message: `Upstream request failed: [ttft_admission_refused] the cell is at capacity; retry shortly (after 7 s) ${MARK}` } };

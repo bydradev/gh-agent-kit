@@ -344,9 +344,9 @@ function reviewEnv(env) {
   };
 }
 
-function stubMcp(t, names, onSpawn, { closed = false, hang = false } = {}) {
+function stubMcp(t, names, onSpawn, { closed = false, hang = false, mode = "review" } = {}) {
   return (executable, args, options) => {
-    assert.deepEqual(args, ["/opt/agent-kit/mcp-server.mjs", "review"]);
+    assert.deepEqual(args, ["/opt/agent-kit/mcp-server.mjs", mode]);
     assert.equal(options.env.OPENAI_API_KEY, undefined);
     assert.equal(options.env.GH_TOKEN, undefined);
     assert.equal(options.env.GITHUB_TOKEN, undefined);
@@ -391,6 +391,40 @@ function stubMcp(t, names, onSpawn, { closed = false, hang = false } = {}) {
     return child;
   };
 }
+
+test("review and sweep requests use their phase defaults when settings are omitted", async (t) => {
+  const { env } = await fixture(t);
+  const review = reviewEnv(env);
+  delete review.KIT_REVIEW_MODEL;
+  delete review.KIT_REVIEW_EFFORT;
+  const sweepNames = ["list_eligible", "dispatch"];
+  const config = JSON.parse(review.MCP_CONFIG);
+  const server = config.mcpServers["agent-kit"];
+  server.args[1] = "sweep";
+  delete server.env.GITHUB_WORKSPACE;
+  const sweep = {
+    ...env,
+    MCP_CONFIG: JSON.stringify(config),
+    TRIAGE_ALLOWED: sweepNames.map((name) => "mcp__agent-kit__" + name).join(","),
+    RESULT: path.join(env.RUNNER_TEMP, "sweep-result.json"),
+  };
+
+  for (const [mode, settings, names, serverMode, effort] of [
+    ["review", review, reviewNames, "review", "high"],
+    ["triage", sweep, sweepNames, "sweep", "medium"],
+  ]) {
+    const result = await runOpenAI(mode, settings, {
+      fetchImpl(_url, { body }) {
+        const request = JSON.parse(body);
+        assert.equal(request.model, "gpt-6.2-sol");
+        assert.equal(request.reasoning.effort, effort);
+        return answer("Done.");
+      },
+      spawnImpl: stubMcp(t, names, undefined, { mode: serverMode }),
+    });
+    assert.equal(result.num_turns, 1);
+  }
+});
 
 test("retries a transient request without replaying a GitHub tool or logging final prose", async (t) => {
   const { env } = await fixture(t);

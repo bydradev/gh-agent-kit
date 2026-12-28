@@ -111,20 +111,56 @@ fi
 
 is_seed() { local p; for p in "${seeds[@]+"${seeds[@]}"}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
 
-# Write a kit file into the target by a new file and a rename, never into
-# the existing one: a hard link to it elsewhere then keeps the old content
-# and mode. Scripts are executable, the rest read-only for the group.
+# Stage a fresh file before publishing it, so a hard link to a replaced
+# file elsewhere keeps the old content and mode.
+# Scripts are executable, the rest read-only for the group.
 # chmod takes no "--": BSD chmod (macOS) reads one after the mode as a file
 # name, and the temporary file's path is absolute, so it never starts with -.
+review_launcher=.github/scripts/review-local.mjs
+launcher_stage=""
+launcher_created_parents=()
+clean_launcher_stage() {
+  if [ -n "$launcher_stage" ]; then
+    rm -f -- "$launcher_stage/${review_launcher##*/}"
+    rmdir -- "$launcher_stage"
+    launcher_stage=""
+  fi
+}
+clean_launcher_parents() {
+  local dir
+  for dir in "${launcher_created_parents[@]+"${launcher_created_parents[@]}"}"; do
+    rmdir -- "$dir" 2>/dev/null || true
+  done
+}
 put() {
-  local tmp
+  local tmp link_status=0 destination="$target/$1"
   [ "$check" -eq 0 ] || return 0
-  tmp=$(mktemp -- "$target/$(dirname "$1")/.gh-agent-kit.XXXXXX")
+  if [ "$1" = "$review_launcher" ]; then
+    launcher_stage=$(mktemp -d -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
+    tmp="$launcher_stage/${review_launcher##*/}"
+  else
+    tmp=$(mktemp -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
+  fi
   if ! cp -- "$kit/$1" "$tmp" || ! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0644 "$tmp" ;; esac; then
     rm -f -- "$tmp"
     exit 1
   fi
-  mv -f -- "$tmp" "$target/$1"
+  if [ -n "$launcher_stage" ]; then
+    # Use the final basename so even a directory at the destination
+    # makes the link fail rather than accepting the file inside it.
+    ln -- "$tmp" "$(dirname "$destination")" || link_status=$?
+    clean_launcher_stage
+    if [ "$link_status" -ne 0 ]; then
+      if [ -e "$destination" ] || [ -L "$destination" ]; then
+        echo "error: could not create $destination without overwriting it; save any existing file aside before retrying" >&2
+      else
+        echo "error: could not create $destination; installing the review launcher requires hard-link support in its destination directory" >&2
+      fi
+      exit 2
+    fi
+  else
+    mv -f -- "$tmp" "$destination"
+  fi
 }
 
 # A symlink anywhere on a managed path would send the copy outside the
@@ -244,19 +280,94 @@ block_start='<!-- gh-agent-kit:work-tracking:start -->'
 block_end='<!-- gh-agent-kit:work-tracking:end -->'
 block_file=$(mktemp)
 new_agents=$(mktemp)
-trap 'rm -f -- "$block_file" "$new_agents"' EXIT
+trap 'rm -f -- "$block_file" "$new_agents"; clean_launcher_stage; clean_launcher_parents' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sed -n "\|^$block_start\$|,\|^$block_end\$|p" "$kit/docs/agents-md-block.md" > "$block_file"
 if [ "$(head -n 1 "$block_file")" != "$block_start" ] || [ "$(tail -n 1 "$block_file")" != "$block_end" ] \
   || [ "$(grep -cxF -- "$block_start" "$block_file")" -ne 1 ]; then
   echo "error: docs/agents-md-block.md has no single block between its markers" >&2
   exit 2
 fi
-# Every destination, the paths to prune and the lock are checked before
-# anything is removed or copied, so a refusal leaves the target as it was.
-for p in "${paths[@]}"; do
+check_destination() {
+  local p=$1
   no_symlink_on "$p"
   if [ -e "$target/$p" ] && [ ! -f "$target/$p" ]; then
     echo "error: $target/$p exists and is not a regular file; move it aside" >&2
+    exit 2
+  fi
+}
+matches_kit_file() {
+  if cmp -s -- "$kit/$1" "$target/$1"; then
+    return 0
+  fi
+  # Git may render the stable launcher with LF or CRLF. Compare the
+  # alternate uniform rendering, preserving any CR within a line.
+  [ "$1" = "$review_launcher" ] && LC_ALL=C awk '
+    { crlf = sub(/\r$/, "") }
+    NR == 1 { original_crlf = crlf }
+    crlf != original_crlf { exit 1 }
+    { printf "%s%s", $0, crlf ? "\n" : "\r\n" }
+  ' "$kit/$1" | cmp -s -- - "$target/$1"
+}
+install_path() {
+  local p=$1 dir
+  if [ "$check" -eq 0 ]; then
+    if [ "$p" = "$review_launcher" ]; then
+      # Roll back only the empty parents created for a failed publication.
+      for dir in "$target/.github" "$target/${review_launcher%/*}"; do
+        if [ ! -d "$dir" ]; then
+          launcher_created_parents=("$dir" "${launcher_created_parents[@]+"${launcher_created_parents[@]}"}")
+          if ! mkdir -- "$dir"; then
+            unset 'launcher_created_parents[0]'
+            exit 1
+          fi
+        fi
+      done
+    else
+      # mkdir -p keeps an existing directory's mode.
+      mkdir -p -- "$target/$(dirname "$p")"
+    fi
+  fi
+  if [ "$p" = "$review_launcher" ]; then check_destination "$p"; fi
+  if [ -e "$target/$p" ] && matches_kit_file "$p"; then
+    if [ "$p" = "$review_launcher" ]; then
+      check_destination "$p"
+      if [ ! -f "$target/$p" ]; then
+        echo "error: $target/$p disappeared during comparison; retry the install" >&2
+        exit 2
+      fi
+    fi
+    # Same content; a script that lost its mode is replaced for it.
+    case "$p" in
+      *.sh) if [ -x "$target/$p" ]; then echo "unchanged  $p"; else put "$p"; changed "updated    $p (made executable)"; fi ;;
+      *) echo "unchanged  $p" ;;
+    esac
+  elif [ -e "$target/$p" ] && is_seed "$p"; then
+    echo "kept       $p (seed file; the target's own copy stays)"
+  elif [ -e "$target/$p" ]; then
+    put "$p"
+    changed "updated    $p"
+  else
+    put "$p"
+    changed "added      $p"
+  fi
+  if [ "$p" = "$review_launcher" ]; then launcher_created_parents=(); fi
+}
+
+# Every destination, the paths to prune and the lock are checked before
+# anything is removed or copied, so a refusal leaves the target as it was.
+install_launcher_first=0
+for p in "${paths[@]}"; do
+  check_destination "$p"
+  if [ "$p" != "$review_launcher" ] || is_seed "$p"; then
+    continue
+  fi
+  install_launcher_first=1
+  # The stable launcher can share a path with a repository's own script.
+  if [ -f "$target/$p" ] && ! matches_kit_file "$p"; then
+    echo "error: $target/$p differs from the kit's copy; move it aside to preserve it before retrying" >&2
     exit 2
   fi
 done
@@ -268,6 +379,10 @@ for p in "${prune[@]+"${prune[@]}"}"; do
     exit 2
   fi
 done
+# Resolve a launcher collision before writing or pruning any other kit files.
+if [ "$install_launcher_first" -eq 1 ]; then
+  install_path "$review_launcher"
+fi
 for p in "${kept_seeds[@]+"${kept_seeds[@]}"}"; do
   echo "kept       $p (a seed file the kit no longer ships; it is yours)"
 done
@@ -298,23 +413,10 @@ for p in "${skipped[@]+"${skipped[@]}"}"; do
   echo "skipped    $p (the target keeps its own issue forms)"
 done
 for p in "${paths[@]}"; do
-  # mkdir -p, not install -d, which would reset an existing directory's mode.
-  [ "$check" -eq 1 ] || mkdir -p -- "$target/$(dirname "$p")"
-  if [ -e "$target/$p" ] && cmp -s -- "$kit/$p" "$target/$p"; then
-    # Same content; a script that lost its mode is replaced for it.
-    case "$p" in
-      *.sh) if [ -x "$target/$p" ]; then echo "unchanged  $p"; else put "$p"; changed "updated    $p (made executable)"; fi ;;
-      *) echo "unchanged  $p" ;;
-    esac
-  elif [ -e "$target/$p" ] && is_seed "$p"; then
-    echo "kept       $p (seed file; the target's own copy stays)"
-  elif [ -e "$target/$p" ]; then
-    put "$p"
-    changed "updated    $p"
-  else
-    put "$p"
-    changed "added      $p"
+  if [ "$install_launcher_first" -eq 1 ] && [ "$p" = "$review_launcher" ]; then
+    continue
   fi
+  install_path "$p"
 done
 
 # The block goes into the target's AGENTS.md. Between existing markers it

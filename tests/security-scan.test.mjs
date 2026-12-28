@@ -87,7 +87,7 @@ test("the settings step applies the defaults and refuses values out of range", (
   assert.deepEqual(ok.env, {
     KIT_SECURITY_RUNNER: "claude-code",
     KIT_SECURITY_PROVIDER: "anthropic",
-    KIT_SECURITY_MODEL: "claude-opus-5-5",
+    KIT_SECURITY_MODEL: "claude-opus-5-6",
     KIT_SECURITY_EFFORT: "xhigh",
     KIT_SECURITY_MAX_TURNS: "80",
     KIT_SECURITY_TIMEOUT_MINUTES: "30",

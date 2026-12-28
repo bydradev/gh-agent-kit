@@ -10,6 +10,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+work=$(cd "$work" && pwd -P)
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -98,17 +99,21 @@ for workflow in pr-review security-scan issue-triage; do
   check contains "$t/.github/workflows/$workflow.yml" 'secrets.OPENAI_API_KEY'
 done
 
-it "a fresh install ships the shared local review entry point and records it in the lock"
-check cmp -s "$kit/.github/scripts/codex-review-local.mjs" "$t/.github/scripts/codex-review-local.mjs"
-check contains "$t/.github/gh-agent-kit.lock" '".github/scripts/codex-review-local.mjs",'
-(cd "$t" && node .github/scripts/codex-review-local.mjs --help) > "$work/review-help" 2>&1
-check contains "$work/review-help" 'codex-review-local.mjs'
-check contains "$work/review-help" '--model'
-check contains "$work/review-help" '--effort'
-for runner in codex claude-code opencode; do
-  check contains "$work/review-help" "$runner"
+it "both installed pre-PR commands work when extracted to a trusted directory"
+mkdir "$work/launch" "$work/empty-review-cwd"
+for entry in codex-review-local.mjs review-local.mjs; do
+  file=".github/scripts/$entry"
+  check cmp -s "$kit/$file" "$t/$file"
+  check contains "$t/.github/gh-agent-kit.lock" "\"$file\","
+  cp "$t/$file" "$work/launch/$entry"
+  # An extracted command can show help without a repository in the cwd.
+  (cd "$work/empty-review-cwd" && node "$work/launch/$entry" --help) > "$work/review-help" 2>&1
+  (cd "$t" && node "$file" --help) > "$work/installed-help" 2>&1
+  check cmp -s "$work/review-help" "$work/installed-help"
+  for word in "$entry" review scan --model --effort --runner codex claude-code opencode; do
+    check contains "$work/review-help" "$word"
+  done
 done
-check contains "$work/review-help" '--runner'
 
 it "a fresh install puts the local security scan where the setup guide names it, runnable with node"
 check cmp -s "$kit/.github/scripts/security-scan-local.mjs" "$t/.github/scripts/security-scan-local.mjs"
@@ -247,10 +252,18 @@ check test -z "$(ls -A "$work/claude-elsewhere")"
 check contains "$work/out" "kept       .claude/skills (a symlink"
 
 # Every path in a target with its mode, size, time and checksum, so a check
-# can show that nothing was written.
+# can show that nothing was written. Race fixtures write expected contents
+# and actual contents separately, so omit timestamps from those comparisons.
 snapshot() {
+  local entry
   (cd "$1" && find . -path ./.git -prune -o -print | LC_ALL=C sort | while IFS= read -r f; do
-    ls -ld -- "$f"
+    if [ "${2:-}" = without-times ]; then
+      entry=$(ls -ld -- "$f")
+      printf '%s %s\n' "${entry%% *}" "$f"
+      if [ -L "$f" ]; then readlink -- "$f"; fi
+    else
+      ls -ld -- "$f"
+    fi
     if [ -f "$f" ] && [ ! -L "$f" ]; then cksum < "$f"; fi
   done)
 }
@@ -277,6 +290,205 @@ check contains "$work/out" "wrote      .github/gh-agent-kit.lock"
 check contains "$work/out" "nothing was written"
 snapshot "$t" > "$work/after"
 check cmp -s "$work/before" "$work/after"
+
+review_launcher=.github/scripts/review-local.mjs
+
+it "a fresh install refuses a different repository-owned review launcher before changing anything"
+new_target
+mkdir -p "$t/.github/scripts"
+printf 'Local review command.\n' > "$t/$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+it "an upgrade refuses a different repository-owned review launcher even if the old lock lists it"
+new_target
+git -C "$kit" checkout -q -b before-review-launcher "$head"
+sed -i.bak '/^\.github\/scripts\/review-local\.mjs$/d' "$kit/kit-manifest.txt"
+rm -f "$kit/kit-manifest.txt.bak"
+git -C "$kit" add kit-manifest.txt
+git -C "$kit" rm -q -- "$review_launcher"
+git -C "$kit" commit -q -m "omit the review launcher"
+check install "$t"
+check test ! -e "$t/$review_launcher"
+printf 'Local review command.\n' > "$t/$review_launcher"
+insert_before "$t/.github/gh-agent-kit.lock" '    ".github/scripts/codex-review-local.mjs",' "    \"$review_launcher\","
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+git -C "$kit" checkout -q "$head" -- kit-manifest.txt "$review_launcher"
+git -C "$kit" commit -q -m "introduce the review launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+git -C "$kit" checkout -q "$head"
+
+it "a launcher that appears after preflight is kept"
+new_target
+mkdir -p "$work/racing-bin"
+cat > "$work/racing-bin/cp" <<'EOF'
+#!/usr/bin/env bash
+if [ "$2" = "$RACE_LAUNCHER_SOURCE" ]; then
+  printf 'Local review command.\n' > "$RACE_LAUNCHER_TARGET"
+fi
+exec "$RACE_REAL_CP" "$@"
+EOF
+chmod +x "$work/racing-bin/cp"
+race_real_cp=$(command -v cp)
+with_racing_launcher() {
+  PATH="$work/racing-bin:$PATH" RACE_REAL_CP="$race_real_cp" \
+    RACE_LAUNCHER_SOURCE="$kit/$review_launcher" RACE_LAUNCHER_TARGET="$t/$review_launcher" \
+    install "$t"
+}
+mkdir -p "$t/.github/scripts"
+printf 'Local review command.\n' > "$t/$review_launcher"
+snapshot "$t" without-times > "$work/expected"
+rm -- "$t/$review_launcher"
+check test "$(with_racing_launcher; echo $?)" = 2
+check contains "$work/out" "could not create $t/$review_launcher without overwriting it"
+check contains "$t/$review_launcher" "Local review command."
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/expected" "$work/after"
+
+it "a link failure at a vacant launcher path explains the requirement and preserves its parents"
+mkdir "$work/reject-link"
+printf '#!/bin/sh\nexit 1\n' > "$work/reject-link/ln"
+chmod +x "$work/reject-link/ln"
+for parents in none github scripts; do
+  new_target
+  case "$parents" in
+    github) mkdir "$t/.github" ;;
+    scripts) mkdir -p "$t/.github/scripts" ;;
+  esac
+  snapshot "$t" without-times > "$work/before"
+  check test "$(PATH="$work/reject-link:$PATH" install "$t"; echo $?)" = 2
+  check contains "$work/out" "could not create $t/$review_launcher; installing the review launcher requires hard-link support"
+  snapshot "$t" without-times > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+it "an interrupted launcher install removes its staging directory"
+new_target
+mkdir "$work/interrupt-link"
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' > "$work/interrupt-link/ln"
+chmod +x "$work/interrupt-link/ln"
+mkdir -p "$t/.github/scripts"
+snapshot "$t" without-times > "$work/before"
+check test "$(PATH="$work/interrupt-link:$PATH" install "$t"; echo $?)" = 143
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/before" "$work/after"
+
+it "an interruption during launcher parent creation removes only the new directory"
+new_target
+mkdir "$work/interrupt-mkdir" "$t/.github"
+cat > "$work/interrupt-mkdir/mkdir" <<'EOF'
+#!/usr/bin/env bash
+"$RACE_REAL_MKDIR" "$@" || exit $?
+if [ "$2" = "$RACE_LAUNCHER_PARENT" ]; then
+  kill -TERM "$PPID"
+fi
+EOF
+chmod +x "$work/interrupt-mkdir/mkdir"
+race_real_mkdir=$(command -v mkdir)
+snapshot "$t" without-times > "$work/before"
+check test "$(PATH="$work/interrupt-mkdir:$PATH" RACE_REAL_MKDIR="$race_real_mkdir" \
+  RACE_LAUNCHER_PARENT="$t/.github/scripts" install "$t"; echo $?)" = 143
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/before" "$work/after"
+
+it "a byte-identical launcher replaced with a symlink during adoption is refused"
+new_target
+mkdir -p "$t/.github/scripts" "$work/racing-cmp"
+cp "$kit/$review_launcher" "$t/$review_launcher"
+cat > "$work/racing-cmp/cmp" <<'EOF'
+#!/usr/bin/env bash
+"$RACE_REAL_CMP" "$@" || exit $?
+if [ "$4" = "$RACE_LAUNCHER_TARGET" ]; then
+  if [ -f "$RACE_COMPARE_MARKER" ]; then
+    rm -- "$RACE_LAUNCHER_TARGET"
+    ln -s -- "$3" "$RACE_LAUNCHER_TARGET"
+  else
+    : > "$RACE_COMPARE_MARKER"
+  fi
+fi
+EOF
+chmod +x "$work/racing-cmp/cmp"
+race_real_cmp=$(command -v cmp)
+check test "$(PATH="$work/racing-cmp:$PATH" RACE_REAL_CMP="$race_real_cmp" \
+  RACE_LAUNCHER_TARGET="$t/$review_launcher" RACE_COMPARE_MARKER="$work/compare-marker" \
+  install "$t"; echo $?)" = 2
+check contains "$work/out" "$t/$review_launcher is a symlink"
+check test -L "$t/$review_launcher"
+check test ! -e "$t/.github/gh-agent-kit.lock"
+
+it "a fresh install can adopt an identical review launcher"
+new_target
+mkdir -p "$t/.github/scripts"
+cp "$kit/$review_launcher" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "unchanged  $review_launcher"
+check install "$t"
+check contains "$work/out" "unchanged  $review_launcher"
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+
+while IFS= read -r line; do
+  printf '%s\r\n' "$line"
+done < "$kit/$review_launcher" > "$work/launcher-crlf"
+
+it "a uniform CRLF review launcher is adopted without rewriting it"
+new_target
+mkdir -p "$t/.github/scripts"
+cp "$work/launcher-crlf" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "unchanged  $review_launcher"
+check install "$t"
+check contains "$work/out" "unchanged  $review_launcher"
+check cmp -s "$work/launcher-crlf" "$t/$review_launcher"
+check test "$(check_mode "$t"; echo $?)" = 0
+
+it "launcher adoption rejects CRLF edits, embedded CR, mixed endings and a missing final newline"
+crlf_without_lf=$(cat "$work/launcher-crlf")
+for variant in edited embedded mixed partial-crlf unterminated; do
+  new_target
+  mkdir -p "$t/.github/scripts"
+  case "$variant" in
+    edited) { cat "$work/launcher-crlf"; printf '// Edited.\r\n'; } ;;
+    embedded) { printf '\r'; cat "$work/launcher-crlf"; } ;;
+    mixed) { head -n 1 "$kit/$review_launcher"; tail -n +2 "$work/launcher-crlf"; } ;;
+    partial-crlf) printf '%s' "$crlf_without_lf" ;;
+    unterminated) printf '%s' "${crlf_without_lf%$'\r'}" ;;
+  esac > "$t/$review_launcher"
+  snapshot "$t" > "$work/before"
+  for run in check_mode install; do
+    check test "$("$run" "$t"; echo $?)" = 2
+    check contains "$work/out" "$review_launcher differs from the kit's copy"
+    snapshot "$t" > "$work/after"
+    check cmp -s "$work/before" "$work/after"
+  done
+done
+
+it "an edited launcher is refused even when the current kit lock lists it"
+new_target
+check install "$t"
+check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+printf 'Edited.\n' > "$t/$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
 
 it "--check reports an edited file and a lost exec bit without fixing them"
 new_target
@@ -453,6 +665,64 @@ sed -i.bak '/^\.github\/ISSUE_TEMPLATE\/config\.yml$/d; /^seed \.github\/securit
 rm -f "$kit/kit-manifest.txt.bak"
 git -C "$kit" commit -q -am "drop a file and a seed"
 dropped=$(git -C "$kit" rev-parse HEAD)
+
+it "an engine upgrade leaves the launcher in place even when a writer has it open"
+new_target
+git -C "$kit" checkout -q -b review-engine-upgrade "$head"
+check install "$t"
+review_engine=.github/scripts/codex-review-local.mjs
+printf '\n// Updated review engine.\n' >> "$kit/$review_engine"
+git -C "$kit" commit -q -m "update the review engine" -- "$review_engine"
+snapshot "$t" > "$work/before"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "updated    $review_engine"
+check contains "$work/out" "unchanged  $review_launcher"
+snapshot "$t" > "$work/after"
+check cmp -s "$work/before" "$work/after"
+# A rewrite of the same bytes on the same inode also counts as a change.
+check touch -t 200001010000 "$work/launcher-time"
+check touch -r "$work/launcher-time" "$t/$review_launcher"
+exec 8>> "$t/$review_launcher"
+check install "$t"
+check test ! "$t/$review_launcher" -nt "$work/launcher-time"
+check test ! "$t/$review_launcher" -ot "$work/launcher-time"
+check contains "$work/out" "updated    $review_engine"
+check cmp -s "$kit/$review_engine" "$t/$review_engine"
+check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
+printf '\n// Written through the open launcher.\n' >&8
+exec 8>&-
+check contains "$t/$review_launcher" "// Written through the open launcher."
+
+it "an upgrade refuses to replace the launcher when a later kit revision changes it"
+new_target
+check install "$t"
+printf '\n// Changed review launcher.\n' >> "$kit/$review_launcher"
+git -C "$kit" commit -q -m "change the review launcher" -- "$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
+it "an upgrade also preserves a differing launcher when kit history is missing"
+new_target
+git -C "$kit" checkout -q "$head"
+check install "$t"
+printf 'Edited.\n' > "$t/$review_launcher"
+shallow_kit="$work/shallow-review-kit"
+git clone -q --depth 1 --branch dropped "file://$kit" "$shallow_kit"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$(kit="$shallow_kit"; "$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "the lock's kit ref $head is not in the history"
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
 
 it "an update removes a file the kit dropped and keeps a dropped seed"
 new_target

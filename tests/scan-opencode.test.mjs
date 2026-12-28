@@ -31,17 +31,17 @@ test("security-scan.yml: the runner follows the provider unless set, and opencod
   assert.equal(unset.env.KIT_SECURITY_RUNNER, "claude-code");
   assert.equal(unset.env.KIT_SECURITY_EFFORT, "xhigh");
 
-  // On Go the scan runs in OpenCode's CLI, with no effort level unless set.
+  // On Go the scan uses the default model's max variant.
   const go = settings(t, { PROVIDER: "opencode-go" });
   assert.equal(go.status, 0, go.stdout);
   assert.equal(go.env.KIT_SECURITY_RUNNER, "opencode");
   assert.equal(go.env.KIT_SECURITY_MODEL, "deepseek-v4.1-flash");
-  assert.equal(go.env.KIT_SECURITY_EFFORT, "");
+  assert.equal(go.env.KIT_SECURITY_EFFORT, "max");
   assert.doesNotMatch(go.stdout, /::warning::/);
 
-  const named = settings(t, { PROVIDER: "opencode-go", RUNNER: "opencode", EFFORT: "max" });
+  const named = settings(t, { PROVIDER: "opencode-go", RUNNER: "opencode", EFFORT: "high" });
   assert.equal(named.status, 0, named.stdout);
-  assert.equal(named.env.KIT_SECURITY_EFFORT, "max");
+  assert.equal(named.env.KIT_SECURITY_EFFORT, "high");
 
   const claudeOnGo = settings(t, { PROVIDER: "opencode-go", RUNNER: "claude-code" });
   assert.equal(claudeOnGo.status, 0, claudeOnGo.stdout);

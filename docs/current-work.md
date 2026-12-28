@@ -14,6 +14,34 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Model defaults and hosted scan launcher (2026-12-28)
+
+[#247](https://github.com/bydradev/gh-agent-kit/issues/247) updates the
+[model and effort defaults](../README.md#how-it-runs) and adds
+`review-local.mjs scan --hosted` to run the default branch's scanner
+locally with GitHub settings. The [setup guide](setup.md#upgrading-model-defaults)
+lists overrides for keeping the previous defaults. Use the
+[installed procedure](../.github/gh-agent-kit/scan-stand-in.md) for
+stand-in launch and posting.
+
+Verified the selected efforts with a local Claude Code request capture,
+OpenCode's model list and the OpenAI catalog. See the [setup guide](setup.md)
+for dated sources and the Claude Code compatibility note.
+
+### Local pre-PR review and scan with three runners (2026-12-28)
+
+[#245](https://github.com/bydradev/gh-agent-kit/issues/245) adds
+[`review-local.mjs`](setup.md#local-pre-pr-review-and-scan) for review and
+scan with Claude Code, OpenCode Go or Codex. It defaults to Claude Code.
+The standalone `codex-review-local.mjs` still defaults to Codex.
+Both support private repeat rounds with committed evidence.
+
+The kit generates its local and hosted provider defaults from
+[`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). The
+[local copy of the hosted scan](setup.md#the-local-security-scan) keeps
+its prepared checkout, GitHub settings and trust checks. Publishing a
+stand-in requires a PR and the procedure's manual checks.
+
 ### Local review and hosted scan stand-ins across providers (2026-12-27)
 
 [#243](https://github.com/bydradev/gh-agent-kit/issues/243) adds Claude

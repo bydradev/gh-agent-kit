@@ -13,8 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
 
 const script = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
+const neutralScript = fileURLToPath(new URL("../.github/scripts/review-local.mjs", import.meta.url));
 
 const reviewWorkflow = readFileSync(
   new URL("../.github/workflows/pr-review.yml", import.meta.url),
@@ -26,6 +28,31 @@ function hostedReviewPin(name) {
   const pin = /^          VERSION: (\d+\.\d+\.\d+)$/m.exec(block[1].split(/^      - /m)[0]);
   assert.ok(pin, `expected a version in the hosted ${name} install step`);
   return pin[1];
+}
+
+const runnerFixtures = {
+  codex: { binary: "codex", key: "CODEX_API_KEY" },
+  "claude-code": { binary: "claude", key: "ANTHROPIC_API_KEY", overrideModel: "claude-sonnet-5" },
+  opencode: { binary: "opencode", key: "OPENCODE_API_KEY", overrideModel: "kimi-k2.5" },
+};
+const nativeProviders = ["anthropic", "opencode-go"];
+
+function assertSelection(result, { args, binary }, { runner, model, effort }) {
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.runner, runner === "codex" ? undefined : runner);
+  assert.equal(report.model, model);
+  assert.equal(report.effort, effort);
+  assert.equal(binary, runnerFixtures[runner].binary);
+  const modelArgument = runner === "opencode"
+    ? `opencode-go/${model}${effort === null ? "" : `#${effort}`}`
+    : model;
+  assert.equal(args[args.indexOf("--model") + 1], modelArgument);
+  if (runner !== "opencode" && effort !== null) {
+    assert.equal(args[args.indexOf("--effort") + 1], effort);
+  } else {
+    assert.equal(args.includes("--effort"), false);
+  }
 }
 
 const versionReplies = {
@@ -106,7 +133,7 @@ if (args[0] === "--version") {
 }
 const input = fs.readFileSync(0, "utf8");
 const invocation = JSON.stringify({
-  args, input, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
+  args, input, binary, cwd: process.cwd(), tokenPresent: "GH_TOKEN" in process.env,
   codexHome: process.env.CODEX_HOME, apiKeyPresent: Boolean(process.env.CODEX_API_KEY),
   env: process.env,
 });
@@ -116,13 +143,17 @@ const emit = (event) => console.log(JSON.stringify(event));
 const evidence = JSON.parse(input.split("\\n\\n").at(-1));
 const verification = Array.isArray(evidence.candidates);
 const diagnostic = verification ? scenario.verifyDiagnostic : scenario.diagnostic;
+if (verification) Object.assign(scenario, scenario.verifyFaults);
 if (diagnostic?.source === "stderr" || scenario.failure) {
   console.error(diagnostic?.message ?? "RAW_CLI_DIAGNOSTIC");
   process.exit(17);
 }
 let response;
 if (verification) {
-  response = { verdicts: (scenario.verify ?? []).map(({ index, ...verdict }) => ({
+  const verdicts = scenario.verifyAll
+    ? evidence.candidates.map((candidate, index) => ({ index, verdict: "keep" }))
+    : scenario.verify ?? [];
+  response = { verdicts: verdicts.map(({ index, ...verdict }) => ({
     id: evidence.candidates[index]?.id,
     reason: "Fixture verification evidence.",
     confidence: 9,
@@ -214,7 +245,11 @@ if (binary === "claude") {
       diagnostic,
       verify,
       verifyDiagnostic,
+      verifyFaults,
+      verifyAll,
       previous,
+      launcher = script,
+      nodeFlags = [],
       revision = head,
       response,
       baseRef = base,
@@ -246,6 +281,8 @@ if (binary === "claude") {
         diagnostic,
         verify,
         verifyDiagnostic,
+        verifyFaults,
+        verifyAll,
         version,
         repeatStep,
         repeatText,
@@ -265,7 +302,8 @@ if (binary === "claude") {
     return spawnSync(
       process.execPath,
       [
-        script,
+        ...nodeFlags,
+        launcher,
         mode,
         "--base",
         baseRef,
@@ -328,10 +366,9 @@ test("review and scan use committed changes and separate base guidance", (t) => 
     assert.equal(report.head, head);
     assert.equal(report.mergeBase, base);
     assert.equal(report.verdict, "clean");
-    assert.equal(report.model, "gpt-6.2-sol");
-    assert.equal(report.effort, "xhigh");
-    assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
     const call = invocation();
+    assertSelection(result, call, { ...modelDefaults[mode].openai, runner: "codex" });
+    assert.deepEqual(report.coverage.changedPaths, ["sample.js"]);
     assert.match(call.input, new RegExp(rule));
     assert.match(call.input, /BASE_PUBLICATION_RULE/);
     if (mode === "review") assert.match(call.input, /BASE_CUSTOM_RULE/);
@@ -345,8 +382,6 @@ test("review and scan use committed changes and separate base guidance", (t) => 
       assert.ok(call.args.includes(flag), flag);
     }
     for (const [flag, value] of [
-      ["--model", "gpt-6.2-sol"],
-      ["--effort", "xhigh"],
       ["--sandbox", "read-only"],
       ["--web-search", "disabled"],
     ]) {
@@ -360,16 +395,211 @@ test("help documents the model, effort and follow-up requirements", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /--model <id>.*--effort <level>/);
   assert.match(result.stdout, /--runner <codex\|claude-code\|opencode>/);
-  assert.match(result.stdout, /gpt-6\.2-sol and xhigh/);
-  assert.match(result.stdout, /claude-opus-5-5 with medium effort/);
-  assert.match(result.stdout, /deepseek-v4\.1-flash with the model's default effort/);
+  const { openai, anthropic, "opencode-go": go } = modelDefaults.review;
+  assert.ok(result.stdout.includes(`${openai.model} and ${openai.effort}`));
+  assert.ok(result.stdout.includes(`${anthropic.model} with ${anthropic.effort} effort`));
+  assert.ok(result.stdout.includes(`${go.model} with ${go.effort ?? "the model's default"} effort`));
+  assert.match(result.stdout, /Default runners: codex for review and codex for scan/);
+  assert.match(result.stdout, /On OpenCode, --effort default uses the model's own effort/);
   assert.match(result.stdout, /previous report must match the selected runner, model and effort/);
 });
 
-for (const [runner, key, model, effort, overrideModel] of [
-  ["claude-code", "ANTHROPIC_API_KEY", "claude-opus-5-5", "medium", "claude-sonnet-5"],
-  ["opencode", "OPENCODE_API_KEY", "deepseek-v4.1-flash", null, "kimi-k2.5"],
-]) {
+test("the neutral launcher uses shared defaults and never falls back to credentials for another runner", (t) => {
+  const { run, invocation, invoked, repo, git, commit, root } = fixture(t);
+  writeFileSync(join(repo, ".github/gh-agent-kit.yml"), [
+    "KIT_REVIEW_SKILLS: local-review",
+    "KIT_REVIEW_PROVIDER: openai",
+    "KIT_SECURITY_PROVIDER: opencode-go",
+    "",
+  ].join("\n"));
+  git("add", ".github/gh-agent-kit.yml");
+  git("commit", "-m", "Set hosted provider overrides");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+  const help = spawnSync(process.execPath, [neutralScript, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: node review-local\.mjs.*<review\|scan>/);
+  const reviewRunner = modelDefaults.review[defaultProvider].runner;
+  const scanRunner = modelDefaults.scan[defaultProvider].runner;
+  assert.ok(help.stdout.includes(`Default runners: ${reviewRunner} for review and ${scanRunner} for scan`));
+  for (const mode of ["review", "scan"]) {
+    const defaults = modelDefaults[mode][defaultProvider];
+    const { key } = runnerFixtures[defaults.runner];
+    const env = Object.fromEntries(
+      Object.values(runnerFixtures)
+        .filter((runner) => runner.key !== key)
+        .map(({ key }) => [key, "alternate-fixture"]),
+    );
+    if (defaults.runner === "codex") env.CODEX_HOME = join(root, "missing-codex-home");
+    const options = {
+      launcher: neutralScript,
+      baseRef,
+      revision,
+      env,
+      response: { findings: [], dispositions: [], limits: [] },
+    };
+    const missing = run(mode, options);
+    assert.equal(missing.status, 3, missing.stderr);
+    assert.ok(missing.stderr.includes(key), missing.stderr);
+    assert.equal(missing.stdout, "");
+    assert.equal(invoked(), false);
+    const result = run(mode, {
+      ...options,
+      env: { ...env, [key]: "selected-fixture" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assertSelection(result, invocation(), modelDefaults[mode][defaultProvider]);
+  }
+});
+
+test("custom Claude review models on the neutral launcher use native effort unless overridden", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const env = { ANTHROPIC_API_KEY: "fixture" };
+  const customModel = "claude-sonnet-5";
+  const previous = join(root, "review.json");
+  const review = modelDefaults.review.anthropic;
+  for (const [launcher, mode, model, effortFlag, effort] of [
+    [neutralScript, "review", customModel, [], null],
+    [neutralScript, "review", review.model, [], review.effort],
+    [neutralScript, "review", customModel, ["--effort", "high"], "high"],
+    [neutralScript, "scan", customModel, [], modelDefaults.scan.anthropic.effort],
+    [script, "review", customModel, [], review.effort],
+  ]) {
+    const result = run(mode, {
+      launcher,
+      env,
+      extraArgs: ["--runner", "claude-code", "--model", model, ...effortFlag],
+    });
+    assertSelection(result, invocation(), { runner: "claude-code", model, effort });
+    if (launcher === neutralScript && mode === "review" && model === customModel && !effortFlag.length) {
+      writeFileSync(previous, result.stdout);
+    }
+  }
+  const mismatch = run("review", {
+    env,
+    extraArgs: ["--runner", "claude-code", "--model", customModel],
+    previous,
+  });
+  assert.equal(mismatch.status, 3, mismatch.stderr);
+  assert.match(mismatch.stderr, /previous report used a different model or effort/);
+  assert.equal(invoked(), false);
+});
+
+test("the legacy script works alone under a different name and exchanges reports with the neutral launcher", (t) => {
+  const { run, root, invocation, invoked } = fixture(t);
+  const legacy = join(root, "copied-legacy.mjs");
+  writeFileSync(legacy, readFileSync(script));
+  const neutralDir = join(root, "neutral");
+  mkdirSync(neutralDir);
+  const neutral = join(neutralDir, "review-local.mjs");
+  writeFileSync(neutral, readFileSync(neutralScript));
+  writeFileSync(join(neutralDir, "codex-review-local.mjs"), readFileSync(script));
+  const legacyLink = join(root, "linked-legacy.mjs");
+  symlinkSync(legacy, legacyLink);
+  const first = run("scan", { launcher: legacyLink, nodeFlags: ["--preserve-symlinks-main"] });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(invocation().binary, "codex");
+  assert.equal(Object.hasOwn(JSON.parse(first.stdout), "runner"), false);
+  const previous = join(root, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const differentRunner = modelDefaults.scan[defaultProvider].runner === "codex"
+    ? ["--runner", "claude-code"]
+    : [];
+  const defaultRunner = run("scan", { launcher: neutral, previous, extraArgs: differentRunner });
+  assert.equal(defaultRunner.status, 3, defaultRunner.stderr);
+  assert.match(defaultRunner.stderr, /previous report used a different runner/);
+  assert.equal(invoked(), false);
+  const second = run("scan", { launcher: neutral, previous, extraArgs: ["--runner", "codex"] });
+  assert.equal(second.status, 0, second.stderr);
+  assertSelection(second, invocation(), { ...modelDefaults.scan.openai, runner: "codex" });
+  assert.equal(JSON.parse(second.stdout).round, 2);
+  writeFileSync(previous, second.stdout);
+  const third = run("scan", { launcher: legacy, previous });
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(JSON.parse(third.stdout).round, 3);
+});
+
+test("custom OpenCode models use native effort unless overridden on either launcher", (t) => {
+  const { run, invocation } = fixture(t);
+  const runner = "opencode";
+  const { key, overrideModel: model } = runnerFixtures[runner];
+  for (const launcher of [script, neutralScript]) {
+    for (const mode of ["review", "scan"]) {
+      const result = run(mode, {
+        launcher,
+        env: { [key]: "fixture" },
+        extraArgs: ["--runner", runner, "--model", model],
+      });
+      assertSelection(result, invocation(), { runner, model, effort: null });
+    }
+  }
+});
+
+test("older OpenCode reports with null effort cannot silently switch to the new variants", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const previous = join(root, "previous.json");
+  const options = {
+    launcher: neutralScript,
+    env: { OPENCODE_API_KEY: "fixture" },
+    extraArgs: ["--runner", "opencode"],
+  };
+  for (const mode of ["review", "scan"]) {
+    const first = run(mode, options);
+    assertSelection(first, invocation(), modelDefaults[mode]["opencode-go"]);
+    const legacyReport = { ...JSON.parse(first.stdout), effort: null };
+    writeFileSync(previous, JSON.stringify(legacyReport));
+    const mismatch = run(mode, { ...options, previous });
+    assert.equal(mismatch.status, 3, mismatch.stderr);
+    assert.match(mismatch.stderr, /previous report used a different model or effort/);
+    assert.equal(invoked(), false);
+    for (const launcher of [script, neutralScript]) {
+      const resumed = run(mode, {
+        ...options,
+        launcher,
+        previous,
+        extraArgs: [...options.extraArgs, "--effort", "default"],
+      });
+      assertSelection(resumed, invocation(), { ...modelDefaults[mode]["opencode-go"], effort: null });
+      assert.equal(JSON.parse(resumed.stdout).round, 2);
+    }
+  }
+});
+
+test("default effort is only accepted for OpenCode", (t) => {
+  const { run, invoked } = fixture(t);
+  for (const runner of ["claude-code", "codex"]) {
+    const refused = run("review", { extraArgs: ["--runner", runner, "--effort", "default"] });
+    assert.equal(refused.status, 3, refused.stderr);
+    assert.match(refused.stderr, /invalid --effort level/);
+    assert.equal(invoked(), false);
+  }
+});
+
+test("legacy Codex review reports with xhigh effort can continue using that effort explicitly", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const previous = join(root, "review.json");
+  const defaults = modelDefaults.review.openai;
+  const earlier = run("review", { extraArgs: ["--effort", "xhigh"] });
+  assertSelection(earlier, invocation(), { ...defaults, effort: "xhigh" });
+  writeFileSync(previous, earlier.stdout);
+
+  const mismatch = run("review", { previous });
+  assert.equal(mismatch.status, 3, mismatch.stderr);
+  assert.match(mismatch.stderr, /previous report used a different model or effort/);
+  assert.equal(invoked(), false);
+
+  const resumed = run("review", {
+    launcher: neutralScript,
+    previous,
+    extraArgs: ["--runner", "codex", "--effort", "xhigh"],
+  });
+  assertSelection(resumed, invocation(), { ...defaults, effort: "xhigh" });
+  assert.equal(JSON.parse(resumed.stdout).round, 2);
+});
+
+for (const provider of nativeProviders) {
+  const { runner } = modelDefaults.review[provider];
+  const { key, overrideModel } = runnerFixtures[runner];
   test(`${runner} reviews committed inputs with a private environment and scopes credentials`, (t) => {
     const { repo, run, invocation, versionEnv } = fixture(t);
     writeFileSync(join(repo, "sample.js"), "UNCOMMITTED_FIXTURE\n");
@@ -385,67 +615,65 @@ for (const [runner, key, model, effort, overrideModel] of [
       NODE_OPTIONS: "",
     };
     const options = { apiKey: "codex-fixture", env, extraArgs: ["--runner", runner] };
-    const result = run("review", options);
-    assert.equal(result.status, 0, result.stderr);
-    const report = JSON.parse(result.stdout);
-    assert.equal(report.runner, runner);
-    assert.equal(report.model, model);
-    assert.equal(report.effort, effort);
-    assert.match(invocation().input, /BASE_REVIEW_RULE/);
-    assert.match(invocation().input, /BASE_CUSTOM_RULE/);
-    assert.match(invocation().input, /\+export const value = 2;/);
-    assert.match(invocation().input, /Return only one JSON object matching this schema/);
-    assert.doesNotMatch(invocation().input, /UNCOMMITTED_FIXTURE/);
-    const { cwd, args, env: child } = invocation();
-    assert.notEqual(cwd, repo);
-    assert.ok(cwd.startsWith(child.HOME + "/"));
-    assert.equal(existsSync(cwd), false, "private scratch is removed after success");
-    assert.equal(child.NODE_OPTIONS, undefined);
-    assert.equal(child.CODEX_API_KEY, undefined);
-    assert.equal(child.OPENAI_API_KEY, undefined);
-    assert.equal(child.GH_TOKEN, undefined);
-    assert.equal(child.ANTHROPIC_AUTH_TOKEN, undefined);
-    assert.equal(child.ANTHROPIC_BASE_URL, undefined);
-    assert.equal(child.OPENCODE_API_KEY, undefined);
-    assert.equal(child.OPENCODE_SERVER, undefined);
-    for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"]) {
-      assert.ok(!versionEnv().includes(name));
-    }
-    assert.ok(args.every((arg) => !arg.includes("export const")));
-    if (runner === "claude-code") {
-      assert.equal(child.ANTHROPIC_API_KEY, env[key]);
-      assert.ok(child.CLAUDE_CONFIG_DIR.startsWith(child.HOME + "/"));
-      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, undefined);
-      assert.equal(child.OPENCODE_CONFIG_CONTENT, undefined);
-      for (const flag of [
-        "--bare",
-        "--restricted",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-      ]) {
-        assert.ok(args.includes(flag));
+    for (const launcher of [neutralScript, script]) {
+      const result = run("review", { ...options, launcher });
+      assert.equal(result.status, 0, result.stderr);
+      const call = invocation();
+      assertSelection(result, call, modelDefaults.review[provider]);
+      const { input, cwd, args, env: child } = call;
+      assert.match(input, /BASE_REVIEW_RULE/);
+      assert.match(input, /BASE_CUSTOM_RULE/);
+      assert.match(input, /\+export const value = 2;/);
+      assert.match(input, /Return only one JSON object matching this schema/);
+      assert.doesNotMatch(input, /UNCOMMITTED_FIXTURE/);
+      assert.notEqual(cwd, repo);
+      assert.ok(cwd.startsWith(child.HOME + "/"));
+      assert.equal(existsSync(cwd), false, "private scratch is removed after success");
+      assert.equal(child.NODE_OPTIONS, undefined);
+      assert.equal(child.CODEX_API_KEY, undefined);
+      assert.equal(child.OPENAI_API_KEY, undefined);
+      assert.equal(child.GH_TOKEN, undefined);
+      assert.equal(child.ANTHROPIC_AUTH_TOKEN, undefined);
+      assert.equal(child.ANTHROPIC_BASE_URL, undefined);
+      assert.equal(child.OPENCODE_API_KEY, undefined);
+      assert.equal(child.OPENCODE_SERVER, undefined);
+      for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"]) {
+        assert.ok(!versionEnv().includes(name));
       }
-      assert.equal(args[args.indexOf("--tools") + 1], "");
-      assert.equal(args[args.indexOf("--disallowedTools") + 1], "*");
-      assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
-      assert.equal(args[args.indexOf("--effort") + 1], effort);
-    } else {
-      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, env[key]);
-      assert.equal(child.ANTHROPIC_API_KEY, undefined);
-      assert.equal(child.CLAUDE_CONFIG_DIR, undefined);
-      assert.equal(child.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
-      assert.equal(child.OPENCODE_DISABLE_CLAUDE_CODE, "1");
-      assert.ok(child.XDG_DATA_HOME.startsWith(child.HOME + "/"));
-      assert.ok(args.includes("--standalone"));
-      assert.equal(args[args.indexOf("--model") + 1], `opencode-go/${model}`);
-      const config = JSON.parse(child.OPENCODE_CONFIG_CONTENT);
-      assert.deepEqual(config.enabled_providers, ["opencode-go"]);
-      assert.deepEqual(config.plugins, []);
-      assert.deepEqual(config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
-      assert.equal(
-        config.providers["opencode-go"].settings.apiKey,
-        "{env:AGENT_KIT_OPENCODE_API_KEY}",
-      );
+      assert.ok(args.every((arg) => !arg.includes("export const")));
+      if (runner === "claude-code") {
+        assert.equal(child.ANTHROPIC_API_KEY, env[key]);
+        assert.ok(child.CLAUDE_CONFIG_DIR.startsWith(child.HOME + "/"));
+        assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, undefined);
+        assert.equal(child.OPENCODE_CONFIG_CONTENT, undefined);
+        for (const flag of [
+          "--bare",
+          "--restricted",
+          "--strict-mcp-config",
+          "--no-session-persistence",
+        ]) {
+          assert.ok(args.includes(flag));
+        }
+        assert.equal(args[args.indexOf("--tools") + 1], "");
+        assert.equal(args[args.indexOf("--disallowedTools") + 1], "*");
+        assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+      } else {
+        assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, env[key]);
+        assert.equal(child.ANTHROPIC_API_KEY, undefined);
+        assert.equal(child.CLAUDE_CONFIG_DIR, undefined);
+        assert.equal(child.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+        assert.equal(child.OPENCODE_DISABLE_CLAUDE_CODE, "1");
+        assert.ok(child.XDG_DATA_HOME.startsWith(child.HOME + "/"));
+        assert.ok(args.includes("--standalone"));
+        const config = JSON.parse(child.OPENCODE_CONFIG_CONTENT);
+        assert.deepEqual(config.enabled_providers, ["opencode-go"]);
+        assert.deepEqual(config.plugins, []);
+        assert.deepEqual(config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+        assert.equal(
+          config.providers["opencode-go"].settings.apiKey,
+          "{env:AGENT_KIT_OPENCODE_API_KEY}",
+        );
+      }
     }
 
     const override = run("review", {
@@ -525,7 +753,7 @@ for (const [runner, key, model, effort, overrideModel] of [
     assert.doesNotMatch(mismatch.stderr, /RAW_VERSION_DIAGNOSTIC/);
     assert.equal(invoked(), false);
     for (const invalid of [
-      ["--model", runner === "claude-code" ? "gpt-6.2-sol" : "test-contributor"],
+      ["--model", runner === "claude-code" ? "non-anthropic-fixture" : "test-contributor"],
       ["--effort", "ultra"],
     ]) {
       const rejected = run("review", { extraArgs: [...extraArgs, ...invalid], env });
@@ -533,11 +761,6 @@ for (const [runner, key, model, effort, overrideModel] of [
       assert.equal(rejected.stdout, "");
       assert.equal(invoked(), false);
     }
-    const rejectedScan = run("scan", { extraArgs, env });
-    assert.equal(rejectedScan.status, 3, rejectedScan.stderr);
-    assert.match(rejectedScan.stderr, /scan requires the codex runner/);
-    assert.equal(invoked(), false);
-
     for (const scenario of [
       { tool: true },
       { malformed: true },
@@ -693,14 +916,15 @@ test("OpenCode accepts a fresh assistant only immediately after a valid retry", 
 });
 
 test("explicit Codex selection accepts runnerless reports and preserves their format", (t) => {
-  const { root, run } = fixture(t);
+  const { root, run, invocation } = fixture(t);
   const initial = run("review");
   assert.equal(initial.status, 0, initial.stderr);
   assert.equal(Object.hasOwn(JSON.parse(initial.stdout), "runner"), false);
   const previous = join(root, "previous.json");
   writeFileSync(previous, initial.stdout);
-  const next = run("review", { previous, extraArgs: ["--runner", "codex"] });
+  const next = run("review", { launcher: neutralScript, previous, extraArgs: ["--runner", "codex"] });
   assert.equal(next.status, 0, next.stderr);
+  assertSelection(next, invocation(), { ...modelDefaults.review.openai, runner: "codex" });
   assert.equal(Object.hasOwn(JSON.parse(next.stdout), "runner"), false);
   assert.equal(JSON.parse(next.stdout).round, 2);
 });
@@ -708,8 +932,8 @@ test("explicit Codex selection accepts runnerless reports and preserves their fo
 test("a review can override either setting independently or both together", (t) => {
   const { run, invocation } = fixture(t);
   for (const [extraArgs, model, effort] of [
-    [["--model", "a".repeat(100)], "a".repeat(100), "xhigh"],
-    [["--effort", "low"], "gpt-6.2-sol", "low"],
+    [["--model", "a".repeat(100)], "a".repeat(100), modelDefaults.review.openai.effort],
+    [["--effort", "low"], modelDefaults.review.openai.model, "low"],
     [["--model", "gpt-6.2_fixture", "--effort", "max"], "gpt-6.2_fixture", "max"],
   ]) {
     const result = run("review", { extraArgs });
@@ -847,6 +1071,21 @@ test("findings use a separate exit and follow-up records the fixed ID", (t) => {
   assert.equal(movedBase.status, 3);
   assert.match(movedBase.stderr, /different base or merge base/);
   assert.equal(followUp.dispositions[0].id, id);
+});
+
+test("Claude Code sandbox diagnostics name the trusted helper locations without raw output", (t) => {
+  const { run } = fixture(t);
+  const result = run("review", {
+    launcher: neutralScript,
+    extraArgs: ["--runner", "claude-code"],
+    env: { ANTHROPIC_API_KEY: "fixture" },
+    diagnostic: { source: "stderr", message: "bwrap is missing. RAW_SANDBOX_DIAGNOSTIC" },
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /bubblewrap \(bwrap\) and socat/);
+  assert.match(result.stderr, /the resolved Node directory, \/usr\/bin, \/bin, \/usr\/sbin or \/sbin/);
+  assert.doesNotMatch(result.stderr, /RAW_SANDBOX_DIAGNOSTIC/);
 });
 
 test("incomplete results never emit a clean report or raw CLI diagnostics", (t) => {
@@ -1463,6 +1702,164 @@ test("missing, ambiguous and unconfident scan verification never emits a complet
   assert.match(failed.stderr, /scan verification could not complete/);
   assert.doesNotMatch(failed.stderr, /RAW_VERIFICATION_DETAIL/);
 });
+
+for (const provider of nativeProviders) {
+  const defaults = modelDefaults.scan[provider];
+  const { runner } = defaults;
+  const { key, overrideModel } = runnerFixtures[runner];
+  test(`${runner} scans and verifies committed candidates in separate private sessions`, (t) => {
+    const { repo, run, invocations, root, commit } = fixture(t);
+    writeFileSync(join(repo, "sample.js"), "UNCOMMITTED_FIXTURE\n");
+    const options = {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      context: ["caller.js"],
+    };
+    for (const launcher of [script, neutralScript]) {
+      const clean = run("scan", { ...options, launcher });
+      assert.equal(clean.status, 0, clean.stderr);
+      const firstCalls = invocations();
+      assert.equal(firstCalls.length, 1);
+      assertSelection(clean, firstCalls[0], defaults);
+    }
+
+    const selection = [...options.extraArgs, "--model", overrideModel, "--effort", "high"];
+    const outcome = run("scan", {
+      ...options,
+      extraArgs: selection,
+      response: candidateResponse([candidate, { ...candidate, title: "Excluded candidate" }]),
+      verify: [{ index: 0, verdict: "keep" }, { index: 1, verdict: "exclude" }],
+    });
+    assert.equal(outcome.status, 2, outcome.stderr);
+    const calls = invocations();
+    assert.equal(calls.length, 2);
+    assert.notEqual(calls[0].env.HOME, calls[1].env.HOME);
+    assert.notEqual(calls[0].env.XDG_DATA_HOME, calls[1].env.XDG_DATA_HOME);
+    assert.deepEqual(calls[0].args, calls[1].args);
+    assert.equal(
+      calls[1].args[calls[1].args.indexOf("--model") + 1],
+      runner === "claude-code" ? overrideModel : `opencode-go/${overrideModel}#high`,
+    );
+    if (runner === "claude-code") {
+      assert.ok(calls[1].args.includes("--no-session-persistence"));
+      assert.equal(calls[1].args[calls[1].args.indexOf("--effort") + 1], "high");
+    }
+    for (const { input, cwd, env } of calls) {
+      assert.equal(existsSync(cwd), false);
+      assert.equal(existsSync(env.HOME), false);
+      assert.match(input, /BASE_SCAN_RULE/);
+      assert.match(input, /BASE_SCAN_EXCLUSION/);
+      assert.match(input, /COMMITTED_CALLER/);
+      assert.doesNotMatch(input, /UNCOMMITTED_FIXTURE|\$candidate-data/);
+      assert.equal(env.GH_TOKEN, undefined);
+      assert.equal(env.ANTHROPIC_API_KEY, runner === "claude-code" ? "fixture" : undefined);
+      assert.equal(env.AGENT_KIT_OPENCODE_API_KEY, runner === "opencode" ? "fixture" : undefined);
+    }
+    const scanEvidence = JSON.parse(calls[0].input.split("\n\n").at(-1));
+    const { candidates, ...verificationEvidence } = JSON.parse(calls[1].input.split("\n\n").at(-1));
+    assert.deepEqual(verificationEvidence, scanEvidence);
+    const instruction = calls[1].input.split("\n\n").at(-2);
+    const schema = JSON.parse(instruction.split("without code fences: ")[1]);
+    assert.deepEqual(schema.required, ["verdicts"]);
+    assert.deepEqual(schema.properties.verdicts.items.required, ["id", "verdict", "confidence", "reason"]);
+    const report = JSON.parse(outcome.stdout);
+    assert.deepEqual(report.findings, [candidates[0]]);
+    assert.deepEqual(report.excludedFindings.map(({ finding }) => finding), [candidates[1]]);
+    assert.equal(report.model, overrideModel);
+    assert.equal(report.effort, "high");
+
+    const previous = join(root, "scan.json");
+    writeFileSync(previous, outcome.stdout);
+    const revision = commit(3);
+    const id = report.findings[0].id;
+    const next = run("scan", {
+      ...options,
+      launcher: script,
+      extraArgs: selection,
+      previous,
+      revision,
+      response: candidateResponse(
+        [{ ...candidate, previousId: id }],
+        [{ id, status: "remaining", reason: "Prior fixture finding still appears." }],
+      ),
+      verify: [{ index: 0, verdict: "exclude", reason: "Fixture mitigation evidence." }],
+    });
+    assert.equal(next.status, 0, next.stderr);
+    const followUp = JSON.parse(next.stdout);
+    assert.equal(followUp.previousHead, report.head);
+    assert.equal(followUp.head, revision);
+    assert.equal(followUp.round, 2);
+    assert.deepEqual(followUp.findings, []);
+    assert.equal(followUp.excludedFindings[0].finding.id, id);
+    assert.deepEqual(followUp.dispositions, [
+      { id, status: "refuted", reason: "Fixture mitigation evidence." },
+    ]);
+  });
+
+  test(`${runner} withholds the scan report if candidate verification fails`, (t) => {
+    const { run, invocations } = fixture(t);
+    const options = {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      response: candidateResponse(),
+    };
+    for (const failure of [
+      { verify: [] },
+      { verify: [{ index: 0, verdict: "keep" }, { index: 0, verdict: "exclude" }] },
+      { verify: [{ index: 0, verdict: "keep", confidence: 7 }] },
+      { verify: [{ index: 0, verdict: "incomplete", reason: "RAW_VERIFICATION_DETAIL" }] },
+      { verifyFaults: { tool: true }, verifyAll: true },
+      { verifyFaults: { truncate: true }, verifyAll: true },
+      { verifyFaults: { malformed: true }, verifyAll: true },
+      { verifyDiagnostic: { source: "jsonl", message: "Unauthorized RAW_VERIFICATION_DETAIL" } },
+    ]) {
+      const result = run("scan", { ...options, ...failure });
+      assert.equal(result.status, 3, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /scan verification/);
+      assert.doesNotMatch(result.stderr, /RAW_VERIFICATION_DETAIL/);
+      const calls = invocations();
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every(({ env }) => !existsSync(env.HOME)));
+    }
+  });
+
+  test(`${runner} budgets verifier schema and splits candidates on a partial scan`, (t) => {
+    const { repo, git, run, invocations } = fixture(t);
+    writeFileSync(join(repo, "sample.js"), "F".repeat(196 * 1024) + "\n");
+    writeFileSync(join(repo, "binary.dat"), Buffer.from([0, 1, 2]));
+    git("add", "sample.js", "binary.dat");
+    git("commit", "-m", "Expand patch and add unsupported binary");
+    const findings = Array.from({ length: 18 }, (_, index) => ({
+      ...candidate,
+      title: `Candidate fixture ${index}`,
+      description: "$".repeat(2000),
+    }));
+    const result = run("scan", {
+      launcher: neutralScript,
+      env: { [key]: "fixture" },
+      extraArgs: ["--runner", runner],
+      revision: git("rev-parse", "HEAD"),
+      response: candidateResponse(findings),
+      verifyAll: true,
+    });
+    assert.equal(result.status, 4, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.verdict, "partial");
+    assert.deepEqual(report.coverage.unreviewedPaths, [{ path: "binary.dat", reason: "binary" }]);
+    assert.equal(report.findings.length, findings.length);
+    const [scan, ...checks] = invocations();
+    assert.ok(checks.length > 1, "candidate batches must fit independently");
+    assert.ok([scan, ...checks].every(({ input }) => Buffer.byteLength(input) <= 256 * 1024));
+    assert.equal(new Set([scan, ...checks].map(({ env }) => env.HOME)).size, checks.length + 1);
+    assert.deepEqual(
+      checks.flatMap(({ input }) => JSON.parse(input.split("\n\n").at(-1)).candidates),
+      report.findings,
+    );
+  });
+}
 
 test("Codex CLI failures provide actionable categories without raw stderr or JSONL", (t) => {
   const { run } = fixture(t);
