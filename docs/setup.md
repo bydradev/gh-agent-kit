@@ -760,7 +760,8 @@ Upgrades normally update the implementation in `codex-review-local.mjs`.
 Run the installer with exclusive write access to the target checkout.
 Creating the launcher requires hard-link support within its target
 directory to protect a file created there during installation.
-`--check` writes nothing and cannot verify that support.
+`--check` writes nothing and cannot verify that support. If installation
+fails, correct the cause and rerun it successfully before using the kit.
 
 Use `.github/scripts/review-local.mjs` with its sibling
 `.github/scripts/codex-review-local.mjs`. Extract both from the same
@@ -2433,11 +2434,14 @@ across releases. Make implementation changes in `codex-review-local.mjs`.
 
 The provider, model and effort defaults come from
 [`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). After editing
-it, run `node scripts/sync-model-defaults.mjs`. Update the examples and
-any fixtures that exercise specific model IDs. Check generated copies
-with `node --test tests/model-defaults.test.mjs` and run the full suite
-before pushing. Include the regenerated files in the same PR. Hosted workflows and the local
-copy of the hosted scan still apply the repository's settings at run time.
+it, run `node scripts/sync-model-defaults.mjs` with exclusive write access
+to a trusted source checkout. If a write fails after earlier writes,
+correct the cause and rerun the generator. Update examples and fixtures
+that exercise specific model IDs. Check generated copies with
+`node --test tests/model-defaults.test.mjs` and run the full suite before
+pushing. Include the regenerated files in the same PR. Hosted workflows
+and the local copy of the hosted scan still apply the repository's
+settings at run time.
 
 When updating either Claude Code or OpenCode, change its native pre-PR
 version pin in `.github/scripts/codex-review-local.mjs` and the version in

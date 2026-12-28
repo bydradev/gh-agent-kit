@@ -8,11 +8,12 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultProvider, modelDefaults } from "./model-defaults.mjs";
 
@@ -130,8 +131,12 @@ export function modelDefaultUpdates() {
     [".github/scripts/openai-runner.mjs", "// ", openaiDefaults(), 1],
   ];
 
+  const root = realpathSync(new URL("../", import.meta.url));
   return projections.flatMap(([file, prefix, lines, expectedCount]) => {
-    const url = new URL("../" + file, import.meta.url);
+    const destination = join(root, file);
+    const parent = dirname(destination);
+    assert.equal(realpathSync(parent), parent, file + " has a symlinked projection directory");
+    const url = pathToFileURL(destination);
     const { before, original } = readProjection(url, file);
     const indent = prefix.match(/^ */)[0];
     const block = [prefix + begin, ...lines.map((line) => indent + line), prefix + end].join("\n");
