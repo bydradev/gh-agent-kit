@@ -148,7 +148,7 @@ async function expectSettingsRejection(mode, settings, expectedError) {
 test("direct runs reject below-minimum turn budgets before starting the model or MCP", async (t) => {
   const { env } = await fixture(t);
   for (const [mode, settings, prefix, min] of [
-    ["review", reviewEnv(env), "KIT_REVIEW", 15],
+    ["review", reviewEnv(env), "KIT_REVIEW", 17],
     ["scan", env, "KIT_SECURITY", 4],
     ["verify", env, "KIT_SECURITY", 4],
     ["triage", triageEnv(env), "KIT_TRIAGE", 10],
@@ -632,13 +632,14 @@ async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv =
     fetchImpl(_url, { body }) {
       const request = JSON.parse(body);
       if (turn > 0) {
-        const [lastTool, lastArgs] = calls[turn - 1];
+        const [lastTool, lastArgs, checkText] = calls[turn - 1];
         const reply = toolOutput(request);
         if (lastTool === "Read") {
           assert.equal(reply.text, guidance(lastArgs.path));
         } else {
           assert.ok(!reply.isError, `${lastTool}: ${JSON.stringify(reply)}`);
           assert.ok(reply.content[0].text, lastTool);
+          checkText?.(reply.content[0].text);
         }
       }
       if (turn === calls.length) {
@@ -657,43 +658,65 @@ async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv =
   assert.equal(result.num_turns, calls.length + 1);
 }
 
-test("review completes the ordinary checks and posts its report in 15 turns", async (t) => {
-  const { env, temp } = await fixture(t);
-  const { dir, git, commit } = gitRepo(t);
-  const skill = ".agents/skills/github-pr-review/SKILL.md";
-  const baseFiles = ["AGENTS.md", ".agents/skills/review-guidelines/SKILL.md", skill];
-  for (const file of baseFiles) commit(file, guidance(file), `Add ${file}`);
-  const base = git("rev-parse", "HEAD");
-  git("update-ref", "refs/remotes/origin/main", base);
-  const head = commit("sample.txt", "A change to review.\n", "Update sample");
-  const pr = { number: 7, title: "Fixture PR", body: "A change to review.", state: "open",
-    user: { login: "maintainer" }, draft: false, base: { ref: "main", sha: base }, head: { sha: head } };
-  const gh = stubGh(temp, [
-    { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: pr },
-    { match: "^api --method GET repos/acme/widgets/(issues/7/comments|pulls/7/(comments|reviews))[?]", stdout: [] },
-    { match: "^api --paginate --slurp repos/acme/widgets/commits/.*/check-runs[?]", stdout: [{ check_runs: [] }] },
-    { match: "^api -X POST repos/acme/widgets/issues/7/comments ", stdout: "https://example.com/report" },
-  ]);
-  const report = "## Review R1: No blocking findings\n\nReviewed the fixture.";
-  const calls = [
-    readGuidance(skill),
-    ...baseFiles.map((file) => ["show", { ref: "origin/main", path: file, page: null }]),
-    ["pr", { page: null }],
-    ...["conversation", "inline", "reviews"].map((tool) => [tool, { start: null }]),
-    ["checks", { page: null }],
-    ["files", { page: null }],
-    ["diff", { path: "sample.txt", page: null }],
-    ["log", { range: "origin/main..HEAD", page: null }],
-    ["show", { ref: head, path: null, page: null }],
-    ["post_report", { body: report }],
-  ];
-  await runBudgetFixture("review", reviewEnv({ ...env, GITHUB_WORKSPACE: dir }), 15, calls, gh,
-    { PR: "7", BASE: "main", HEAD_SHA: head });
-  const writes = ghCalls(gh).filter(({ args }) => args.includes("POST"));
-  assert.equal(writes.length, 1);
-  assert.ok(writes[0].stdin.startsWith(report + "\n\n"));
-  assert.ok(writes[0].stdin.includes(`Head reviewed: ${head}`));
-});
+for (const linked of [false, true]) {
+  test(`review completes with a 17-turn budget ${linked ? "with" : "without"} a linked issue`, async (t) => {
+    const { env, temp } = await fixture(t);
+    const { dir, git, commit } = gitRepo(t);
+    const skill = ".agents/skills/github-pr-review/SKILL.md";
+    const baseFiles = ["AGENTS.md", ".agents/skills/review-guidelines/SKILL.md", skill];
+    for (const file of baseFiles) commit(file, guidance(file), `Add ${file}`);
+    const base = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", base);
+    const head = commit("sample.txt", "A change to review.\n", "Update sample");
+    const pr = { number: 7, title: "Fixture PR", body: linked ? "Closes #12" : "A change to review.", state: "open",
+      user: { login: "maintainer" }, draft: false, base: { ref: "main", sha: base }, head: { sha: head } };
+    const issue = { number: 12, title: "Fixture issue", body: "Update the sample.", state: "open",
+      user: { login: "maintainer" } };
+    const comment = { id: 25, body: "## Triage\n\nCover the sample change.", user: { login: "github-actions[bot]", type: "Bot" } };
+    const gh = stubGh(temp, [
+      { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: pr },
+      { match: "^api --method GET repos/acme/widgets/(issues/7/comments|pulls/7/(comments|reviews))[?]", stdout: [] },
+      { match: "^api --paginate --slurp repos/acme/widgets/commits/.*/check-runs[?]", stdout: [{ check_runs: [] }] },
+      { match: "^api -X POST repos/acme/widgets/issues/7/comments ", stdout: "https://example.com/report" },
+      ...(linked ? [
+        { match: "^api --method GET repos/acme/widgets/issues/12$", stdout: issue },
+        { match: "^api --method GET repos/acme/widgets/issues/12/comments[?]", stdout: [comment] },
+        { match: "^api --method GET repos/acme/widgets/collaborators/maintainer/permission$", stdout: { permission: "write" } },
+      ] : []),
+    ]);
+    const report = "## Review R1: No blocking findings\n\nReviewed the fixture.";
+    const calls = [
+      readGuidance(skill),
+      ...baseFiles.map((file) => ["show", { ref: "origin/main", path: file, page: null }]),
+      ["pr", { page: null }, (text) => assert.deepEqual(JSON.parse(text).closes, linked ? ["#12"] : [])],
+      ...["conversation", "inline", "reviews"].map((tool) => [tool, { start: null }]),
+      ["checks", { page: null }],
+      ...(linked ? [
+        ["issue", { number: issue.number, page: null }, (text) => {
+          const { number, title, body } = JSON.parse(text);
+          assert.deepEqual({ number, title, body }, { number: issue.number, title: issue.title, body: issue.body });
+        }],
+        ["issue_comments", { number: issue.number, start: null }, (text) => {
+          const { items, next_start } = JSON.parse(text);
+          assert.equal(next_start, null);
+          assert.deepEqual(items.map(({ id, body }) => ({ id, body })), [{ id: comment.id, body: comment.body }]);
+        }],
+      ] : []),
+      ["files", { page: null }],
+      ["diff", { path: "sample.txt", page: null }],
+      ["log", { range: "origin/main..HEAD", page: null }],
+      ["show", { ref: head, path: null, page: null }],
+      ["post_report", { body: report }],
+    ];
+    await runBudgetFixture("review", reviewEnv({ ...env, GITHUB_WORKSPACE: dir }), 17, calls, gh,
+      { PR: "7", BASE: "main", HEAD_SHA: head });
+    const writes = ghCalls(gh).filter(({ args }) => args.includes("POST"));
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].stdin.startsWith(report + "\n\n"));
+    assert.ok(writes[0].stdin.includes(`Head reviewed: ${head}`));
+    assert.ok(writes[0].stdin.includes(`Closes reviewed: ${linked ? "#12" : "none"}\n`));
+  });
+}
 
 for (const initialLabels of [[], ["needs-triage"]]) {
   test(`triage completes with a ten-turn budget and initial labels ${JSON.stringify(initialLabels)}`, async (t) => {

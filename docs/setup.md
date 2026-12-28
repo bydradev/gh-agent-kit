@@ -218,7 +218,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
 | `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, `high` on Go, `high` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_REVIEW_MAX_TURNS` | `80` | 15 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The reviewer's turn limit. |
+| `KIT_REVIEW_MAX_TURNS` | `80` | 17 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
@@ -328,9 +328,12 @@ on the Responses API. Availability depends on the model and project.
 A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
 setting to check without printing the API error text. Each turn allows a
-single tool request, except the last turn, which can only answer. Review
-requires at least 15 turns to read the skill, base instructions, PR
-context and commit history, then post the report and answer.
+single tool request, except the last turn, which can only answer. The
+17-turn review floor covers one skill read, three base instruction reads,
+nine PR and commit reads, two reads for one linked issue and its comments,
+posting the report, and answering. The same review with no linked issue
+can finish in 15 turns. More linked issues, pages of comments or source
+reads can require more turns.
 Scan and verification use at least four turns so verification can read the
 file list, diff and candidates, then answer. An unlabelled, plan-ready
 issue can finish triage in nine turns by reading the skill, issue,
@@ -1455,11 +1458,12 @@ for the same issues.
 
 After the upgrade reaches the default branch, an older workflow ref that
 uses OpenAI for a sweep loads the upgraded runner, which rejects the
-retired sweep mode. Before retrying, check the earlier run for issues it
-already dispatched. Start a new sweep on a ref with the updated workflow,
-and use numbered dispatches for any remaining issues if a repeat sweep
-would restart triage runs already in progress. Numbered OpenAI triage
-still accepts the legacy queue variables and must meet the
+retired sweep mode. Before retrying on a ref with the updated workflow,
+check which eligible issues already have active numbered triage runs.
+If any do, wait for those runs to finish or dispatch only the remaining
+eligible issues without an active run. If none do, start a fresh sweep
+on the updated ref. Numbered OpenAI triage still accepts the legacy
+queue variables and must meet the
 [OpenAI triage turn minimum](#hosted-openai).
 
 ### Issues the reviewer files
@@ -1878,11 +1882,14 @@ OpenCode, `KIT_SECURITY_TIMEOUT_MINUTES` still bounds the retry waits. A wait
 that no longer fits stops the run with *time budget*.
 Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the workflow sets,
 needs `bubblewrap` (and `socat`) on Linux, as *Install subprocess
-isolation dependencies* in the workflow says. During a scan, an interrupt
-(`SIGINT` or `SIGTERM`) stops the CLI or an in-progress GitHub request or
-Git fetch, including Git's transport helpers on macOS and Linux. The
-scanner removes its working files, records an incomplete result when it
-has an output path and exits 3. Each `gh` request has a 30-second deadline,
+isolation dependencies* in the workflow says. If interrupted while
+discovering or downloading the scanner from GitHub, `review-local.mjs scan
+--hosted` removes its working files and exits 130 for `SIGINT` or 143 for
+`SIGTERM`. The scanner never starts and no result is written. Once the
+scanner has started, either interrupt stops the CLI or an in-progress
+GitHub request or Git fetch, including Git's transport helpers on macOS
+and Linux. The scanner removes its working files, records an incomplete
+result when it has an output path and exits 3. Each `gh` request has a 30-second deadline,
 and each Git fetch has a five-minute deadline. These deadlines apply to
 the scan. See the posting procedure below for interrupts during `post`.
 The scanner refuses a shallow clone, which lacks the

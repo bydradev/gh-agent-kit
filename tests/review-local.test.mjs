@@ -481,7 +481,7 @@ for (const [phase, count] of [
   );
 }
 
-function networkFixture(t, request, { timeout = false, sshError } = {}) {
+function networkFixture(t, request, { timeout = false, sshError, prBase } = {}) {
   const f = fixture(t);
   const dir = dirname(f.work);
   const started = join(dir, "request.json");
@@ -502,6 +502,19 @@ function networkFixture(t, request, { timeout = false, sshError } = {}) {
 
   // The GitHub fixture serves the real scanner blob. Once that scanner
   // starts, it either stalls on its repository API read or reaches Git.
+  const [owner, name] = repo.split("/");
+  const pullRequest = {
+    number: 7,
+    state: "OPEN",
+    baseRefName: prBase,
+    baseRefOid: tip,
+    headRefOid: "cd".repeat(20),
+    headRefName: "example-work",
+    isDraft: false,
+    headRepositoryOwner: { login: owner },
+    headRepository: { name },
+    author: { login: owner, is_bot: false },
+  };
   const stalled = `
 process.on("SIGTERM", () => {});
 const marker = ${JSON.stringify(started)};
@@ -535,6 +548,10 @@ if (args.includes("--hostname") && args.includes("graphql")) {
     sha: ${JSON.stringify(oid)}, size: bytes.length, encoding: "base64",
     content: bytes.toString("base64"),
   }));
+} else if (args[0] === "pr" && args[1] === "view" && args[2] === "7") {
+  console.log(JSON.stringify(${JSON.stringify(pullRequest)}));
+} else if (args.includes("repos/${repo}/collaborators/${owner}/permission")) {
+  console.log("write");
 } else if (args.includes("repos/${repo}")) {
   ${request === "github" ? stalled : 'console.log(JSON.stringify({ owner: { type: "User" }, default_branch: "main" }));'}
 } else {
@@ -706,7 +723,10 @@ for (const [request, signal] of [
         assert.equal(result.eligible, false);
         if (signal) assert.equal(result.error, `interrupted by ${signal}`);
         else if (request === "git")
-          assert.match(result.error, /^git fetch .* failed: request timed out$/);
+          assert.equal(
+            result.error,
+            "git fetch of the default branch from origin failed: request timed out",
+          );
         else assert.equal(result.error, "gh request timed out");
         f.assertClean();
       } finally {
@@ -723,10 +743,12 @@ for (const [request, signal] of [
 
 test("the real hosted scan fetch disables terminal prompts and diagnoses SSH host verification failure", (t) => {
   const dummyUrl = "https://fixture:placeholder@example.com/repo";
+  const prBase = "maintenance/fixture-base";
   const f = networkFixture(t, "git", {
+    prBase,
     sshError: `Host key verification failed. Transport details: ${dummyUrl}`,
   });
-  const result = spawnSync(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
+  const result = spawnSync(process.execPath, [wrapper, ...hostArgs, "--pr", "7", "--out", f.out], {
     ...f.options,
     timeout: 30000,
     input: "identifiable caller stdin\n",
@@ -739,13 +761,22 @@ test("the real hosted scan fetch disables terminal prompts and diagnoses SSH hos
     prompts: "0",
     stdinIsTTY: false,
   });
-  assert.match(result.stderr, /Host key verification failed/);
+  assert.match(
+    result.stderr,
+    /git fetch of the pull request base from origin failed: Host key verification failed/,
+  );
+  assert.equal(result.stderr.includes(prBase), false);
   assert.match(result.stderr, /SSH agent or Git credential helper and verify the SSH host key/);
   assert.doesNotMatch(result.stdout + result.stderr, /placeholder|Transport details/);
   const saved = readFileSync(f.out, "utf8");
   assert.doesNotMatch(saved, /placeholder|Transport details/);
   const scan = JSON.parse(saved);
   assert.equal(scan.completed, false);
+  assert.match(
+    scan.error,
+    /^git fetch of the pull request base from origin failed: Host key verification failed/,
+  );
+  assert.equal(scan.error.includes(prBase), false);
   assert.match(scan.error, /fetch runs without terminal prompts/);
   f.assertClean();
 });

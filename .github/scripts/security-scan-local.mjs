@@ -640,12 +640,13 @@ function runNetwork(command, args, { cwd, env = toolEnv(), timeout, maxBuffer })
   running.network = { stop, done };
   return done.then((result) => {
     if (running.interrupted) fail(`interrupted by ${running.interrupted}`);
+    // Falling back after a GitHub timeout could select a different model provider.
     if (command === "gh" && reason === NETWORK_TIMEOUT) fail(`gh ${NETWORK_TIMEOUT}`);
     return result;
   });
 }
 
-async function fetchBranch(dir, branch) {
+async function fetchBranch(dir, branch, role) {
   const args = [
     "fetch",
     "--no-tags",
@@ -660,9 +661,9 @@ async function fetchBranch(dir, branch) {
     maxBuffer: 1 << 30,
   });
   if (r.status === 0) return;
+  const failure = `git fetch of ${role} from origin failed`;
   if (r.error?.code === "ENOENT")
-    fail("git is not on PATH outside this repository and the scan's working directory");
-  const failure = "git fetch from origin failed";
+    fail(`${failure}: git is not on PATH outside this repository and the scan's working directory`);
   if (r.reason === NETWORK_TIMEOUT) fail(`${failure}: ${NETWORK_TIMEOUT}`);
   // Git and helpers can print remote URLs with embedded credentials.
   // Classify their output privately and report only fixed diagnostics.
@@ -3017,7 +3018,13 @@ export async function scan(
       ineligible.push(
         "--no-fetch: the base and the default branch were not fetched, so they may be older than GitHub's",
       );
-    else for (const b of new Set([baseName, defaultBranch])) await fetchBranch(repoDir, b);
+    else {
+      if (baseName !== defaultBranch) {
+        const role = baseName === pr?.baseRefName ? "the pull request base" : "the base branch";
+        await fetchBranch(repoDir, baseName, role);
+      }
+      await fetchBranch(repoDir, defaultBranch, "the default branch");
+    }
     const baseRef = `refs/remotes/origin/${baseName}`;
     const base = git(repoDir, ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
       ok: true,

@@ -65,7 +65,7 @@ const KIT_PREFIX = {
 };
 // OpenAI permits one tool call per turn and reserves the last turn for an answer.
 const MIN_TURNS = {
-  review: 15, // skill, three base reads, nine PR and commit reads, report, answer
+  review: 17, // skill, three base reads, nine PR and commit reads, two issue reads, report, answer
   triage: 10, // skill, issue, comments, AGENTS.md, four label operations, comment, answer
   scan: 4, // the shared scan/verify budget must cover all three verification inputs
   verify: 4,
