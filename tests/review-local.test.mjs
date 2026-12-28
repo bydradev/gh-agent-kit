@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
@@ -21,7 +22,6 @@ const wrapper = fileURLToPath(new URL("../.github/scripts/review-local.mjs", imp
 const engine = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
 const repo = "Example-Team/Target.repo";
 const tip = "ab".repeat(20);
-const blobOid = "cd".repeat(20);
 const branch = "stable/release#1%";
 const scannerPath = ".github/scripts/security-scan-local.mjs";
 const hostArgs = ["scan", "--hosted", "--repo", repo];
@@ -51,12 +51,16 @@ if (process.env.SCAN_STATUS === "wait") {
 console.log("synthetic scanner stdout");
 console.error("synthetic scanner stderr");
 `;
-const validBlob = { oid: blobOid, byteSize: Buffer.byteLength(scanScript) };
+const scanBytes = Buffer.from(scanScript);
+const blobId = (algorithm) =>
+  createHash(algorithm).update(`blob ${scanBytes.length}\0`).update(scanBytes).digest("hex");
+const blobOid = blobId("sha1");
+const validBlob = { oid: blobOid, byteSize: scanBytes.length };
 const validDownload = {
   sha: blobOid,
   size: validBlob.byteSize,
   encoding: "base64",
-  content: Buffer.from(scanScript).toString("base64").replace(/.{60}/g, "$&\n"),
+  content: scanBytes.toString("base64").replace(/.{60}/g, "$&\n"),
 };
 const validFile = {
   name: "security-scan-local.mjs",
@@ -67,6 +71,13 @@ const validFile = {
 const metadata = (file = validFile, oid = tip) => ({
   data: { repository: { defaultBranchRef: { name: branch, target: { oid, file } } } },
 });
+
+function nodeStub(node, source) {
+  const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return `#!/bin/sh
+exec ${quote(node)} --input-type=module -e ${quote(source)} -- "$@"
+`;
+}
 
 function fixture(t, scenario = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "kit-hosted-test-")));
@@ -85,20 +96,23 @@ function fixture(t, scenario = {}) {
     checkoutBin,
   ])
     mkdirSync(path, { recursive: true });
+  const node = join(root, "node with spaces");
+  symlinkSync(process.execPath, node);
   const log = join(root, "gh.jsonl");
   const scanLog = join(root, "scan.json");
   const unsafeLog = join(root, "unexpected");
-  const unsafe = `#!${process.execPath}
-require("node:fs").writeFileSync(${JSON.stringify(unsafeLog)}, "unexpected execution");
+  const unsafe = `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(unsafeLog)}, "unexpected execution");
 process.exit(41);
 `;
   writeFileSync(join(cwd, scannerPath), unsafe);
-  writeFileSync(join(checkoutBin, "gh"), unsafe, { mode: 0o700 });
-  writeFileSync(join(bin, "git"), unsafe, { mode: 0o700 });
+  writeFileSync(join(checkoutBin, "gh"), nodeStub(node, unsafe), { mode: 0o700 });
+  writeFileSync(join(bin, "git"), nodeStub(node, unsafe), { mode: 0o700 });
   symlinkSync(join(checkoutBin, "gh"), join(alias, "gh"));
-  const gh = `#!${process.execPath}
-const { appendFileSync } = require("node:fs");
-const args = process.argv.slice(2);
+  const gh = `
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(1);
 const discovery = args.includes("graphql");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({
   args, cwd: process.cwd(), env: Object.keys(process.env), pid: process.pid,
@@ -116,7 +130,7 @@ if (scenario.stall === (discovery ? "discovery" : "download")) {
   process.exitCode = scenario.failure === (discovery ? "discovery" : "download") ? 9 : 0;
 }
 `;
-  writeFileSync(join(bin, "gh"), gh, { mode: 0o700 });
+  writeFileSync(join(bin, "gh"), nodeStub(node, gh), { mode: 0o700 });
   const options = {
     cwd,
     env: {
@@ -215,6 +229,18 @@ test("hosted mode fetches from the named base repository and runs only the stage
   assertClean();
 });
 
+test("hosted mode verifies SHA-256 Git blob IDs", (t) => {
+  const oid = blobId("sha256");
+  const { run, assertClean, scanLog } = fixture(t, {
+    file: { ...validFile, object: { ...validBlob, oid } },
+    download: { ...validDownload, sha: oid },
+  });
+  const result = run(hostArgs, { SCAN_LOG: scanLog });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(readFileSync(scanLog, "utf8")).source, scanBytes.toString("base64"));
+  assertClean();
+});
+
 test("hosted mode requires an explicit repository and the neutral scan prefix", (t) => {
   const { run, calls, assertClean } = fixture(t);
   for (const args of [
@@ -274,6 +300,16 @@ test("hosted mode rejects invalid GitHub responses and removes temporary files",
     ["empty file", { file: { ...validFile, object: { ...validBlob, byteSize: 0 } } }, 1],
     ["download failure", { failure: "download" }, 2],
     ["wrong blob ID", { download: { ...validDownload, sha: tip } }, 2],
+    [
+      "same-size content with the wrong hash",
+      {
+        download: {
+          ...validDownload,
+          content: Buffer.from(scanScript.replace("stdout", "stderr")).toString("base64"),
+        },
+      },
+      2,
+    ],
     ["wrong size", { download: { ...validDownload, size: 10 } }, 2],
     [
       "malformed base64",

@@ -2041,6 +2041,14 @@ async function runHostedScan({ repo, forwarded }) {
         decode(source, "GitHub scanner blob").trim(),
       "GitHub returned an empty or invalid security scanner file",
     );
+    const sourceOid = createHash(blob.oid.length === 40 ? "sha1" : "sha256")
+      .update(`blob ${source.length}\0`)
+      .update(source)
+      .digest("hex");
+    requireCondition(
+      sourceOid === blob.oid,
+      "GitHub scanner bytes do not match the expected Git blob ID",
+    );
     if (interrupted) {
       process.exitCode = signalStatus(interrupted);
       return;
