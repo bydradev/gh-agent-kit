@@ -1449,22 +1449,22 @@ fail the queueing step. Previously checked entries can still proceed.
 The separate dispatch job rechecks each queued issue before starting
 its run. It alone has `actions: write` within `issue-triage`. A sweep
 cancelled before the dispatch job starts launches no numbered runs. Each
-numbered run uses the configured provider and its key. If dispatch
-fails for some issues, the job names them. Leave them to the next sweep
-or start each issue that still needs triage on the sweep's branch with
+numbered run uses the configured provider and its key. If dispatch fails
+for some issues, the job names them.
+
+Before retrying any sweep, including after a queueing API failure, check
+which eligible issues already have active numbered triage runs. A repeat
+sweep or dispatch can cancel those runs. If any are active, wait for them
+to finish or dispatch only the remaining eligible issues without an active
+run using
 `gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`.
-Re-running the dispatch job can restart and cancel existing triage runs
-for the same issues.
+If none are active, start a fresh sweep.
 
 After the upgrade reaches the default branch, an older workflow ref that
 uses OpenAI for a sweep loads the upgraded runner, which rejects the
-retired sweep mode. Before retrying on a ref with the updated workflow,
-check which eligible issues already have active numbered triage runs.
-If any do, wait for those runs to finish or dispatch only the remaining
-eligible issues without an active run. If none do, start a fresh sweep
-on the updated ref. Numbered OpenAI triage still accepts the legacy
-queue variables and must meet the
-[OpenAI triage turn minimum](#hosted-openai).
+retired sweep mode. Use a ref with the updated workflow for new sweeps.
+Numbered OpenAI triage still accepts the legacy queue variables and must
+meet the [OpenAI triage turn minimum](#hosted-openai).
 
 ### Issues the reviewer files
 
@@ -1885,8 +1885,10 @@ needs `bubblewrap` (and `socat`) on Linux, as *Install subprocess
 isolation dependencies* in the workflow says. If interrupted while
 discovering or downloading the scanner from GitHub, `review-local.mjs scan
 --hosted` removes its working files and exits 130 for `SIGINT` or 143 for
-`SIGTERM`. The scanner never starts and no result is written. Once the
-scanner has started, either interrupt stops the CLI or an in-progress
+`SIGTERM`, without starting the scanner or writing a result. The same
+exit codes and absence of a result apply during the short startup
+interval before the scanner installs its signal handlers. After those
+handlers are active, either interrupt stops the CLI or an in-progress
 GitHub request or Git fetch, including Git's transport helpers on macOS
 and Linux. The scanner removes its working files, records an incomplete
 result when it has an output path and exits 3. Each `gh` request has a 30-second deadline,

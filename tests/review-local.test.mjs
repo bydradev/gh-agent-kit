@@ -103,6 +103,7 @@ function fixture(t, scenario = {}) {
   symlinkSync(process.execPath, node);
   const log = join(root, "gh.jsonl");
   const stalledPid = join(root, "stalled.pid");
+  const helperPid = join(root, "helper.pid");
   const scanLog = join(root, "scan.json");
   const unsafeLog = join(root, "unexpected");
   const unsafe = `
@@ -114,8 +115,19 @@ process.exit(41);
   writeFileSync(join(checkoutBin, "gh"), nodeStub(node, unsafe), { mode: 0o700 });
   writeFileSync(join(bin, "git"), nodeStub(node, unsafe), { mode: 0o700 });
   symlinkSync(join(checkoutBin, "gh"), join(alias, "gh"));
+  const helper = `
+import { renameSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(helperPid)};
+writeFileSync(marker + ".tmp", String(process.pid));
+renameSync(marker + ".tmp", marker);
+setTimeout(() => {
+  writeFileSync(marker + ".expired", "");
+  process.exit(98);
+}, 15000);
+`;
   const gh = `
 import { appendFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 const args = process.argv.slice(1);
 const discovery = args.includes("graphql");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({
@@ -124,6 +136,11 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({
 const scenario = ${JSON.stringify(scenario)};
 if (scenario.stall === (discovery ? "discovery" : "download")) {
   process.on("SIGTERM", () => {});
+  // A helper retains stdout independently of the GitHub CLI process.
+  if (process.platform !== "win32")
+    spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(helper)}], {
+      stdio: ["ignore", "inherit", "ignore"],
+    });
   const marker = ${JSON.stringify(stalledPid)};
   writeFileSync(marker + ".tmp", String(process.pid));
   renameSync(marker + ".tmp", marker);
@@ -180,6 +197,7 @@ if (scenario.stall === (discovery ? "discovery" : "download")) {
     bin,
     work,
     stalledPid,
+    helperPid,
   };
 }
 
@@ -365,7 +383,7 @@ test("hosted mode times out and removes a stalled GitHub API process", async (t)
   const source = readFileSync(engine, "utf8");
   const shortTimeout = source.replace(
     "const HOSTED_API_TIMEOUT_MS = 30_000;",
-    "const HOSTED_API_TIMEOUT_MS = 1000;",
+    "const HOSTED_API_TIMEOUT_MS = 2000;",
   );
   assert.notEqual(shortTimeout, source);
   for (const [phase, count] of [
@@ -373,21 +391,28 @@ test("hosted mode times out and removes a stalled GitHub API process", async (t)
     ["download", 2],
   ]) {
     await t.test(phase, (t) => {
-      const { work, run, calls, assertClean, scanLog, stalledPid } = fixture(t, { stall: phase });
+      const { work, run, calls, assertClean, scanLog, stalledPid, helperPid } = fixture(t, {
+        stall: phase,
+      });
       const localWrapper = join(dirname(work), "review-local.mjs");
       const localEngine = join(dirname(work), "codex-review-local.mjs");
       writeFileSync(localWrapper, readFileSync(wrapper));
       writeFileSync(localEngine, shortTimeout);
-      const result = run(hostArgs, { SCAN_LOG: scanLog }, localWrapper);
-      const invoked = calls();
-      assert.equal(invoked.length, count);
-      const { pid } = invoked.at(-1);
-      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-      assert.equal(result.status, 3, result.stderr);
-      assert.match(result.stderr, /request timed out/);
-      assert.equal(existsSync(stalledPid + ".expired"), false);
-      assert.equal(existsSync(scanLog), false);
-      assertClean();
+      try {
+        const result = run(hostArgs, { SCAN_LOG: scanLog }, localWrapper);
+        const invoked = calls();
+        assert.equal(invoked.length, count);
+        const { pid } = invoked.at(-1);
+        assert.equal(signalProcess(pid, 0), false);
+        assert.equal(result.status, 3, result.stderr);
+        assert.match(result.stderr, /request timed out/);
+        assert.equal(existsSync(stalledPid + ".expired"), false);
+        assertStoppedHelper(helperPid);
+        assert.equal(existsSync(scanLog), false);
+        assertClean();
+      } finally {
+        stopMarkedProcesses(stalledPid, helperPid);
+      }
     });
   }
 });
@@ -437,15 +462,19 @@ test(
   },
 );
 
-for (const [phase, count] of [
-  ["discovery", 1],
-  ["download", 2],
+for (const [phase, count, signal, status] of [
+  ["discovery", 1, "SIGINT", 130],
+  ["download", 2, "SIGTERM", 143],
 ]) {
   test(
     `hosted mode interrupts ${phase} before starting the scanner`,
     { timeout: 30000 },
     async (t) => {
-      const { options, assertClean, calls, stalledPid, scanLog } = fixture(t, { stall: phase });
+      const { options, assertClean, calls, stalledPid, helperPid, scanLog } = fixture(t, {
+        stall: phase,
+      });
+      const ready = () =>
+        existsSync(stalledPid) && (process.platform === "win32" || existsSync(helperPid));
       const child = spawn(process.execPath, [wrapper, ...hostArgs], {
         cwd: options.cwd,
         env: { ...options.env, SCAN_LOG: scanLog },
@@ -453,29 +482,23 @@ for (const [phase, count] of [
       });
       const closed = once(child, "close");
       try {
-        for (
-          let attempts = 0;
-          attempts < 650 && child.exitCode === null && !existsSync(stalledPid);
-          attempts++
-        )
+        for (let attempts = 0; attempts < 650 && child.exitCode === null && !ready(); attempts++)
           await new Promise((resolve) => setTimeout(resolve, 20));
-        assert.ok(existsSync(stalledPid));
+        assert.ok(ready());
         const pid = Number(readFileSync(stalledPid, "utf8"));
         assert.ok(signalProcess(pid, 0));
-        child.kill("SIGINT");
-        assert.deepEqual(await closePromptly(closed), [130, null]);
+        if (process.platform !== "win32")
+          assert.ok(runningProcess(Number(readFileSync(helperPid, "utf8"))));
+        child.kill(signal);
+        assert.deepEqual(await closePromptly(closed), [status, null]);
         assert.equal(signalProcess(pid, 0), false);
         assert.equal(existsSync(stalledPid + ".expired"), false);
+        assertStoppedHelper(helperPid);
         assert.equal(existsSync(scanLog), false);
         assert.equal(calls().length, count);
         assertClean();
       } finally {
-        await cleanUpLauncher(child, closed, () => {
-          if (existsSync(stalledPid)) {
-            const pid = Number(readFileSync(stalledPid, "utf8"));
-            if (runningProcess(pid)) signalProcess(pid, "SIGKILL");
-          }
-        });
+        await cleanUpLauncher(child, closed, () => stopMarkedProcesses(stalledPid, helperPid));
       }
     },
   );
@@ -643,6 +666,22 @@ function runningProcess(pid) {
   const state = ps.status === 0 ? ps.stdout.trim() : "";
   if (state) return !state.startsWith("Z");
   return signalProcess(pid, 0);
+}
+
+function assertStoppedHelper(marker) {
+  if (process.platform === "win32") return;
+  assert.ok(existsSync(marker), "the stdout-holding helper was started");
+  assert.equal(runningProcess(Number(readFileSync(marker, "utf8"))), false);
+  assert.equal(existsSync(marker + ".expired"), false);
+}
+
+function stopMarkedProcesses(...markers) {
+  for (const marker of markers) {
+    if (existsSync(marker)) {
+      const pid = Number(readFileSync(marker, "utf8"));
+      if (runningProcess(pid)) signalProcess(pid, "SIGKILL");
+    }
+  }
 }
 
 async function closePromptly(closed) {
