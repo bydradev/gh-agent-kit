@@ -3286,37 +3286,55 @@ test("an interrupt during the variables request writes the default incomplete re
   const gh = path.join(c.ghStub.bin, "gh");
   const regularGh = path.join(c.ghStub.bin, "gh-original");
   fs.renameSync(gh, regularGh);
-  const stall = path.join(path.dirname(c.ghStub.bin), "stall.mjs");
+  const stall = path.join(path.dirname(c.ghStub.bin), "stall $worker's script.mjs");
   fs.writeFileSync(stall, `
-import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+import { renameSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(marker)};
+writeFileSync(marker + ".tmp", String(process.pid));
+renameSync(marker + ".tmp", marker);
 setTimeout(() => process.exit(98), 15000);
 `);
   fs.writeFileSync(gh, `#!/bin/sh
 case "$*" in
-  *actions/organization-variables*) exec ${JSON.stringify(process.execPath)} ${JSON.stringify(stall)} ;;
-  *) exec ${JSON.stringify(regularGh)} "$@" ;;
+  *actions/organization-variables*) exec "$SCAN_TEST_NODE" "$SCAN_TEST_STALL" ;;
+  *) exec "$SCAN_TEST_GH" "$@" ;;
 esac
 `, { mode: 0o755 });
 
   const child = spawn(process.execPath, c.argv, {
     cwd: c.options.cwd,
-    env: c.options.env,
+    env: { ...c.options.env, SCAN_TEST_NODE: process.execPath, SCAN_TEST_STALL: stall, SCAN_TEST_GH: regularGh },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
   child.stderr.on("data", (d) => (output += d));
   const closed = once(child, "close");
+  const signalFixture = (signal) => {
+    const pid = Number(fs.readFileSync(marker, "utf8"));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0, "the fixture must report a positive PID");
+    try {
+      return process.kill(pid, signal);
+    } catch (error) {
+      if (error.code === "ESRCH") return false;
+      throw error;
+    }
+  };
+  let deadline;
   try {
     for (let attempts = 0; attempts < 650 && child.exitCode === null && !fs.existsSync(marker); attempts++)
       await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(fs.existsSync(marker), output);
-    const pid = Number(fs.readFileSync(marker, "utf8"));
-    assert.ok(!processGone(pid));
+    assert.ok(signalFixture(0));
     child.kill("SIGINT");
-    assert.deepEqual(await closed, [local.EXIT.INCOMPLETE, null], output);
-    assert.ok(processGone(pid));
+    const exited = await Promise.race([
+      closed,
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("the scanner did not close within 10 seconds")), 10000);
+      }),
+    ]);
+    assert.deepEqual(exited, [local.EXIT.INCOMPLETE, null], output);
+    assert.equal(signalFixture(0), false);
     const resultFile = `security-scan-local-${fx.head.slice(0, 12)}.json`;
     const result = readJson(path.join(tmp, resultFile));
     assert.equal(result.head, fx.head);
@@ -3325,10 +3343,21 @@ esac
     assert.equal(result.error, "interrupted by SIGINT");
     assert.deepEqual(fs.readdirSync(tmp).sort(), [resultFile, "variables.pid"]);
   } finally {
+    clearTimeout(deadline);
     child.kill("SIGTERM");
-    if (fs.existsSync(marker)) {
-      const pid = Number(fs.readFileSync(marker, "utf8"));
-      if (!processGone(pid)) process.kill(pid, "SIGKILL");
+    const force = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, 2000);
+    try {
+      if (fs.existsSync(marker) && signalFixture(0)) signalFixture("SIGKILL");
+    } finally {
+      try {
+        await closed;
+      } finally {
+        clearTimeout(force);
+      }
     }
   }
 });

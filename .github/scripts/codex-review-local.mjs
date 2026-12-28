@@ -1954,12 +1954,12 @@ async function runHostedScan({ repo, forwarded }) {
     GH_PROMPT_DISABLED: "1",
     GH_NO_UPDATE_NOTIFIER: "1",
   };
-  const controller = new AbortController();
+  let apiProcess;
   let scanner;
   let interrupted;
   const interrupt = (signal) => {
     interrupted ??= signal;
-    controller.abort();
+    apiProcess?.kill("SIGKILL");
     scanner?.kill(signal);
   };
   const signals = ["SIGINT", "SIGTERM"];
@@ -1967,19 +1967,23 @@ async function runHostedScan({ repo, forwarded }) {
   const signalStatus = (signal) => 128 + os.constants.signals[signal];
 
   async function api(args, failure) {
+    if (interrupted) throw new Incomplete(failure);
     let stdout;
     try {
-      ({ stdout } = await runFile(gh, ["api", "--hostname", "github.com", ...args], {
+      const request = runFile(gh, ["api", "--hostname", "github.com", ...args], {
         cwd: scratch,
         env: ghEnv,
         maxBuffer: MAX_OUTPUT,
-        signal: controller.signal,
         timeout: HOSTED_API_TIMEOUT_MS,
         killSignal: "SIGKILL",
-      }));
+      });
+      apiProcess = request.child;
+      ({ stdout } = await request);
     } catch (error) {
       const timedOut = error?.killed && error.code === null && error.signal === "SIGKILL";
       throw new Incomplete(timedOut ? `${failure} (request timed out)` : failure);
+    } finally {
+      apiProcess = undefined;
     }
     return decodeJson(stdout, "GitHub did not return valid JSON");
   }

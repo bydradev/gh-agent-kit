@@ -99,6 +99,7 @@ function fixture(t, scenario = {}) {
   const node = join(root, "node with spaces");
   symlinkSync(process.execPath, node);
   const log = join(root, "gh.jsonl");
+  const stalledPid = join(root, "stalled.pid");
   const scanLog = join(root, "scan.json");
   const unsafeLog = join(root, "unexpected");
   const unsafe = `
@@ -111,7 +112,7 @@ process.exit(41);
   writeFileSync(join(bin, "git"), nodeStub(node, unsafe), { mode: 0o700 });
   symlinkSync(join(checkoutBin, "gh"), join(alias, "gh"));
   const gh = `
-import { appendFileSync } from "node:fs";
+import { appendFileSync, renameSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(1);
 const discovery = args.includes("graphql");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({
@@ -120,6 +121,9 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify({
 const scenario = ${JSON.stringify(scenario)};
 if (scenario.stall === (discovery ? "discovery" : "download")) {
   process.on("SIGTERM", () => {});
+  const marker = ${JSON.stringify(stalledPid)};
+  writeFileSync(marker + ".tmp", String(process.pid));
+  renameSync(marker + ".tmp", marker);
   // Even a broken launcher must not leave a test worker running.
   setTimeout(() => process.exit(98), 15000);
 } else {
@@ -158,7 +162,19 @@ if (scenario.stall === (discovery ? "discovery" : "download")) {
     assert.deepEqual(readdirSync(work), []);
     assert.equal(existsSync(unsafeLog), false);
   };
-  return { run, options, calls, assertClean, cwd, scanLog, checkoutBin, alias, bin, work };
+  return {
+    run,
+    options,
+    calls,
+    assertClean,
+    cwd,
+    scanLog,
+    checkoutBin,
+    alias,
+    bin,
+    work,
+    stalledPid,
+  };
 }
 
 test("hosted mode fetches from the named base repository and runs only the staged scanner", (t) => {
@@ -413,29 +429,48 @@ test(
   },
 );
 
-test(
-  "hosted mode interrupts discovery before starting the scanner",
-  { timeout: 30000 },
-  async (t) => {
-    const { options, assertClean, calls, scanLog } = fixture(t, { stall: "discovery" });
-    const child = spawn(process.execPath, [wrapper, ...hostArgs], {
-      cwd: options.cwd,
-      env: { ...options.env, SCAN_LOG: scanLog },
-      stdio: "ignore",
-    });
-    t.after(() => child.kill("SIGTERM"));
-    const closed = once(child, "close");
-    for (let attempts = 0; attempts < 650 && child.exitCode === null && !calls().length; attempts++)
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    const [discovery] = calls();
-    assert.ok(discovery);
-    child.kill("SIGINT");
-    assert.deepEqual(await closed, [130, null]);
-    assert.throws(() => process.kill(discovery.pid, 0), { code: "ESRCH" });
-    assert.equal(existsSync(scanLog), false);
-    assertClean();
-  },
-);
+for (const [phase, count] of [
+  ["discovery", 1],
+  ["download", 2],
+]) {
+  test(
+    `hosted mode interrupts ${phase} before starting the scanner`,
+    { timeout: 30000 },
+    async (t) => {
+      const { options, assertClean, calls, stalledPid, scanLog } = fixture(t, { stall: phase });
+      const child = spawn(process.execPath, [wrapper, ...hostArgs], {
+        cwd: options.cwd,
+        env: { ...options.env, SCAN_LOG: scanLog },
+        stdio: "ignore",
+      });
+      const closed = once(child, "close");
+      try {
+        for (
+          let attempts = 0;
+          attempts < 650 && child.exitCode === null && !existsSync(stalledPid);
+          attempts++
+        )
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.ok(existsSync(stalledPid));
+        const pid = Number(readFileSync(stalledPid, "utf8"));
+        assert.ok(signalProcess(pid, 0));
+        child.kill("SIGINT");
+        assert.deepEqual(await closePromptly(closed), [130, null]);
+        assert.equal(signalProcess(pid, 0), false);
+        assert.equal(existsSync(scanLog), false);
+        assert.equal(calls().length, count);
+        assertClean();
+      } finally {
+        await cleanUpLauncher(child, closed, () => {
+          if (existsSync(stalledPid)) {
+            const pid = Number(readFileSync(stalledPid, "utf8"));
+            if (runningProcess(pid)) signalProcess(pid, "SIGKILL");
+          }
+        });
+      }
+    },
+  );
+}
 
 function networkFixture(t, request, { timeout = false, sshError } = {}) {
   const f = fixture(t);
@@ -460,9 +495,11 @@ function networkFixture(t, request, { timeout = false, sshError } = {}) {
   // starts, it either stalls on its repository API read or reaches Git.
   const stalled = `
 process.on("SIGTERM", () => {});
-writeFileSync(${JSON.stringify(started)}, JSON.stringify({
+const marker = ${JSON.stringify(started)};
+writeFileSync(marker + ".tmp", JSON.stringify({
   pid: process.pid, parent: process.ppid,
 }));
+renameSync(marker + ".tmp", marker);
 // The fixture ends even if a regression prevents cancellation.
 setTimeout(() => process.exit(98), 15000);
 `;
@@ -471,7 +508,7 @@ setTimeout(() => process.exit(98), 15000);
     nodeStub(
       process.execPath,
       `
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(1);
 if (args.includes("--hostname") && args.includes("graphql")) {
   console.log(JSON.stringify(${JSON.stringify(
@@ -508,7 +545,7 @@ if (args.includes("--hostname") && args.includes("graphql")) {
     nodeStub(
       process.execPath,
       `
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 ${
   sshError
     ? `writeFileSync(${JSON.stringify(started)}, JSON.stringify({ prompts: process.env.GIT_TERMINAL_PROMPT, stdinIsTTY: Boolean(process.stdin.isTTY) }));
@@ -540,16 +577,58 @@ ${
   return { ...f, out, started };
 }
 
-function runningProcess(pid) {
+function signalProcess(pid, signal) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, "the fixture must report a positive PID");
   try {
-    process.kill(pid, 0);
+    return process.kill(pid, signal);
   } catch (error) {
     if (error.code === "ESRCH") return false;
     throw error;
   }
+}
+
+function runningProcess(pid) {
+  if (!signalProcess(pid, 0)) return false;
   // A dead transport may still be waiting for the system to reap it.
   const ps = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
-  return !ps.stdout?.trim().startsWith("Z");
+  const state = ps.status === 0 ? ps.stdout.trim() : "";
+  if (state) return !state.startsWith("Z");
+  return signalProcess(pid, 0);
+}
+
+async function closePromptly(closed) {
+  let deadline;
+  try {
+    return await Promise.race([
+      closed,
+      new Promise((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error("the launcher did not close within 10 seconds")),
+          10000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+async function cleanUpLauncher(child, closed, stopRequest) {
+  child.kill("SIGTERM");
+  const force = setTimeout(() => {
+    child.kill("SIGKILL");
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }, 2000);
+  try {
+    stopRequest();
+  } finally {
+    try {
+      await closed;
+    } finally {
+      clearTimeout(force);
+    }
+  }
 }
 
 for (const [request, signal] of [
@@ -585,7 +664,7 @@ for (const [request, signal] of [
         assert.ok(runningProcess(parent), output);
         assert.ok(readdirSync(f.work).some((entry) => entry.startsWith("security-scan-local-")));
         if (signal) child.kill(signal);
-        assert.deepEqual(await closed, [3, null], output);
+        assert.deepEqual(await closePromptly(closed), [3, null], output);
         assert.match(output, /The scan did not complete\./);
         assert.equal(runningProcess(pid), false, `the ${request} transport survived: pid ${pid}`);
         assert.equal(runningProcess(parent), false, `its parent survived: pid ${parent}`);
@@ -598,11 +677,12 @@ for (const [request, signal] of [
         else assert.equal(result.error, "gh request timed out");
         f.assertClean();
       } finally {
-        child.kill("SIGTERM");
-        if (existsSync(f.started)) {
-          const { pid } = JSON.parse(readFileSync(f.started, "utf8"));
-          if (runningProcess(pid)) process.kill(pid, "SIGKILL");
-        }
+        await cleanUpLauncher(child, closed, () => {
+          if (existsSync(f.started)) {
+            const { pid } = JSON.parse(readFileSync(f.started, "utf8"));
+            if (runningProcess(pid)) signalProcess(pid, "SIGKILL");
+          }
+        });
       }
     },
   );
