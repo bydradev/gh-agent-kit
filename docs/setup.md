@@ -755,6 +755,10 @@ The installer creates `.github/scripts/review-local.mjs` when missing and
 accepts an identical file. A differing file stops the install even when
 the lock lists it as managed. Inspect the file, save it aside and retry.
 Upgrades normally update the implementation in `codex-review-local.mjs`.
+Run the installer with exclusive write access to the target checkout.
+Creating the launcher requires hard-link support within its target
+directory to protect a file created there during installation.
+`--check` writes nothing and cannot verify that support.
 
 Use `.github/scripts/review-local.mjs` with its sibling
 `.github/scripts/codex-review-local.mjs`. Extract both from the same

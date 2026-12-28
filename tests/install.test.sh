@@ -359,6 +359,54 @@ check contains "$t/$review_launcher" "Local review command."
 snapshot "$t" without-times > "$work/after"
 check cmp -s "$work/expected" "$work/after"
 
+it "a link failure at a vacant launcher path explains the hard-link requirement"
+new_target
+mkdir "$work/reject-link"
+printf '#!/bin/sh\nexit 1\n' > "$work/reject-link/ln"
+chmod +x "$work/reject-link/ln"
+mkdir -p "$t/.github/scripts"
+snapshot "$t" without-times > "$work/before"
+check test "$(PATH="$work/reject-link:$PATH" install "$t"; echo $?)" = 2
+check contains "$work/out" "could not create $t/$review_launcher; installing the review launcher requires hard-link support"
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/before" "$work/after"
+
+it "an interrupted launcher install removes its staging directory"
+new_target
+mkdir "$work/interrupt-link"
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' > "$work/interrupt-link/ln"
+chmod +x "$work/interrupt-link/ln"
+mkdir -p "$t/.github/scripts"
+snapshot "$t" without-times > "$work/before"
+check test "$(PATH="$work/interrupt-link:$PATH" install "$t"; echo $?)" = 143
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/before" "$work/after"
+
+it "a byte-identical launcher replaced with a symlink during adoption is refused"
+new_target
+mkdir -p "$t/.github/scripts" "$work/racing-cmp"
+cp "$kit/$review_launcher" "$t/$review_launcher"
+cat > "$work/racing-cmp/cmp" <<'EOF'
+#!/usr/bin/env bash
+"$RACE_REAL_CMP" "$@" || exit $?
+if [ "$4" = "$RACE_LAUNCHER_TARGET" ]; then
+  if [ -f "$RACE_COMPARE_MARKER" ]; then
+    rm -- "$RACE_LAUNCHER_TARGET"
+    ln -s -- "$3" "$RACE_LAUNCHER_TARGET"
+  else
+    : > "$RACE_COMPARE_MARKER"
+  fi
+fi
+EOF
+chmod +x "$work/racing-cmp/cmp"
+race_real_cmp=$(command -v cmp)
+check test "$(PATH="$work/racing-cmp:$PATH" RACE_REAL_CMP="$race_real_cmp" \
+  RACE_LAUNCHER_TARGET="$t/$review_launcher" RACE_COMPARE_MARKER="$work/compare-marker" \
+  install "$t"; echo $?)" = 2
+check contains "$work/out" "$t/$review_launcher is a symlink"
+check test -L "$t/$review_launcher"
+check test ! -e "$t/.github/gh-agent-kit.lock"
+
 it "a fresh install can adopt an identical review launcher"
 new_target
 mkdir -p "$t/.github/scripts"

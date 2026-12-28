@@ -117,28 +117,38 @@ is_seed() { local p; for p in "${seeds[@]+"${seeds[@]}"}"; do [ "$p" = "$1" ] &&
 # chmod takes no "--": BSD chmod (macOS) reads one after the mode as a file
 # name, and the temporary file's path is absolute, so it never starts with -.
 review_launcher=.github/scripts/review-local.mjs
+launcher_stage=""
+clean_launcher_stage() {
+  if [ -n "$launcher_stage" ]; then
+    rm -f -- "$launcher_stage/${review_launcher##*/}"
+    rmdir -- "$launcher_stage"
+    launcher_stage=""
+  fi
+}
 put() {
-  local tmp staging="" link_status=0 destination="$target/$1"
+  local tmp link_status=0 destination="$target/$1"
   [ "$check" -eq 0 ] || return 0
   if [ "$1" = "$review_launcher" ]; then
-    staging=$(mktemp -d -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
-    tmp="$staging/$(basename "$destination")"
+    launcher_stage=$(mktemp -d -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
+    tmp="$launcher_stage/${review_launcher##*/}"
   else
     tmp=$(mktemp -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
   fi
   if ! cp -- "$kit/$1" "$tmp" || ! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0644 "$tmp" ;; esac; then
     rm -f -- "$tmp"
-    [ -z "$staging" ] || rmdir -- "$staging"
     exit 1
   fi
-  if [ -n "$staging" ]; then
+  if [ -n "$launcher_stage" ]; then
     # Use the final basename so even a directory at the destination
     # makes the link fail rather than accepting the file inside it.
     ln -- "$tmp" "$(dirname "$destination")" || link_status=$?
-    rm -f -- "$tmp"
-    rmdir -- "$staging"
+    clean_launcher_stage
     if [ "$link_status" -ne 0 ]; then
-      echo "error: could not create $destination without overwriting it; save any existing file aside before retrying" >&2
+      if [ -e "$destination" ] || [ -L "$destination" ]; then
+        echo "error: could not create $destination without overwriting it; save any existing file aside before retrying" >&2
+      else
+        echo "error: could not create $destination; installing the review launcher requires hard-link support in its destination directory" >&2
+      fi
       exit 2
     fi
   else
@@ -263,18 +273,37 @@ block_start='<!-- gh-agent-kit:work-tracking:start -->'
 block_end='<!-- gh-agent-kit:work-tracking:end -->'
 block_file=$(mktemp)
 new_agents=$(mktemp)
-trap 'rm -f -- "$block_file" "$new_agents"' EXIT
+trap 'rm -f -- "$block_file" "$new_agents"; clean_launcher_stage' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sed -n "\|^$block_start\$|,\|^$block_end\$|p" "$kit/docs/agents-md-block.md" > "$block_file"
 if [ "$(head -n 1 "$block_file")" != "$block_start" ] || [ "$(tail -n 1 "$block_file")" != "$block_end" ] \
   || [ "$(grep -cxF -- "$block_start" "$block_file")" -ne 1 ]; then
   echo "error: docs/agents-md-block.md has no single block between its markers" >&2
   exit 2
 fi
+check_destination() {
+  local p=$1
+  no_symlink_on "$p"
+  if [ -e "$target/$p" ] && [ ! -f "$target/$p" ]; then
+    echo "error: $target/$p exists and is not a regular file; move it aside" >&2
+    exit 2
+  fi
+}
 install_path() {
   local p=$1
   # mkdir -p, not install -d, which would reset an existing directory's mode.
   [ "$check" -eq 1 ] || mkdir -p -- "$target/$(dirname "$p")"
+  if [ "$p" = "$review_launcher" ]; then check_destination "$p"; fi
   if [ -e "$target/$p" ] && cmp -s -- "$kit/$p" "$target/$p"; then
+    if [ "$p" = "$review_launcher" ]; then
+      check_destination "$p"
+      if [ ! -f "$target/$p" ]; then
+        echo "error: $target/$p disappeared during comparison; retry the install" >&2
+        exit 2
+      fi
+    fi
     # Same content; a script that lost its mode is replaced for it.
     case "$p" in
       *.sh) if [ -x "$target/$p" ]; then echo "unchanged  $p"; else put "$p"; changed "updated    $p (made executable)"; fi ;;
@@ -295,11 +324,7 @@ install_path() {
 # anything is removed or copied, so a refusal leaves the target as it was.
 install_launcher_first=0
 for p in "${paths[@]}"; do
-  no_symlink_on "$p"
-  if [ -e "$target/$p" ] && [ ! -f "$target/$p" ]; then
-    echo "error: $target/$p exists and is not a regular file; move it aside" >&2
-    exit 2
-  fi
+  check_destination "$p"
   if [ "$p" != "$review_launcher" ] || is_seed "$p"; then
     continue
   fi
