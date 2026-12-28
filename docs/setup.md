@@ -335,7 +335,9 @@ Scan and verification use at least four turns so verification can read the
 file list, diff and candidates, then answer. Single-issue triage requires at
 least nine turns to read the skill, issue, comments and repository
 instructions, make three label changes, post a comment and answer.
-Additional reads and actions can require more turns.
+These minimums cover the operations listed above. Reading linked issues,
+inspecting affected code or paging through longer results can require more
+turns. Keep the default budgets of 80 for review and 40 for triage.
 The runner accepts up to 8 MiB per text file,
 16 MiB per API request and 2 MiB per API response. A scan that cannot read
 all its inputs within those limits fails.
@@ -1448,6 +1450,15 @@ or start each issue that still needs triage on the sweep's branch with
 Re-running the dispatch job can restart and cancel existing triage runs
 for the same issues.
 
+After the upgrade reaches the default branch, an older workflow ref that
+uses OpenAI for a sweep loads the upgraded runner, which rejects the
+retired sweep mode. Before retrying, check the earlier run for issues it
+already dispatched. Start a new sweep on a ref with the updated workflow,
+and use numbered dispatches for any remaining issues if a repeat sweep
+would restart triage runs already in progress. Numbered OpenAI triage
+still accepts the legacy queue variables and must meet the
+[OpenAI triage turn minimum](#hosted-openai).
+
 ### Issues the reviewer files
 
 The `github-pr-review` skill requires explicit standing operator permission
@@ -1952,7 +1963,11 @@ variables, and GitHub answers that endpoint for one with HTTP 422, so the
 command does not ask it. Reading variables needs collaborator access
 (GitHub's REST docs, "REST API endpoints for GitHub Actions variables", and
 the variables reference on precedence, read 2026-12-07); when they cannot
-be read, the file's values apply and the result cannot stand in.
+be read, the file's values apply and the result cannot stand in. Both
+fallbacks apply to completed reads that report unavailable data, including
+denied access. If a `gh` request reaches its 30-second deadline, the scan
+ends incomplete and exits 3. This prevents a stalled settings read from
+silently changing the provider.
 `--provider`, `--runner`, `--model`, `--effort` and `--max-turns` override
 them. For CLI runners, the command requires the version pinned in the
 base's `security-scan.yml` and, where the kit holds a checksum for the
