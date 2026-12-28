@@ -14,6 +14,15 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Hosted review and triage reliability (2026-12-28)
+
+[#248](https://github.com/bydradev/gh-agent-kit/issues/248) makes hosted
+local scans interruptible during GitHub and Git requests and makes weekly
+and manual triage sweeps queue issues without a model. Individual triage
+still uses its selected provider. Hosted OpenAI settings require at least
+17 turns for review, four for scan and verification, and ten for
+triage. Default budgets and other providers' ranges carry forward.
+
 ### Model defaults and hosted scan launcher (2026-12-28)
 
 [#247](https://github.com/bydradev/gh-agent-kit/issues/247) updates the

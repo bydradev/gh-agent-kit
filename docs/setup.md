@@ -218,7 +218,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
 | `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, `high` on Go, `high` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_REVIEW_MAX_TURNS` | `80` | 1 to 500 | The reviewer's turn limit. |
+| `KIT_REVIEW_MAX_TURNS` | `80` | 17 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
@@ -231,11 +231,11 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
-| `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for triage and sweep |
+| `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for individual triage runs |
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
-| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for triage and sweep |
+| `KIT_TRIAGE_MODEL` | `claude-sonnet-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for individual triage runs |
 | `KIT_TRIAGE_EFFORT` | `high` on the default Anthropic model, `high` on Go, `medium` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_TRIAGE_MAX_TURNS` | `40` | 1 to 500 | The triage turn limit |
+| `KIT_TRIAGE_MAX_TURNS` | `40` | 10 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
 For hosted review and triage, a different Claude model uses its CLI
@@ -328,10 +328,23 @@ on the Responses API. Availability depends on the model and project.
 A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
 setting to check without printing the API error text. Each turn allows a
-single tool request, except the last turn, which can only answer. The scan
-requires at least four turns so verification can read the file list, diff and
-candidates, then answer. Reading those inputs in pages or inspecting source
-files can require more turns. The runner accepts up to 8 MiB per text file,
+single tool request, except the last turn, which can only answer. The
+17-turn review floor covers one skill read, three base instruction reads,
+nine PR and commit reads, two reads for one linked issue and its comments,
+posting the report, and answering. The same review with no linked issue
+can finish in 15 turns. More linked issues, pages of comments or source
+reads can require more turns.
+Scan and verification use at least four turns so verification can read the
+file list, diff and candidates, then answer. An unlabelled, plan-ready
+issue can finish triage in nine turns by reading the skill, issue,
+comments and repository instructions, adding type, priority and `triaged`
+labels, posting the plan and answering. The ten-turn settings floor leaves
+room to also remove `needs-triage` when it is already applied, so the next
+sweep does not queue the issue again because that label was left behind.
+Inspecting affected code, reading linked issues or paging
+through longer results can require more turns. Keep the default budgets
+of 80 for review and 40 for triage.
+The runner accepts up to 8 MiB per text file,
 16 MiB per API request and 2 MiB per API response. A scan that cannot read
 all its inputs within those limits fails.
 
@@ -743,8 +756,8 @@ shutdown or cancel*. A notice on its own run says which job and why.
 - A job that was cancelled (a newer push, its time limit, a cancel by
   hand) is not re-run, even with the annotation.
 - A run whose sweep `dispatch` job failed is not re-run, since that job
-  may have started some issues' runs already (the sweep's row in
-  [Reads and writes](#reads-and-writes)); the next sweep lists them again.
+  may have started some issues' runs already. The next sweep lists eligible
+  issues again. See [Sweep](#sweep).
 - A job stopped at its time limit (its annotation says it exceeded the
   maximum execution time) is not taken for a shutdown.
 - A pull request's run is re-run only while the pull request is open and
@@ -1284,9 +1297,8 @@ date is given):
     one wrote (`STATE_FILE`, under the runner's temporary directory): it is
     replaced whole, so a kill cannot leave it cut short, and one that
     cannot be read is treated as closed (text and log withheld) and says
-    so. The sweep's dispatches come from its log, so the run's one report
-    or comment, its limits on inline comments and issues, and the sweep's
-    one dispatch per issue hold across it.
+    so. The run's one report or comment and its limits on inline comments
+    and issues hold across each new process.
   - With v1.19.3's own retries, three refusals in a row added about ten
     minutes to a step when each came as fast as those did. The time
     limit the carry-on keeps to is the job's (`KIT_REVIEW_TIMEOUT_MINUTES`,
@@ -1411,7 +1423,7 @@ send something out of the run. Read-only tools such as
 the pinned 2.1.352 binary and Claude Code's
 [tools reference](https://code.claude.com/docs/en/tools-reference) on
 2026-12-24. OpenCode's deny-all permissions leave its own subagent tool
-out. Every GitHub read and write goes through the MCP server in
+out. Models make their GitHub reads and writes through the MCP server in
 `.github/scripts/mcp-server.mjs`, which runs from a root-owned copy
 outside the checkout, holds the job token in its own environment only, and
 offers named tools:
@@ -1420,8 +1432,39 @@ offers named tools:
 | --- | --- | --- |
 | Review | The pull request, its conversation, reviews, inline comments, checks, files, diffs, commits (a base commit an earlier report recorded is fetched by sha when the checkout no longer has it); issues of this repository and their comments (one the body closes in another repository is not read); a comment, review or issue by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld | Inline review comments on the reviewed head (at most 40), one report comment, and backlog issues for non-security findings outside the pull request's scope (at most 5, one per finding, in the Task form's layout and labelled `needs-operator`); a security-relevant finding outside the pull request's scope is not posted; the report carries only a generic notice for the operator. All refused once the pull request changes under the run (closed, back in draft, retargeted, a new head, or a base move that changes its diff); the server, not the model, writes the report's reviewed lines, and the workflow, not the model, then sets the verdict check |
 | Triage (one issue) | The issue, its comments, other issues and pull requests, repository metadata; a comment on the issue, another issue, or the title of an issue or pull request it lists, by an author without write access, other than a GitHub App, or an issue `github-actions[bot]` opened that the operator has not vouched for, is listed with its text withheld, and a pull request by such an author never counts as closing the issue | Named label moves on that issue (never `agent:approved` or `requested`), one comment |
-| Sweep | The list of eligible issues the workflow computed | One `issue-triage` dispatch per listed issue, on the current branch, queued by the server and started after the model's run by a job of its own that runs no model, which checks each issue's state again first; besides the re-run listener ([A run whose runner shut down](#a-run-whose-runner-shut-down)), it is the only job with `actions: write`. A sweep cancelled before that job starts none, and the next sweep lists them again. When the job fails to start some, leave them to the next sweep, or start each that still needs triage by hand on the sweep's branch (`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`, as the error spells out) rather than re-running the job, which would start every queued issue again and cancel the runs already going |
+| Sweep | GitHub issue state, labels, last activity and author permissions, plus stale claim warning comments where applicable | One `issue-triage` dispatch per queued issue on the current branch, started by the separate `dispatch` job after checking each issue's state again |
 | Scan and verification | The checkout, the base's rules in it, and the diff, file list and (for the verification) candidate findings the workflow wrote to a directory of its own; no GitHub access | Nothing: each run answers with structured output, which the workflow checks and then posts as at most 30 inline comments on the scanned head and one record comment |
+
+### Sweep
+
+The weekly schedule and a manual `issue-triage` dispatch with the issue
+input empty both prepare a queue without a checkout, provider key or
+model call. The workflow lists open issues with `needs-triage`, without a
+state label, or with an `in-progress` claim idle for at least seven days.
+It excludes pull requests and issues by bots or authors without write
+access. It queues each eligible number once, checking live state and
+skipping stale claims the bot has already warned about. API failures
+fail the queueing step. Previously checked entries can still proceed.
+
+The separate dispatch job rechecks each queued issue before starting
+its run. It alone has `actions: write` within `issue-triage`. A sweep
+cancelled before the dispatch job starts launches no numbered runs. Each
+numbered run uses the configured provider and its key. If dispatch fails
+for some issues, the job names them.
+
+Before retrying any sweep, including after a queueing API failure, check
+which eligible issues already have active numbered triage runs. A repeat
+sweep or dispatch can cancel those runs. If any are active, wait for them
+to finish or dispatch only the remaining eligible issues without an active
+run using
+`gh workflow run issue-triage.yml --repo <owner/repo> --ref <branch> -f issue=<n>`.
+If none are active, start a fresh sweep.
+
+After the upgrade reaches the default branch, an older workflow ref that
+uses OpenAI for a sweep loads the upgraded runner, which rejects the
+retired sweep mode. Use a ref with the updated workflow for new sweeps.
+Numbered OpenAI triage still accepts the legacy queue variables and must
+meet the [OpenAI triage turn minimum](#hosted-openai).
 
 ### Issues the reviewer files
 
@@ -1709,7 +1752,10 @@ comes base64-encoded in the API's JSON answer and is decoded locally,
 because `gh`'s output of the raw media type was not the file byte for
 byte (the same check). The command then
 fetches the base and the default branch itself, with the protections
-below, and compares itself with the default branch. The lines are chained so that when one fails the rest do not run:
+below, and compares itself with the default branch. Set up Git
+authentication and any required SSH host trust before launching the scan,
+since its fetch runs without terminal prompts. The lines are chained so
+that when one fails the rest do not run:
 `node` on an empty file exits 0, which reads as no findings for the scan
 and as posted for `post`. The command must be on the default branch: when
 the API has no such file there, there is no local scan of that pull
@@ -1793,9 +1839,14 @@ outside its `.git` directory, or reads one there: the head's checkout
 writes that file, and it could set what the fetch runs. A name counts by
 where it is written, so a link in the working tree to a file in `.git`
 is refused too. Other programs the user's own configuration names, such
-as `core.sshCommand` or a credential helper, run as on any fetch of the
-user's: the command does not check where they are. The CLI's version
-check runs in the scan's own home, not in the checkout. Before it runs
+as `core.sshCommand` or a credential helper, still run during the fetch.
+The command does not check where they are. The fetch runs without a
+controlling terminal on macOS and Linux so the scanner can stop Git and
+its transport helpers together. Use an SSH agent with the key loaded or
+a Git credential helper with credentials already available. If the
+remote's SSH host key needs verification, verify and register it before
+launching the scan using trusted SSH tools outside the reviewed checkout. The CLI's
+version check runs in the scan's own home, not in the checkout. Before it runs
 any program, the command rules out the directory
 it runs in and the checkout around it, found on the disk alone: the
 nearest directory above holding `.git` and, when that `.git` is a file (a
@@ -1831,9 +1882,19 @@ OpenCode, `KIT_SECURITY_TIMEOUT_MINUTES` still bounds the retry waits. A wait
 that no longer fits stops the run with *time budget*.
 Claude Code's `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, which the workflow sets,
 needs `bubblewrap` (and `socat`) on Linux, as *Install subprocess
-isolation dependencies* in the workflow says. An interrupt (`SIGINT` or
-`SIGTERM`) stops the CLI, removes the working files, records the scan as
-not completed and exits 3. It refuses a shallow clone, which lacks the
+isolation dependencies* in the workflow says. If interrupted while
+discovering or downloading the scanner from GitHub, `review-local.mjs scan
+--hosted` removes its working files and exits 130 for `SIGINT` or 143 for
+`SIGTERM`, without starting the scanner or writing a result. The same
+exit codes and absence of a result apply during the short startup
+interval before the scanner installs its signal handlers. After those
+handlers are active, either interrupt stops the CLI or an in-progress
+GitHub request or Git fetch, including Git's transport helpers on macOS
+and Linux. The scanner removes its working files, records an incomplete
+result when it has an output path and exits 3. Each `gh` request has a 30-second deadline,
+and each Git fetch has a five-minute deadline. These deadlines apply to
+the scan. See the posting procedure below for interrupts during `post`.
+The scanner refuses a shallow clone, which lacks the
 history the diff and the merge bases need, and says to fetch the full
 history. Its working files go in `$XDG_RUNTIME_DIR`, a directory of the
 user's own, when that is set, and otherwise in the system's temporary
@@ -1914,7 +1975,11 @@ variables, and GitHub answers that endpoint for one with HTTP 422, so the
 command does not ask it. Reading variables needs collaborator access
 (GitHub's REST docs, "REST API endpoints for GitHub Actions variables", and
 the variables reference on precedence, read 2026-12-07); when they cannot
-be read, the file's values apply and the result cannot stand in.
+be read, the file's values apply and the result cannot stand in. Both
+fallbacks apply to completed reads that report unavailable data, including
+denied access. If a `gh` request reaches its 30-second deadline, the scan
+ends incomplete and exits 3. This prevents a stalled settings read from
+silently changing the provider.
 `--provider`, `--runner`, `--model`, `--effort` and `--max-turns` override
 them. For CLI runners, the command requires the version pinned in the
 base's `security-scan.yml` and, where the kit holds a checksum for the

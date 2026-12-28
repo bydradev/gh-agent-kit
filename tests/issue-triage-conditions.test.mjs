@@ -117,47 +117,52 @@ test("the gate runs for one issue, and the steps after it unless it skipped", ()
     { step: "Install the default branch's public-content check" },
     { step: "Write the model's settings and the MCP server's configuration" },
     { step: "Record when the run started" },
+    { step: "Write the model-error classifier" },
   ];
   for (const where of gated)
     check(where, [
-      ["no gate (a sweep)", {}, true],
-      ["the gate passed", { steps: { gate: { outputs: { skip: "false" } } } }, true],
-      ["the gate skipped", { steps: { gate: { outputs: { skip: "true" } } } }, false],
+      ["a sweep", { env: { KIT_ISSUE_TRIAGE: "on" } }, false],
+      ["the gate passed", { env: { TRIAGE_ISSUE: "7" }, steps: { gate: { outputs: { skip: "false" } } } }, true],
+      ["the gate skipped", { env: { TRIAGE_ISSUE: "7" }, steps: { gate: { outputs: { skip: "true" } } } }, false],
     ]);
 });
 
-test("each runner installs and runs only its own CLI, unless the gate skipped", () => {
-  const claude = ["Install subprocess isolation dependencies", "Install Claude Code", "Run the triage"];
-  const opencode = [
-    "Remove the checkout's OpenCode configuration",
-    "Install OpenCode",
-    "Hide .git from OpenCode",
-    "Run the triage on OpenCode",
-  ];
-  for (const step of [...claude, ...opencode]) {
-    const own = claude.includes(step) ? "claude-code" : "opencode";
-    const other = own === "opencode" ? "claude-code" : "opencode";
-    check({ step }, [
-      ["its runner", { env: { KIT_TRIAGE_RUNNER: own } }, true],
-      ["the other runner", { env: { KIT_TRIAGE_RUNNER: other } }, false],
-      ["its runner, gate skipped", { env: { KIT_TRIAGE_RUNNER: own }, steps: { gate: { outputs: { skip: "true" } } } }, false],
-    ]);
+test("only numbered issues install and run their selected model runner", () => {
+  const byRunner = {
+    "claude-code": ["Install subprocess isolation dependencies", "Install Claude Code", "Run the triage"],
+    opencode: ["Remove the checkout's OpenCode configuration", "Install OpenCode", "Hide .git from OpenCode", "Run the triage on OpenCode"],
+    codex: ["Install the default branch's OpenAI runner", "Run the triage on OpenAI"],
+  };
+  for (const [own, steps] of Object.entries(byRunner)) {
+    for (const step of steps) {
+      const env = { KIT_TRIAGE_RUNNER: own, KIT_ISSUE_TRIAGE: "on", TRIAGE_ISSUE: "7" };
+      check({ step }, [
+        ["its runner", { env }, true],
+        ...Object.keys(byRunner).filter((runner) => runner !== own).map((runner) =>
+          [runner, { env: { ...env, KIT_TRIAGE_RUNNER: runner } }, false]),
+        ["its runner, gate skipped", { env, steps: { gate: { outputs: { skip: "true" } } } }, false],
+        ["an enabled sweep", { env: { ...env, TRIAGE_ISSUE: "" } }, false],
+      ]);
+    }
   }
 });
 
-test("the clean-up steps run even after a failure, unless the gate skipped", () => {
+test("the clean-up steps run for numbered issues even after a failure, unless the gate skipped", () => {
   const skipped = { gate: { outputs: { skip: "true" } } };
+  const env = { KIT_TRIAGE_RUNNER: "opencode", TRIAGE_ISSUE: "7" };
   check({ step: "Put .git back in the checkout" }, [
-    ["OpenCode", { env: { KIT_TRIAGE_RUNNER: "opencode" } }, true],
-    ["OpenCode after a failure", { env: { KIT_TRIAGE_RUNNER: "opencode" }, status: "failure" }, true],
-    ["OpenCode, cancelled", { env: { KIT_TRIAGE_RUNNER: "opencode" }, status: "cancelled" }, true],
-    ["Claude Code", { env: { KIT_TRIAGE_RUNNER: "claude-code" } }, false],
-    ["OpenCode, gate skipped", { env: { KIT_TRIAGE_RUNNER: "opencode" }, steps: skipped }, false],
+    ["OpenCode", { env }, true],
+    ["OpenCode after a failure", { env, status: "failure" }, true],
+    ["OpenCode, cancelled", { env, status: "cancelled" }, true],
+    ["Claude Code", { env: { ...env, KIT_TRIAGE_RUNNER: "claude-code" } }, false],
+    ["OpenCode, gate skipped", { env, steps: skipped }, false],
+    ["an OpenCode sweep", { env: { ...env, TRIAGE_ISSUE: "" } }, false],
   ]);
   check({ step: "Remove the token file" }, [
-    ["a success", {}, true],
-    ["a failure", { status: "failure" }, true],
-    ["gate skipped", { steps: skipped }, false],
+    ["a success", { env }, true],
+    ["a failure", { env, status: "failure" }, true],
+    ["gate skipped", { env, steps: skipped }, false],
+    ["a sweep", { env: { ...env, TRIAGE_ISSUE: "" } }, false],
   ]);
 });
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
+import { ghCalls, gitRepo, root, stubGh } from "./helpers/server.mjs";
 
 const reviewNames =
   "inline_comment pr conversation inline reviews checks issue issue_comments comment_body files diff show log range_diff file_issue post_report".split(
@@ -126,6 +127,46 @@ async function expectNoResult(env) {
   await assert.rejects(fs.stat(env.RESULT), { code: "ENOENT" });
 }
 
+async function expectSettingsRejection(mode, settings, expectedError) {
+  let fetchAttempts = 0;
+  let spawnAttempts = 0;
+  await assert.rejects(runOpenAI(mode, settings, {
+    fetchImpl() {
+      fetchAttempts++;
+      throw new Error("OpenAI must not start");
+    },
+    spawnImpl() {
+      spawnAttempts++;
+      throw new Error("MCP must not start");
+    },
+  }), expectedError);
+  assert.equal(fetchAttempts, 0, "OpenAI must not start");
+  assert.equal(spawnAttempts, 0, "MCP must not start");
+  await expectNoResult(settings);
+}
+
+test("direct runs reject below-minimum turn budgets before starting the model or MCP", async (t) => {
+  const { env } = await fixture(t);
+  for (const [mode, settings, prefix, min] of [
+    ["review", reviewEnv(env), "KIT_REVIEW", 17],
+    ["scan", env, "KIT_SECURITY", 4],
+    ["verify", env, "KIT_SECURITY", 4],
+    ["triage", triageEnv(env), "KIT_TRIAGE", 10],
+  ]) {
+    const setting = prefix + "_MAX_TURNS";
+    await expectSettingsRejection(
+      mode, { ...settings, [setting]: String(min - 1) },
+      (error) => {
+        assert.deepEqual(openAIFailure(mode, error), {
+          status: 1,
+          diagnostic: `Set ${setting} to a whole number from ${min} to 500; cause: other`,
+        });
+        return true;
+      },
+    );
+  }
+});
+
 test("requests only the direct endpoint, retains stateless reasoning and confines scan reads", async (t) => {
   const { env, workspace, scan, temp } = await fixture(t);
   await fs.mkdir(path.join(workspace, ".git"));
@@ -233,16 +274,25 @@ test("scan requires complete input coverage, exact counts and schema", async (t)
     });
     await expectNoResult(env);
   }
+  const incomplete = [
+    files(),
+    output(fn("Read", { path: "sample.txt" }, "incomplete-1")),
+    output(fn("Grep", { query: "FINDME" }, "incomplete-2")),
+  ];
   await assert.rejects(
     runOpenAI(
       "scan",
-      { ...env, KIT_SECURITY_MAX_TURNS: "1" },
+      { ...env, KIT_SECURITY_MAX_TURNS: "4" },
       {
-        fetchImpl: () => assert.fail("a forced blind completion should not be sent"),
+        fetchImpl: () => {
+          assert.ok(incomplete.length, "a forced blind completion should not be sent");
+          return incomplete.shift();
+        },
       },
     ),
     (error) => error.message === "turn limit" && openAIFailure("scan", error).status === 13,
   );
+  assert.equal(incomplete.length, 0);
   const patch = path.join(scan, "diff.patch");
   const paged = [
     files(),
@@ -270,7 +320,10 @@ test("verification verifies the complete known candidate set", async (t) => {
   }
   const verdicts = [second, first];
   const replies = [...scanReads(scan, "verify"), answer({ verdicts })];
-  const result = await runOpenAI("verify", env, { fetchImpl: () => replies.shift() });
+  const result = await runOpenAI("verify", { ...env, KIT_SECURITY_MAX_TURNS: "4" }, {
+    fetchImpl: () => replies.shift(),
+  });
+  assert.equal(result.num_turns, 4);
   assert.deepEqual(result.structured_output, { verdicts });
 });
 
@@ -392,26 +445,47 @@ function stubMcp(t, names, onSpawn, { closed = false, hang = false, mode = "revi
   };
 }
 
-test("review and sweep requests use their phase defaults when settings are omitted", async (t) => {
+const triageNames = [
+  "view", "comments", "comment_body", "search", "read_issue",
+  "open_prs", "info", "add_label", "remove_label", "comment",
+];
+
+function triageEnv(env) {
+  return {
+    ...env,
+    RESULT: path.join(env.RUNNER_TEMP, "triage-result.json"),
+    TRIAGE_ALLOWED: [
+      "Read",
+      "Grep",
+      "Glob",
+      ...triageNames.map((name) => "mcp__agent-kit__" + name),
+    ].join(","),
+    MCP_CONFIG: JSON.stringify({
+      mcpServers: {
+        "agent-kit": {
+          command: "node",
+          args: ["/opt/agent-kit/mcp-server.mjs", "triage"],
+          env: {
+            GH_TOKEN_FILE: path.join(env.RUNNER_TEMP, "gh-token"),
+            STATE_FILE: path.join(env.RUNNER_TEMP, "agent-kit-state.json"),
+            TRIAGE_ISSUE: "8",
+            TRIAGE_EVENT: "dispatch",
+          },
+        },
+      },
+    }),
+  };
+}
+
+test("review and single-issue triage requests use their phase defaults when settings are omitted", async (t) => {
   const { env } = await fixture(t);
   const review = reviewEnv(env);
   delete review.KIT_REVIEW_MODEL;
   delete review.KIT_REVIEW_EFFORT;
-  const sweepNames = ["list_eligible", "dispatch"];
-  const config = JSON.parse(review.MCP_CONFIG);
-  const server = config.mcpServers["agent-kit"];
-  server.args[1] = "sweep";
-  delete server.env.GITHUB_WORKSPACE;
-  const sweep = {
-    ...env,
-    MCP_CONFIG: JSON.stringify(config),
-    TRIAGE_ALLOWED: sweepNames.map((name) => "mcp__agent-kit__" + name).join(","),
-    RESULT: path.join(env.RUNNER_TEMP, "sweep-result.json"),
-  };
 
-  for (const [mode, settings, names, serverMode, effort] of [
-    ["review", review, reviewNames, "review", "high"],
-    ["triage", sweep, sweepNames, "sweep", "medium"],
+  for (const [mode, settings, names, effort] of [
+    ["review", review, reviewNames, "high"],
+    ["triage", triageEnv(env), triageNames, "medium"],
   ]) {
     const result = await runOpenAI(mode, settings, {
       fetchImpl(_url, { body }) {
@@ -420,9 +494,68 @@ test("review and sweep requests use their phase defaults when settings are omitt
         assert.equal(request.reasoning.effort, effort);
         return answer("Done.");
       },
-      spawnImpl: stubMcp(t, names, undefined, { mode: serverMode }),
+      spawnImpl: stubMcp(t, names, undefined, { mode }),
     });
     assert.equal(result.num_turns, 1);
+  }
+});
+
+test("the OpenAI runner refuses retired sweep configuration before starting the MCP server or any API call", async (t) => {
+  const { env } = await fixture(t);
+  const triage = triageEnv(env);
+  const config = JSON.parse(triage.MCP_CONFIG);
+  config.mcpServers["agent-kit"].args[1] = "sweep";
+  triage.MCP_CONFIG = JSON.stringify(config);
+  triage.TRIAGE_ALLOWED = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
+  await expectSettingsRejection("triage", triage, (error) => {
+    assert.deepEqual(openAIFailure("triage", error), {
+      status: 1,
+      diagnostic: "OpenAI sweep mode was retired. Start a new sweep on a ref with the updated issue-triage workflow; cause: other",
+    });
+    return true;
+  });
+  config.mcpServers["agent-kit"].args[1] = "unexpected";
+  triage.MCP_CONFIG = JSON.stringify(config);
+  await expectSettingsRejection("triage", triage, (error) => {
+    assert.deepEqual(openAIFailure("triage", error), {
+      status: 1,
+      diagnostic: "OpenAI Responses did not complete; cause: other",
+    });
+    return true;
+  });
+});
+
+test("individual triage accepts legacy workflow variables without passing them to MCP", async (t) => {
+  const { env } = await fixture(t);
+  const triage = triageEnv(env);
+  const config = JSON.parse(triage.MCP_CONFIG);
+  const server = config.mcpServers["agent-kit"];
+  const legacy = {
+    ELIGIBLE_ISSUES: path.join(env.RUNNER_TEMP, "eligible-issues"),
+    DISPATCH_LOG: path.join(env.RUNNER_TEMP, "dispatch-log"),
+    DISPATCH_QUEUE: path.join(env.RUNNER_TEMP, "dispatch-queue"),
+    GITHUB_REF_NAME: "main",
+  };
+  Object.assign(server.env, legacy);
+  const spawn = stubMcp(t, triageNames, undefined, { mode: "triage" });
+  const result = await runOpenAI("triage", { ...triage, MCP_CONFIG: JSON.stringify(config) }, {
+    fetchImpl: () => answer("Done."),
+    spawnImpl(executable, args, options) {
+      assert.equal(options.env.TRIAGE_ISSUE, "8");
+      for (const name of Object.keys(legacy)) assert.equal(options.env[name], undefined, name);
+      return spawn(executable, args, options);
+    },
+  });
+  assert.equal(result.num_turns, 1);
+  await fs.unlink(triage.RESULT);
+
+  for (const invalid of [{ UNKNOWN: "value" }, { DISPATCH_LOG: 1 }, { GITHUB_REF_NAME: "x\0y" }]) {
+    server.env = { ...server.env, ...legacy, ...invalid };
+    await expectSettingsRejection(
+      "triage", { ...triage, MCP_CONFIG: JSON.stringify(config) },
+      { message: "other" },
+    );
+    for (const name of Object.keys(invalid)) delete server.env[name];
   }
 });
 
@@ -463,6 +596,161 @@ test("retries a transient request without replaying a GitHub tool or logging fin
   assert.equal(result.num_turns, 2);
   assert.doesNotMatch(await fs.readFile(env.RESULT, "utf8"), /fixture private/);
 });
+
+const boundaryRepo = "acme/widgets";
+const readGuidance = (file) => ["Read", { path: file, offset: null, limit: null }];
+const guidance = (file) => `Fixture guidance for ${file}.\n`;
+
+async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv = {}) {
+  const config = JSON.parse(settings.MCP_CONFIG);
+  const serverEnv = config.mcpServers["agent-kit"].env;
+  Object.assign(serverEnv, extraMcpEnv, {
+    GITHUB_REPOSITORY: boundaryRepo,
+    GITHUB_RUN_ID: "1001",
+    GITHUB_RUN_ATTEMPT: "1",
+  });
+  await fs.writeFile(serverEnv.GH_TOKEN_FILE, "fixture-token", { mode: 0o600 });
+  let turn = 0;
+  const result = await runOpenAI(mode, {
+    ...settings,
+    MCP_CONFIG: JSON.stringify(config),
+    [mode === "review" ? "KIT_REVIEW_MAX_TURNS" : "KIT_TRIAGE_MAX_TURNS"]: String(budget),
+  }, {
+    signal: AbortSignal.timeout(30_000),
+    spawnImpl(executable, args, options) {
+      assert.deepEqual(args, ["/opt/agent-kit/mcp-server.mjs", mode]);
+      return spawn(executable, [path.join(root, ".github/scripts/mcp-server.mjs"), mode], {
+        ...options,
+        env: {
+          ...options.env,
+          PATH: [gh.bin, process.env.PATH].join(path.delimiter),
+          GH_STUB_RULES: gh.rulesFile,
+          GH_STUB_LOG: gh.log,
+        },
+      });
+    },
+    fetchImpl(_url, { body }) {
+      const request = JSON.parse(body);
+      if (turn > 0) {
+        const [lastTool, lastArgs, checkText] = calls[turn - 1];
+        const reply = toolOutput(request);
+        if (lastTool === "Read") {
+          assert.equal(reply.text, guidance(lastArgs.path));
+        } else {
+          assert.ok(!reply.isError, `${lastTool}: ${JSON.stringify(reply)}`);
+          assert.ok(reply.content[0].text, lastTool);
+          checkText?.(reply.content[0].text);
+        }
+      }
+      if (turn === calls.length) {
+        assert.equal(request.tool_choice, turn + 1 === budget ? "none" : "auto");
+        return answer("Done.");
+      }
+      const [tool, args] = calls[turn++];
+      const name = tool === "Read" ? tool : "mcp__agent-kit__" + tool;
+      const definition = request.tools.find((entry) => entry.name === name);
+      assert.equal(definition.strict, true);
+      assert.deepEqual(Object.keys(args).sort(), definition.parameters.required.toSorted(), name);
+      return output(fn(name, args, turn));
+    },
+  });
+  assert.equal(turn, calls.length);
+  assert.equal(result.num_turns, calls.length + 1);
+}
+
+for (const linked of [false, true]) {
+  test(`review completes with a 17-turn budget ${linked ? "with" : "without"} a linked issue`, async (t) => {
+    const { env, temp } = await fixture(t);
+    const { dir, git, commit } = gitRepo(t);
+    const skill = ".agents/skills/github-pr-review/SKILL.md";
+    const baseFiles = ["AGENTS.md", ".agents/skills/review-guidelines/SKILL.md", skill];
+    for (const file of baseFiles) commit(file, guidance(file), `Add ${file}`);
+    const base = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", base);
+    const head = commit("sample.txt", "A change to review.\n", "Update sample");
+    const pr = { number: 7, title: "Fixture PR", body: linked ? "Closes #12" : "A change to review.", state: "open",
+      user: { login: "maintainer" }, draft: false, base: { ref: "main", sha: base }, head: { sha: head } };
+    const issue = { number: 12, title: "Fixture issue", body: "Update the sample.", state: "open",
+      user: { login: "maintainer" } };
+    const comment = { id: 25, body: "## Triage\n\nCover the sample change.", user: { login: "github-actions[bot]", type: "Bot" } };
+    const gh = stubGh(temp, [
+      { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: pr },
+      { match: "^api --method GET repos/acme/widgets/(issues/7/comments|pulls/7/(comments|reviews))[?]", stdout: [] },
+      { match: "^api --paginate --slurp repos/acme/widgets/commits/.*/check-runs[?]", stdout: [{ check_runs: [] }] },
+      { match: "^api -X POST repos/acme/widgets/issues/7/comments ", stdout: "https://example.com/report" },
+      ...(linked ? [
+        { match: "^api --method GET repos/acme/widgets/issues/12$", stdout: issue },
+        { match: "^api --method GET repos/acme/widgets/issues/12/comments[?]", stdout: [comment] },
+        { match: "^api --method GET repos/acme/widgets/collaborators/maintainer/permission$", stdout: { permission: "write" } },
+      ] : []),
+    ]);
+    const report = "## Review R1: No blocking findings\n\nReviewed the fixture.";
+    const calls = [
+      readGuidance(skill),
+      ...baseFiles.map((file) => ["show", { ref: "origin/main", path: file, page: null }]),
+      ["pr", { page: null }, (text) => assert.deepEqual(JSON.parse(text).closes, linked ? ["#12"] : [])],
+      ...["conversation", "inline", "reviews"].map((tool) => [tool, { start: null }]),
+      ["checks", { page: null }],
+      ...(linked ? [
+        ["issue", { number: issue.number, page: null }, (text) => {
+          const { number, title, body } = JSON.parse(text);
+          assert.deepEqual({ number, title, body }, { number: issue.number, title: issue.title, body: issue.body });
+        }],
+        ["issue_comments", { number: issue.number, start: null }, (text) => {
+          const { items, next_start } = JSON.parse(text);
+          assert.equal(next_start, null);
+          assert.deepEqual(items.map(({ id, body }) => ({ id, body })), [{ id: comment.id, body: comment.body }]);
+        }],
+      ] : []),
+      ["files", { page: null }],
+      ["diff", { path: "sample.txt", page: null }],
+      ["log", { range: "origin/main..HEAD", page: null }],
+      ["show", { ref: head, path: null, page: null }],
+      ["post_report", { body: report }],
+    ];
+    await runBudgetFixture("review", reviewEnv({ ...env, GITHUB_WORKSPACE: dir }), 17, calls, gh,
+      { PR: "7", BASE: "main", HEAD_SHA: head });
+    const writes = ghCalls(gh).filter(({ args }) => args.includes("POST"));
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0].stdin.startsWith(report + "\n\n"));
+    assert.ok(writes[0].stdin.includes(`Head reviewed: ${head}`));
+    assert.ok(writes[0].stdin.includes(`Closes reviewed: ${linked ? "#12" : "none"}\n`));
+  });
+}
+
+for (const initialLabels of [[], ["needs-triage"]]) {
+  test(`triage completes with a ten-turn budget and initial labels ${JSON.stringify(initialLabels)}`, async (t) => {
+    const { env, workspace, temp } = await fixture(t);
+    const skill = ".agents/skills/github-issue-triage/SKILL.md";
+    for (const file of [skill, "AGENTS.md"]) {
+      const target = path.join(workspace, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, guidance(file));
+    }
+    const issue = { number: 8, title: "Fixture issue", body: "A change to plan.", state: "open",
+      user: { login: "maintainer", type: "User" }, labels: initialLabels.map((name) => ({ name })) };
+    const gh = stubGh(temp, [
+      { match: "^api --method GET repos/acme/widgets/issues/8$", stdout: issue },
+      { match: "^api --method GET repos/acme/widgets/issues/8/comments[?]", stdout: [] },
+      { match: "^issue edit 8 --repo acme/widgets --(add|remove)-label " },
+      { match: "^api -X POST repos/acme/widgets/issues/8/comments ", stdout: "https://example.com/plan" },
+    ]);
+    const plan = "## Triage\n\nPlan the fixture change.";
+    const calls = [
+      readGuidance(skill), ["view", { page: null }], ["comments", { start: null }], readGuidance("AGENTS.md"),
+      ["add_label", { label: "feature" }], ["add_label", { label: "P2" }], ["comment", { body: plan }],
+      ["add_label", { label: "triaged" }],
+      ...initialLabels.map((label) => ["remove_label", { label }]),
+    ];
+    await runBudgetFixture("triage", triageEnv(env), 10, calls, gh);
+    const writes = ghCalls(gh).filter(({ args }) => args[0] === "issue" || args.includes("POST"));
+    assert.deepEqual(writes.map(({ args }) => args[0] === "issue" ? args.slice(-2) : "comment"), [
+      ["--add-label", "feature"], ["--add-label", "P2"], "comment", ["--add-label", "triaged"],
+      ...initialLabels.map((label) => ["--remove-label", label]),
+    ]);
+    assert.ok(writes[2].stdin.startsWith(plan + "\n\n"));
+  });
+}
 
 test("rejects duplicate calls, untrusted MCP configuration and closed state", async (t) => {
   const { env } = await fixture(t);

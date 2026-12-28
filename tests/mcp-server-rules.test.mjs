@@ -79,15 +79,6 @@ test("each mode refuses to start on a malformed number, repository or run settin
     { TRIAGE_ISSUE: "8", GITHUB_RUN_ATTEMPT: "1.5" },
   ])
     await refusesToStart(t, "triage", env);
-  const dir = tempDir(t);
-  const sweep = {
-    ELIGIBLE_ISSUES: "1",
-    DISPATCH_LOG: path.join(dir, "log"),
-    DISPATCH_QUEUE: path.join(dir, "queue"),
-    GITHUB_REF_NAME: "main",
-  };
-  for (const name of Object.keys(sweep)) await refusesToStart(t, "sweep", { ...sweep, [name]: "" });
-  await refusesToStart(t, "sweep", { ...sweep, GITHUB_REPOSITORY: "acme" });
   await refusesToStart(t, "unknown", {});
 });
 
@@ -346,28 +337,6 @@ test("post_report refuses a body that is not text", async (t) => {
   }
 });
 
-test("a sweep starts before its dispatch log exists, and its first dispatch writes it", async (t) => {
-  const dir = tempDir(t);
-  const eligible = path.join(dir, "eligible");
-  fs.writeFileSync(eligible, "8\n");
-  const log = path.join(dir, "dispatched");
-  const queue = path.join(dir, "queue");
-  fs.writeFileSync(queue, "");
-  const server = await startServer(t, {
-    mode: "sweep",
-    env: { ELIGIBLE_ISSUES: eligible, DISPATCH_LOG: log, DISPATCH_QUEUE: queue, GITHUB_REF_NAME: "main" },
-    rules: [
-      {
-        match: "issues/8$",
-        stdout: { state: "open", labels: [{ name: "needs-triage" }], updated_at: "2026-10-01T00:00:00Z" },
-      },
-    ],
-  });
-  const r = await server.call("dispatch", { number: 8 });
-  assert.equal(r.isError, false, r.text);
-  assert.equal(fs.readFileSync(log, "utf8"), "8\n");
-});
-
 // Triage mode on #8, with the given search pages.
 const app = { login: "renovate[bot]", type: "Bot" };
 const found = (number) => ({
@@ -449,43 +418,6 @@ test("info gives empty dates for an issue never approved, reopened or retitled",
     [info.last_edited_at, info.reopened_at, info.renamed_at, info.approved_at, info.edited_after_approval],
     ["", "", "", "", false],
   );
-});
-
-test("a sweep dispatches an issue still open and untriaged, or claimed and idle for a week, and nothing else", async (t) => {
-  const dir = tempDir(t);
-  const eligible = path.join(dir, "eligible");
-  const log = path.join(dir, "dispatched");
-  const queue = path.join(dir, "queue");
-  fs.writeFileSync(eligible, "1\n2\n3\n4\n5\n");
-  fs.writeFileSync(log, "");
-  fs.writeFileSync(queue, "");
-  const day = 86400000;
-  const ago = (days) => new Date(Date.now() - days * day).toISOString();
-  const states = {
-    1: { state: "closed", labels: ["needs-triage"], updated_at: ago(1) },
-    2: { state: "open", labels: ["bug"], updated_at: ago(1) },
-    3: { state: "open", labels: ["in-progress"], updated_at: ago(8) },
-    4: { state: "open", labels: ["in-progress"], updated_at: ago(2) },
-    5: { state: "open", labels: ["triaged"], updated_at: ago(30) },
-  };
-  const server = await startServer(t, {
-    mode: "sweep",
-    env: { ELIGIBLE_ISSUES: eligible, DISPATCH_LOG: log, DISPATCH_QUEUE: queue, GITHUB_REF_NAME: "main" },
-    rules: Object.entries(states).map(([n, s]) => ({
-      match: `issues/${n}$`,
-      stdout: { ...s, labels: s.labels.map((name) => ({ name })) },
-    })),
-  });
-  const said = {};
-  for (const number of [1, 2, 3, 4, 5]) said[number] = (await server.call("dispatch", { number })).text;
-  assert.match(said[1], /^not dispatched: #1 is closed/);
-  assert.match(said[2], /^queued issue-triage\.yml for #2/);
-  assert.match(said[3], /^queued issue-triage\.yml for #3/);
-  assert.match(said[4], /^not dispatched: #4 was claimed 2 day\(s\) ago/);
-  assert.match(said[5], /^not dispatched: #5 now carries triaged/);
-  assert.equal(fs.readFileSync(queue, "utf8"), "2\n3\n");
-  const bad = await server.call("dispatch", { number: "2" });
-  assert.match(bad.text, /^number must be a positive integer/);
 });
 
 test("open_prs reads every page of open pull requests, and comment refuses a body that is not text", async (t) => {

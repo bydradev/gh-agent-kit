@@ -68,7 +68,6 @@ function fixture(t, scope) {
     GITHUB_ENV: settingsFile,
     GITHUB_RUN_ID: "1001",
     GITHUB_RUN_ATTEMPT: "1",
-    GITHUB_REF_NAME: "main",
     REPO: repoName,
     GH_TOKEN: fakeToken,
   };
@@ -80,7 +79,7 @@ function fixture(t, scope) {
     const scopeStep = runStep(dir, stepScript(file, "Scope the bot's tools to this run"), {
       ...common,
       PATH: gh.bin + path.delimiter + process.env.PATH,
-      ISSUE: scope === "triage" ? "8" : "",
+      TRIAGE_ISSUE: "8",
     });
     assert.equal(scopeStep.status, 0, scopeStep.stdout + scopeStep.stderr);
   }
@@ -95,7 +94,6 @@ function fixture(t, scope) {
   });
   assert.equal(configured.status, 0, configured.stdout + configured.stderr);
   const settings = stepEnv(settingsFile);
-  if (scope === "sweep") fs.writeFileSync(settings.ELIGIBLE_ISSUES, "8\n13\n");
 
   // Run the actual workflow step to collect the prompt and tool settings
   // it hands to model_wait, without running a provider from bash.
@@ -145,7 +143,6 @@ model_wait() {
 for (const [scope, tool, apiPath] of [
   ["review", "pr", "pulls/7"],
   ["triage", "view", "issues/8"],
-  ["sweep", "list_eligible", null],
 ]) {
   test(`OpenAI ${scope} runs a read through the hosted MCP configuration and real server`, async (t) => {
     const { env, gh, head } = fixture(t, scope);
@@ -156,7 +153,7 @@ for (const [scope, tool, apiPath] of [
       status: "completed",
       name,
       call_id: "call_read",
-      arguments: apiPath ? '{"page":null}' : "{}",
+      arguments: '{"page":null}',
     };
     const final = {
       type: "message",
@@ -167,7 +164,6 @@ for (const [scope, tool, apiPath] of [
     if (scope === "review")
       assert.match(env.PROMPT, /pull request 7.*OpenAI Responses \(gpt-6\.2-sol\)/);
     if (scope === "triage") assert.match(env.PROMPT, /issue 8/);
-    if (scope === "sweep") assert.match(env.PROMPT, /list_eligible.*dispatch.*Post nothing/);
     let requests = 0;
     const result = await runOpenAI(mode, env, {
       signal: AbortSignal.timeout(10_000),
@@ -200,9 +196,8 @@ for (const [scope, tool, apiPath] of [
         const definition = request.tools.find((entry) => entry.name === name);
         assert.equal(definition.strict, true);
         assert.equal(definition.parameters.additionalProperties, false);
-        assert.deepEqual(definition.parameters.required, apiPath ? ["page"] : []);
-        if (apiPath)
-          assert.deepEqual(definition.parameters.properties.page.type, ["integer", "null"]);
+        assert.deepEqual(definition.parameters.required, ["page"]);
+        assert.deepEqual(definition.parameters.properties.page.type, ["integer", "null"]);
         if (++requests === 1) {
           assert.equal(request.input.length, 1);
           return Response.json({ status: "completed", output: [call] });
@@ -218,11 +213,9 @@ for (const [scope, tool, apiPath] of [
         if (scope === "review") {
           assert.equal(data.title, "Fixture pull request");
           assert.equal(data.head, head);
-        } else if (scope === "triage") {
+        } else {
           assert.equal(data.title, "Fixture issue");
           assert.equal(data.number, 8);
-        } else {
-          assert.deepEqual(data, ["8", "13"]);
         }
         return Response.json({ status: "completed", output: [final] });
       },
@@ -232,8 +225,7 @@ for (const [scope, tool, apiPath] of [
     assert.deepEqual(JSON.parse(fs.readFileSync(env.RESULT, "utf8")), result);
     assert.deepEqual(
       ghCalls(gh).map((entry) => entry.args),
-      apiPath ? [["api", "--method", "GET", `repos/${repoName}/${apiPath}`]] : [],
+      [["api", "--method", "GET", `repos/${repoName}/${apiPath}`]],
     );
-    if (scope === "sweep") assert.equal(fs.existsSync(env.DISPATCH_QUEUE), false);
   });
 }

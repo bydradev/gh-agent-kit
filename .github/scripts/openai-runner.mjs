@@ -55,7 +55,6 @@ const MCP_TOOLS = {
     "remove_label",
     "comment",
   ],
-  sweep: ["list_eligible", "dispatch"],
 };
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const KIT_PREFIX = {
@@ -63,6 +62,13 @@ const KIT_PREFIX = {
   triage: "KIT_TRIAGE",
   scan: "KIT_SECURITY",
   verify: "KIT_SECURITY",
+};
+// OpenAI permits one tool call per turn and reserves the last turn for an answer.
+const MIN_TURNS = {
+  review: 17, // skill, three base reads, nine PR and commit reads, two issue reads, report, answer
+  triage: 10, // skill, issue, comments, AGENTS.md, four label operations, comment, answer
+  scan: 4, // the shared scan/verify budget must cover all three verification inputs
+  verify: 4,
 };
 const MCP_COMMON_ENV = [
   "GH_TOKEN_FILE",
@@ -73,15 +79,9 @@ const MCP_COMMON_ENV = [
   "PUBLIC_CONTENT_CHECK",
   "PRIVATE_REPO_NAMES_FILE",
 ];
-const MCP_TRIAGE_ENV = [
-  "TRIAGE_ISSUE",
-  "TRIAGE_EVENT",
-  "ELIGIBLE_ISSUES",
-  "DISPATCH_LOG",
-  "DISPATCH_QUEUE",
-  "GITHUB_REF_NAME",
-  "VOUCHED_TEXT_SHA256",
-];
+const MCP_TRIAGE_ENV = ["TRIAGE_ISSUE", "TRIAGE_EVENT", "VOUCHED_TEXT_SHA256"];
+// Older workflows can load this runner for an individual issue.
+const LEGACY_TRIAGE_ENV = ["ELIGIBLE_ISSUES", "DISPATCH_LOG", "DISPATCH_QUEUE", "GITHUB_REF_NAME"];
 const MAX_TOOL_BYTES = 192 * 1024;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
@@ -135,6 +135,10 @@ function settings(mode, env) {
   const defaults = OPENAI_DEFAULTS[scanning ? "scan" : mode];
   const model = env[prefix + "_MODEL"] || defaults.model;
   const effort = env[prefix + "_EFFORT"] || defaults.effort;
+  const turns = env[prefix + "_MAX_TURNS"] || String(mode === "triage" ? 40 : 80);
+  const maxTurns = Number(turns);
+  if (!/^[1-9][0-9]*$/.test(turns) || maxTurns < MIN_TURNS[mode] || maxTurns > 500)
+    throw new RunnerError("other", "turn_setting");
   if (model.length > 100 || !/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(model))
     throw new RunnerError("other", "model_setting");
   if (!EFFORTS.has(effort)) throw new RunnerError("other", "effort_setting");
@@ -155,10 +159,7 @@ function settings(mode, env) {
     : mode === "review"
       ? env.REVIEW_ALLOWED
       : (env.TRIAGE_ALLOWED ?? env.ALLOWED);
-  const expected = [
-    ...(mcp?.mode === "sweep" ? [] : LOCAL),
-    ...(mcp ? MCP_TOOLS[mcp.mode].map((name) => MCP_PREFIX + name) : []),
-  ];
+  const expected = [...LOCAL, ...(mcp ? MCP_TOOLS[mcp.mode].map((name) => MCP_PREFIX + name) : [])];
   const names = new Set((list || "").split(","));
   requireCondition(expected.length === names.size && expected.every((name) => names.has(name)));
   return {
@@ -166,7 +167,7 @@ function settings(mode, env) {
     effort,
     scanning,
     mcp,
-    maxTurns: integerSetting(env[prefix + "_MAX_TURNS"], mode === "triage" ? 40 : 80, 500),
+    maxTurns,
     timeoutMs:
       60_000 * integerSetting(env[prefix + "_TIMEOUT_MINUTES"], mode === "triage" ? 15 : 30, 360),
   };
@@ -184,22 +185,29 @@ function selectMcp(mode, env) {
     Array.isArray(server.args) && server.args.length === 2 && server.args[0] === MCP_SCRIPT,
   );
   const [, serverMode] = server.args;
-  requireCondition(serverMode === mode || (mode === "triage" && serverMode === "sweep"));
+  if (mode === "triage" && serverMode === "sweep") throw new RunnerError("other", "retired_sweep");
+  requireCondition(serverMode === mode);
   const allowedEnv = [
     ...MCP_COMMON_ENV,
     ...(mode === "review" ? ["PR", "GITHUB_WORKSPACE", "HEAD_SHA", "BASE"] : MCP_TRIAGE_ENV),
   ];
+  const legacyEnv = mode === "triage" ? LEGACY_TRIAGE_ENV : [];
   requireCondition(
     isObject(server.env) &&
       Object.entries(server.env).every(
         ([key, value]) =>
-          allowedEnv.includes(key) && typeof value === "string" && !value.includes("\0"),
+          (allowedEnv.includes(key) || legacyEnv.includes(key)) &&
+          typeof value === "string" &&
+          !value.includes("\0"),
       ),
   );
   requireCondition(server.env.GH_TOKEN_FILE === path.join(env.RUNNER_TEMP, "gh-token"));
   requireCondition(server.env.STATE_FILE === path.join(env.RUNNER_TEMP, "agent-kit-state.json"));
   if (mode === "review") requireCondition(server.env.GITHUB_WORKSPACE === env.GITHUB_WORKSPACE);
-  return { mode: serverMode, env: server.env };
+  return {
+    mode: serverMode,
+    env: Object.fromEntries(Object.entries(server.env).filter(([key]) => allowedEnv.includes(key))),
+  };
 }
 
 function inside(root, target) {
@@ -943,7 +951,7 @@ export async function runOpenAI(
   }
   const phaseRead = () =>
     [...phaseInput.values()].every(({ text, readThrough }) => readThrough === text.length);
-  const actions = mcp?.mode === "sweep" ? [] : localTools(workspace, scan, signal, phaseInput);
+  const actions = localTools(workspace, scan, signal, phaseInput);
   let server;
   try {
     if (mcp) {
@@ -1072,6 +1080,10 @@ export function openAIFailure(mode, error) {
   const hints = {
     model_setting: "Set " + model + " to a valid OpenAI model ID",
     effort_setting: "Set " + effort + " to low, medium, high, xhigh or max",
+    turn_setting:
+      "Set " + prefix + "_MAX_TURNS to a whole number from " + MIN_TURNS[mode] + " to 500",
+    retired_sweep:
+      "OpenAI sweep mode was retired. Start a new sweep on a ref with the updated issue-triage workflow",
     model_access:
       "Check that " +
       model +

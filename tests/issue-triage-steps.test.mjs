@@ -38,35 +38,31 @@ cp -- "\${args[n-2]}" "${installed}/$(basename -- "\${args[n-1]}")"
   return { bin, installed };
 }
 
-test("the tools step gives a triage run its tools and a sweep only the dispatch tools", (t) => {
-  for (const [issue, mode, allowed] of [
-    ["8", "triage", /^Read,Grep,Glob,mcp__agent-kit__view,.*,mcp__agent-kit__comment$/],
-    ["", "sweep", /^mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch$/],
-  ]) {
-    const dir = tempDir(t);
-    fs.mkdirSync(path.join(dir, ".github/scripts"), { recursive: true });
-    fs.writeFileSync(path.join(dir, ".github/scripts/mcp-server.mjs"), "// the server\n");
-    const sudo = sudoStub(t);
-    const githubEnv = path.join(dir, "github-env");
-    fs.writeFileSync(githubEnv, "");
-    const r = runStep(dir, stepScript(FILE, "Scope the bot's tools to this run"), {
-      PATH: `${sudo.bin}${path.delimiter}${process.env.PATH}`,
-      ISSUE: issue,
-      GITHUB_ENV: githubEnv,
-      RUNNER_TEMP: "/rt",
-      GITHUB_WORKSPACE: "/w",
-    });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    const env = envOf(githubEnv);
-    assert.deepEqual(Object.keys(env), ["DISPATCH_LOG", "DISPATCH_QUEUE", "ELIGIBLE_ISSUES", "DENIED", "MCP_MODE", "ALLOWED"], mode);
-    assert.equal(env.DISPATCH_LOG, "/rt/dispatched");
-    assert.equal(env.DISPATCH_QUEUE, "/rt/dispatch-queue");
-    assert.equal(env.ELIGIBLE_ISSUES, "/rt/eligible-issues");
-    assert.match(env.DENIED, /^Bash,Edit,Write,.*,Read\(\/\/w\/\.git\/\*\*\)$/);
-    assert.equal(env.MCP_MODE, mode);
-    assert.match(env.ALLOWED, allowed, mode);
-    assert.equal(fs.readFileSync(path.join(sudo.installed, "mcp-server.mjs"), "utf8"), "// the server\n");
+test("the tools step installs and scopes the server to one issue", (t) => {
+  const dir = tempDir(t);
+  fs.mkdirSync(path.join(dir, ".github/scripts"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".github/scripts/mcp-server.mjs"), "// the server\n");
+  const sudo = sudoStub(t);
+  const githubEnv = path.join(dir, "github-env");
+  fs.writeFileSync(githubEnv, "");
+  const script = stepScript(FILE, "Scope the bot's tools to this run");
+  const args = {
+    PATH: `${sudo.bin}${path.delimiter}${process.env.PATH}`,
+    GITHUB_ENV: githubEnv,
+    GITHUB_WORKSPACE: "/w",
+  };
+  for (const number of ["", "0", "8e2"]) {
+    const r = runStep(dir, script, { ...args, TRIAGE_ISSUE: number });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.deepEqual(fs.readdirSync(sudo.installed), []);
   }
+  const r = runStep(dir, script, { ...args, TRIAGE_ISSUE: "8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const env = envOf(githubEnv);
+  assert.deepEqual(Object.keys(env), ["DENIED", "ALLOWED"]);
+  assert.match(env.DENIED, /^Bash,Edit,Write,.*,Read\(\/\/w\/\.git\/\*\*\)$/);
+  assert.match(env.ALLOWED, /^Read,Grep,Glob,mcp__agent-kit__view,.*,mcp__agent-kit__comment$/);
+  assert.equal(fs.readFileSync(path.join(sudo.installed, "mcp-server.mjs"), "utf8"), "// the server\n");
 });
 
 // Root copies the server from the checkout before the checkout's symlinks
@@ -92,7 +88,7 @@ test("the tools step refuses to install the server through a symlink", (t) => {
     fs.writeFileSync(githubEnv, "");
     const r = runStep(dir, stepScript(FILE, "Scope the bot's tools to this run"), {
       PATH: `${sudo.bin}${path.delimiter}${process.env.PATH}`,
-      ISSUE: "8",
+      TRIAGE_ISSUE: "8",
       GITHUB_ENV: githubEnv,
       RUNNER_TEMP: "/rt",
       GITHUB_WORKSPACE: "/w",
@@ -109,62 +105,73 @@ test("the tools step refuses to install the server through a symlink", (t) => {
 const DAY = 86400 * 1000;
 const ago = (days) => new Date(Date.now() - days * DAY).toISOString().replace(/\.\d+Z$/, "Z");
 
-// The sweep's listing step over these open issues ({ number, login, type,
-// labels, updated, pr }) with these comments per issue, every author with
-// write access unless permissions says otherwise.
-function sweep(t, issues, { comments = {}, permissions = {}, files = {} } = {}) {
+// The sweep's issue listing and per-issue revalidation, followed by the
+// handoff to the job that owns the dispatch token.
+function sweep(t, issues, { comments = {}, live = {}, permissions = {}, failures = [] } = {}) {
   const dir = tempDir(t);
-  const rules = [
+  const issue = ({ number, login = "maint", type = "User", labels = [], updated = ago(1), pr, state = "open" }) => ({
+    number,
+    user: { login, type },
+    labels: labels.map((name) => ({ name })),
+    updated_at: updated,
+    state,
+    ...(pr ? { pull_request: { url: "x" } } : {}),
+  });
+  const stub = stubGh(dir, [
+    ...failures,
     {
       match: "^api --paginate repos/acme/widgets/issues\\?state=open&per_page=100 --jq",
-      json: issues.map(({ number, login = "maint", type = "User", labels = [], updated = ago(1), pr }) => ({
-        number,
-        user: { login, type },
-        labels: labels.map((name) => ({ name })),
-        updated_at: updated,
-        ...(pr ? { pull_request: { url: "x" } } : {}),
-      })),
+      json: issues.map(issue),
     },
-    ...issues.map(({ number, login = "maint", labels = [] }) => ({
-      match: `^api --method GET repos/acme/widgets/issues/${number} --jq`,
-      json: { user: { login }, labels: labels.map((name) => ({ name })) },
+    ...issues.map((candidate) => ({
+      match: `^api --method GET repos/acme/widgets/issues/${candidate.number} --jq`,
+      json: issue({ ...candidate, ...live[candidate.number] }),
     })),
     ...Object.entries(comments).map(([number, list]) => ({
       match: `^api --paginate repos/acme/widgets/issues/${number}/comments --jq`,
       json: list,
     })),
-    ...Object.entries(permissions).map(([login, permission]) => ({
+    ...Object.entries(permissions).map(([login, response]) => ({
       match: `^api --method GET repos/acme/widgets/collaborators/${login}/permission --jq`,
-      json: { permission },
+      ...response,
     })),
-    { match: "^api --method GET repos/acme/widgets/collaborators/[^/]+/permission --jq", json: { permission: "write" } },
-  ];
-  const stub = stubGh(dir, rules);
-  // The step reads its list on stdin; the stub must not.
-  const gh = path.join(stub.bin, "gh");
-  fs.writeFileSync(gh, fs.readFileSync(gh, "utf8").replace(/"\$@"\n$/, '"$@" </dev/null\n'));
+    { match: "^api --method GET repos/acme/widgets/collaborators/maint/permission --jq", json: { permission: "write" } },
+  ]);
+  const githubEnv = path.join(dir, "github-env");
+  const output = path.join(dir, "github-output");
+  fs.writeFileSync(githubEnv, "");
+  fs.writeFileSync(output, "");
   const env = {
     PATH: `${stub.bin}${path.delimiter}${process.env.PATH}`,
     GH_STUB_RULES: stub.rulesFile,
     GH_STUB_LOG: stub.log,
     REPO: "acme/widgets",
     RUNNER_TEMP: dir,
-    DISPATCH_LOG: path.join(dir, "dispatched"),
-    DISPATCH_QUEUE: path.join(dir, "dispatch-queue"),
-    ELIGIBLE_ISSUES: path.join(dir, "eligible"),
+    GITHUB_ENV: githubEnv,
+    GITHUB_OUTPUT: output,
   };
-  for (const [name, text] of Object.entries(files)) fs.writeFileSync(env[name], text);
+
   const r = runStep(dir, stepScript(FILE, "List the issues a sweep dispatches"), env);
+  const paths = envOf(githubEnv);
+  const pass = runStep(dir, stepScript(FILE, "Pass the sweep's dispatches on"), { ...env, ...paths });
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
   const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
   const calls = fs
     .readFileSync(stub.log, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l).args.join(" "));
-  return { ...r, eligible: read(env.ELIGIBLE_ISSUES), log: read(env.DISPATCH_LOG), queue: read(env.DISPATCH_QUEUE), calls };
+  return {
+    ...r,
+    eligible: read(paths.ELIGIBLE_ISSUES),
+    log: read(paths.DISPATCH_LOG),
+    queue: read(paths.DISPATCH_QUEUE),
+    handedOff: envOf(output).issues,
+    calls,
+  };
 }
 
-test("the sweep lists needs-triage, unlabelled and stale in-progress issues, not pull requests or bots'", (t) => {
+test("the sweep queues needs-triage, unlabelled and stale in-progress issues", (t) => {
   const r = sweep(t, [
     { number: 1, labels: ["needs-triage"] },
     { number: 2, labels: ["bug"] },
@@ -177,17 +184,110 @@ test("the sweep lists needs-triage, unlabelled and stale in-progress issues, not
   ], { comments: { 4: [] } });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.eligible, "1\n2\n4\n");
-  assert.match(r.stdout, /^eligible: 1 2 4 $/m);
+  assert.equal(r.queue, r.eligible);
+  assert.equal(r.log, r.eligible);
+  assert.equal(r.handedOff, "1 2 4 ");
 });
 
-test("the sweep starts each run's records empty", (t) => {
-  const r = sweep(t, [{ number: 1, labels: ["needs-triage"] }], {
-    files: { DISPATCH_LOG: "old\n", DISPATCH_QUEUE: "old\n", ELIGIBLE_ISSUES: "old\n" },
+test("the model-free sweep accounts for 40 unique issues in numerical order", (t) => {
+  const dir = tempDir(t);
+  const githubEnv = path.join(dir, "github-env");
+  const output = path.join(dir, "github-output");
+  const reads = path.join(dir, "reads");
+  fs.writeFileSync(githubEnv, "");
+  fs.writeFileSync(output, "");
+  fs.writeFileSync(reads, "");
+  const numbers = Array.from({ length: 40 }, (_, i) => i + 1);
+  // Simulate the already-filtered API output with a lightweight stub.
+  // The smaller eligibility fixtures run the workflow's jq filters.
+  fs.writeFileSync(path.join(dir, "gh"), `#!/bin/sh
+case "$*" in
+  'api --paginate repos/acme/widgets/issues?'*) printf '%s\\n' 40 ${numbers.toReversed().join(" ")} 1 ;;
+  'api --method GET repos/acme/widgets/issues/'*)
+    printf '%s\\n' "${'$'}{4##*/}" >> "$READS"
+    printf 'maint\\neligible\\n' ;;
+  'api --method GET repos/acme/widgets/collaborators/maint/permission '*) printf 'write\\n' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  for (const file of ["dispatched", "dispatch-queue", "eligible-issues"]) {
+    fs.writeFileSync(path.join(dir, file), "old\n");
+  }
+  const env = {
+    PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+    REPO: "acme/widgets",
+    RUNNER_TEMP: dir,
+    GITHUB_ENV: githubEnv,
+    GITHUB_OUTPUT: output,
+    READS: reads,
+  };
+  const r = runStep(dir, stepScript(FILE, "List the issues a sweep dispatches"), env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const files = envOf(githubEnv);
+  const expected = numbers.join("\n") + "\n";
+  for (const file of [reads, files.DISPATCH_LOG, files.DISPATCH_QUEUE, files.ELIGIBLE_ISSUES]) {
+    assert.equal(fs.readFileSync(file, "utf8"), expected);
+  }
+  const pass = runStep(dir, stepScript(FILE, "Pass the sweep's dispatches on"), { ...env, ...files });
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+  assert.equal(envOf(output).issues, numbers.join(" ") + " ");
+});
+
+test("revalidation skips closed, claimed, triaged, bot-authored and pull-request records", (t) => {
+  const r = sweep(t, Array.from({ length: 6 }, (_, i) => ({ number: i + 1 })), {
+    live: {
+      1: { state: "closed" },
+      2: { labels: ["in-progress"] },
+      3: { labels: ["triaged"] },
+      4: { type: "Bot" },
+      5: { pr: true },
+    },
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.log, "");
-  assert.equal(r.queue, "");
-  assert.equal(r.eligible, "1\n");
+  assert.equal(r.log, "1\n2\n3\n4\n5\n6\n");
+  assert.equal(r.queue, "6\n");
+  assert.equal(r.handedOff, "6 ");
+  for (let i = 1; i <= 5; i++) assert.ok(r.stdout.includes(`not dispatched: #${i} `));
+});
+
+test("the sweep skips read-only authors and permission lookups that return 404", (t) => {
+  const r = sweep(t, [
+    { number: 1 },
+    { number: 2, login: "reader", labels: ["needs-triage"] },
+    { number: 3, login: "missing", labels: ["needs-triage"] },
+    { number: 4 },
+  ], {
+    permissions: {
+      reader: { json: { permission: "read" } },
+      missing: { status: 1, stderr: "gh: Not Found (HTTP 404)\n" },
+    },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stderr, "");
+  assert.equal(r.eligible, "1\n2\n3\n4\n");
+  assert.equal(r.log, "1\n2\n3\n4\n");
+  assert.equal(r.queue, "1\n4\n");
+  assert.equal(r.handedOff, "1 4 ");
+  assert.match(r.stdout, /^not dispatched: #2 author lacks write access$/m);
+  assert.match(r.stdout, /^not dispatched: #3 author lacks write access$/m);
+});
+
+test("the sweep fails on a permission error other than 404 and hands off only previously validated issues", (t) => {
+  const error = "gh: Bad Gateway (HTTP 502)\n";
+  const r = sweep(t, [
+    { number: 1 },
+    { number: 2, login: "unavailable", labels: ["needs-triage"] },
+    { number: 3 },
+  ], {
+    permissions: { unavailable: { status: 1, stderr: error } },
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.stderr, error);
+  assert.equal(r.eligible, "1\n2\n3\n");
+  assert.equal(r.log, "1\n");
+  assert.equal(r.queue, "1\n");
+  assert.equal(r.handedOff, "1 ");
+  assert.equal(r.calls.at(-1), "api --method GET repos/acme/widgets/collaborators/unavailable/permission --jq .permission");
 });
 
 test("a stale in-progress issue already warned by the bot is not dispatched again", (t) => {
@@ -202,9 +302,35 @@ test("a stale in-progress issue already warned by the bot is not dispatched agai
     },
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.eligible, "2\n3\n4\n5\n");
-  // needs-triage on it asks for a fresh triage, so its comments are not read.
-  assert.equal(r.calls.filter((c) => c.includes("issues/5/comments")).length, 0);
+  assert.equal(r.queue, "2\n3\n4\n5\n");
+  assert.equal(r.log, "1\n2\n3\n4\n5\n");
+  assert.match(r.stdout, /not dispatched: #1 already has a stale claim warning/);
+  // needs-triage asks for a fresh triage, so the sweep skips reading comments.
+  assert.ok(!r.calls.some((c) => c.includes("issues/5/comments")));
+});
+
+test("the sweep fails on issue and comment API failures and passes only validated entries", (t) => {
+  for (const match of ["^api --method GET repos/acme/widgets/issues/2 ", "^api --paginate repos/acme/widgets/issues/2/comments "]) {
+    const r = sweep(t, [{ number: 1 }, { number: 2, labels: ["in-progress"], updated: ago(8) }], {
+      failures: [{ match, status: 1, stderr: "gh: Bad Gateway (HTTP 502)\n" }],
+    });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /HTTP 502/);
+    assert.equal(r.eligible, "1\n2\n");
+    assert.equal(r.log, "1\n");
+    assert.equal(r.handedOff, "1 ");
+  }
+});
+
+test("a failed paginated listing queues nothing even if a page returned issue numbers", (t) => {
+  const r = sweep(t, [{ number: 1 }], {
+    failures: [{ match: "^api --paginate", status: 1, stdout: "1\n", stderr: "gh: Bad Gateway (HTTP 502)\n" }],
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /HTTP 502/);
+  assert.equal(r.log, "");
+  assert.equal(r.handedOff, "");
+  assert.equal(r.calls.length, 1);
 });
 
 // GNU date reads -d; macOS's does not, and the runner's is GNU's.
@@ -262,7 +388,6 @@ test("the server's configuration carries the vouched hash only when the gate set
       RUNNER_TEMP: dir,
       GITHUB_ENV: githubEnv,
       REPO: "acme/widgets",
-      MCP_MODE: "triage",
       TRIAGE_ISSUE: "8",
       VOUCHED_TEXT_SHA256: vouched,
     });

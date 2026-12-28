@@ -21,7 +21,8 @@ and scan commands run on macOS or Linux.
   re-labelled `needs-triage`, gets a type, a priority and a plan comment
   that ties each acceptance criterion to a phase and to how it is proved,
   or a `needs-operator` question when the model cannot decide it. A
-  weekly sweep triages the untriaged backlog and warns about stale claims.
+  weekly sweep queues the backlog and stale claims for individual triage
+  runs without checking out the repository or calling a model itself.
   The bot never approves work: `agent:approved` is the operator's, and an
   issue an agent files for work the operator asked for directly carries
   `requested` and the request instead.
@@ -206,10 +207,9 @@ limits writes to the one issue or pull request the run is for and refuses
 a review's writes once the pull request changes under the run (closed, back
 in draft, retargeted, a new head, or a base move that changes its diff:
 [`docs/setup.md`](docs/setup.md#reads-and-writes)). The reviewer may also file up to
-five backlog issues for findings outside the change, and the sweep only
-dispatches triage runs. The scan's model has no GitHub access at all: it
-reads the checkout and the diff the workflow wrote, and the workflow posts
-what it found. On the Claude Code runner the review, the scan and triage
+five backlog issues for findings outside the change. The scan's model
+has no GitHub access and reads the checkout and the diff from the
+workflow. The workflow posts what the scan found. On the Claude Code runner the review, the scan and triage
 deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
 `Agent`, `Task`, `Workflow`, `Skill`, `SendMessage`, `TaskStop`,
 `ScheduleWakeup`, `CronCreate`, `CronDelete`, `RemoteTrigger`,

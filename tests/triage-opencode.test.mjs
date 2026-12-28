@@ -17,7 +17,6 @@ import { oneError, runStep, stepScript, modelErrorGuard } from "./helpers/workfl
 const FILE = "issue-triage.yml";
 const TRIAGE_ALLOWED =
   "Read,Grep,Glob,mcp__agent-kit__view,mcp__agent-kit__comments,mcp__agent-kit__comment_body,mcp__agent-kit__search,mcp__agent-kit__read_issue,mcp__agent-kit__open_prs,mcp__agent-kit__info,mcp__agent-kit__add_label,mcp__agent-kit__remove_label,mcp__agent-kit__comment";
-const SWEEP_ALLOWED = "mcp__agent-kit__list_eligible,mcp__agent-kit__dispatch";
 
 function settings(t, env) {
   const dir = tempDir(t);
@@ -125,15 +124,20 @@ function stepIf(name) {
   return line.slice(4);
 }
 
-test("issue-triage.yml: each runner installs and runs only its own CLI", () => {
+const ISSUE_GATE = "env.TRIAGE_ISSUE != '' && steps.gate.outputs.skip != 'true'";
+const OPENCODE_ISSUE_GATE =
+  "env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'";
+
+test("issue-triage.yml: numbered issues install and run only their selected CLI", () => {
   // Every step reads the value the settings job checked, so an unknown
   // runner never reaches the triage job.
-  const claudeCode = "env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'";
+  const claudeCode =
+    "env.TRIAGE_ISSUE != '' && env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'";
   assert.equal(stepIf("Install subprocess isolation dependencies"), claudeCode);
   assert.equal(stepIf("Install Claude Code"), claudeCode);
-  assert.equal(stepIf("Install OpenCode"), "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'");
-  assert.equal(stepIf("Run the triage"), "env.KIT_TRIAGE_RUNNER == 'claude-code' && steps.gate.outputs.skip != 'true'");
-  assert.equal(stepIf("Run the triage on OpenCode"), "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'");
+  assert.equal(stepIf("Install OpenCode"), OPENCODE_ISSUE_GATE);
+  assert.equal(stepIf("Run the triage"), claudeCode);
+  assert.equal(stepIf("Run the triage on OpenCode"), OPENCODE_ISSUE_GATE);
 });
 
 test("issue-triage.yml: the OpenCode install checks the binary before installing it", () => {
@@ -368,17 +372,6 @@ test("issue-triage.yml, Run the triage on OpenCode: everything is denied but rea
     assert.ok(!triage.some((rule) => rule.action === k), k);
   }
 
-  // The sweep's tools only, but still the reads the skill needs.
-  const sweep = run(t, { allowed: SWEEP_ALLOWED }).config.permissions;
-  assert.deepEqual(
-    sweep.filter((rule) => rule.action.startsWith("agent-kit_")),
-    [
-      { action: "agent-kit_list_eligible", resource: "*", effect: "allow" },
-      { action: "agent-kit_dispatch", resource: "*", effect: "allow" },
-    ],
-  );
-  assert.ok(sweep.some((rule) => rule.action === "read" && rule.resource === "*" && rule.effect === "allow"));
-
   const unknown = run(t, { allowed: "Read,Bash" });
   assert.equal(unknown.status, 5, unknown.stdout + unknown.stderr);
   assert.match(unknown.stderr, /no OpenCode permission for the allowed tool Bash/);
@@ -471,10 +464,7 @@ test("issue-triage.yml, Run the triage on OpenCode: no key fails before the CLI 
 
 test("issue-triage.yml: the checkout's OpenCode configuration goes before OpenCode first runs", (t) => {
   const NAME = "Remove the checkout's OpenCode configuration";
-  assert.equal(
-    stepIf(NAME),
-    "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'",
-  );
+  assert.equal(stepIf(NAME), OPENCODE_ISSUE_GATE);
   const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
   const at = (name) => {
     const i = text.indexOf(`- name: ${name}\n`);
@@ -512,7 +502,7 @@ test("issue-triage.yml: the checkout's OpenCode configuration goes before OpenCo
 // moves out too.
 test("issue-triage.yml: before either runner runs, the checkout's symlinks are removed", (t) => {
   const NAME = "Remove the checkout's symlinks";
-  assert.equal(stepIf(NAME), "steps.gate.outputs.skip != 'true'");
+  assert.equal(stepIf(NAME), ISSUE_GATE);
   const dir = tempDir(t);
   const work = path.join(dir, "checkout");
   fs.mkdirSync(path.join(work, ".git"), { recursive: true });
@@ -552,10 +542,7 @@ test("issue-triage.yml: before either runner runs, the checkout's symlinks are r
 
 test("issue-triage.yml: before OpenCode runs, .git leaves the checkout", (t) => {
   const NAME = "Hide .git from OpenCode";
-  assert.equal(
-    stepIf(NAME),
-    "env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'",
-  );
+  assert.equal(stepIf(NAME), OPENCODE_ISSUE_GATE);
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
@@ -838,7 +825,7 @@ test("issue-triage.yml, Run the triage on OpenCode: a run with no events shows O
 
 test("issue-triage.yml: .git comes back after the run, whether or not it succeeded", (t) => {
   const NAME = "Put .git back in the checkout";
-  assert.equal(stepIf(NAME), "always() && env.KIT_TRIAGE_RUNNER == 'opencode' && steps.gate.outputs.skip != 'true'");
+  assert.equal(stepIf(NAME), `always() && ${OPENCODE_ISSUE_GATE}`);
   const text = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
   const at = (name) => {
     const i = text.indexOf(`- name: ${name}\n`);

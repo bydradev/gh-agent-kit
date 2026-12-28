@@ -39,15 +39,15 @@ test("issue-triage.yml: an issue input that is not a number is refused before an
   // The check comes first, so a refused value writes and installs nothing.
   assert.match(
     script.split("\n").find((l) => l.trim() !== "" && !l.trim().startsWith("#")),
-    /^case "\$ISSUE" in/,
+    /^if ! \[\[ "\$TRIAGE_ISSUE" =~ /,
   );
   for (const issue of ["8; rm -rf /", "8\n9", "-1", "x"]) {
     const dir = tempDir(t);
     const env = path.join(dir, "github-env");
     fs.writeFileSync(env, "");
-    const r = runStep(dir, script, { ISSUE: issue, GITHUB_ENV: env, RUNNER_TEMP: dir });
+    const r = runStep(dir, script, { TRIAGE_ISSUE: issue, GITHUB_ENV: env, RUNNER_TEMP: dir });
     assert.equal(r.status, 1, JSON.stringify(issue));
-    assert.match(r.stdout, /::error::issue must be a number, got '/);
+    assert.match(r.stdout, /::error::issue must be a positive integer/);
     assert.equal(fs.readFileSync(env, "utf8"), "", JSON.stringify(issue));
   }
 });
@@ -130,7 +130,7 @@ function sweepList(t, issues, permissions) {
     },
     ...issues.map(([number, login]) => ({
       match: `^api --method GET repos/acme/widgets/issues/${number} --jq`,
-      json: { user: { login }, labels: [{ name: "needs-triage" }] },
+      json: { state: "open", user: { login, type: "User" }, labels: [{ name: "needs-triage" }] },
     })),
     ...Object.entries(permissions).map(([login, answer]) => ({
       match: `^api --method GET repos/acme/widgets/collaborators/${login}/permission --jq`,
@@ -148,15 +148,10 @@ function sweepList(t, issues, permissions) {
     GH_STUB_LOG: stub.log,
     REPO: "acme/widgets",
     RUNNER_TEMP: dir,
-    DISPATCH_LOG: path.join(dir, "dispatched"),
-    DISPATCH_QUEUE: path.join(dir, "dispatch-queue"),
-    ELIGIBLE_ISSUES: path.join(dir, "eligible"),
+    GITHUB_ENV: path.join(dir, "github-env"),
   };
   const r = runStep(dir, stepScript("issue-triage.yml", "List the issues a sweep dispatches"), env);
-  const eligible = fs.existsSync(env.ELIGIBLE_ISSUES)
-    ? fs.readFileSync(env.ELIGIBLE_ISSUES, "utf8")
-    : null;
-  return { ...r, eligible };
+  return { ...r, queue: fs.readFileSync(path.join(dir, "dispatch-queue"), "utf8") };
 }
 
 test("issue-triage.yml: the sweep fails when an author's permission cannot be read, other than a 404", (t) => {
@@ -174,8 +169,8 @@ test("issue-triage.yml: the sweep fails when an author's permission cannot be re
     { maint: write, gone },
   );
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  assert.equal(ok.eligible, "8\n10\n");
-  assert.match(ok.stdout, /#9: author gone has 'none' access, not write; not dispatched/);
+  assert.equal(ok.queue, "8\n10\n");
+  assert.match(ok.stdout, /not dispatched: #9 author lacks write access/);
   // Any other failure fails the sweep, so no issue after it is silently
   // dropped from the list.
   const failed = sweepList(
@@ -192,7 +187,7 @@ test("issue-triage.yml: the sweep fails when an author's permission cannot be re
   );
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stderr, /HTTP 502/);
-  assert.equal(failed.eligible, "8\n");
+  assert.equal(failed.queue, "8\n");
 });
 
 test("pr-review.yml: the run stops before its settings without a head sha or a base branch", (t) => {
