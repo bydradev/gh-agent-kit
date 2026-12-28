@@ -87,6 +87,7 @@ function usage(legacy) {
     "Claude Code requires bubblewrap and socat on Linux when sandbox dependency checks apply.\n" +
     "Use a lower-case alphanumeric model id up to 100 characters with optional single internal dots, hyphens or underscores.\n" +
     `Effort can be ${efforts.join(", ")} where supported by the model. Codex also accepts ultra.\n` +
+    "On OpenCode, --effort default uses the model's own effort.\n" +
     "A previous report must match the selected runner, model and effort.\n" +
     "Exit 0 for a clean committed diff, 2 for findings, 3 for an incomplete run, or 4 for a partial report requiring supplemental review.\n"
   );
@@ -142,7 +143,10 @@ function parseArgs(args, legacy) {
   const useModelEffort =
     model !== defaults.model &&
     (runner === "opencode" || (!legacy && mode === "review" && runner === "claude-code"));
-  const effort = result.effort ?? (useModelEffort ? null : defaults.effort);
+  const effort =
+    runner === "opencode" && result.effort === "default"
+      ? null
+      : (result.effort ?? (useModelEffort ? null : defaults.effort));
   requireCondition(model.length <= 100 && modelId.test(model), "invalid --model id");
   if (runner === "claude-code") {
     requireCondition(model.startsWith("claude-"), "--model must be an Anthropic Claude model id");

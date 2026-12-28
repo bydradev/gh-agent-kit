@@ -833,8 +833,9 @@ Use `--model <id>` and `--effort <level>` to override the defaults.
 Confirm your CLI and account support the combination. Codex accepts
 `ultra` in addition to the [hosted effort levels](#hosted-openai) when the
 CLI and model support it. OpenCode requires a Go model and checks the
-selected effort against its variants. A different Go model uses its own
-default effort unless you pass `--effort`. Scan verification uses
+selected effort against its variants. Use `--effort default` to let the
+Go model choose its own effort. A different Go model already uses its
+own effort when you omit the flag. Scan verification uses
 the same runner, model and effort as the scan. Local pre-PR runs resolve
 provider, model and effort from the command-line flags and defaults
 above, independently of hosted settings. They run without `gh` or a
@@ -851,9 +852,8 @@ for the selected runner. To resume reports made with previous defaults,
 pass the model and effort recorded in the reports. A Codex review
 that used the former default needs `--effort xhigh`. A Claude review
 on Opus 5.5 at medium needs `--model claude-opus-5-5 --effort medium`.
-For a DeepSeek V4.1 Flash report with unset effort, start a new round
-and reassess the earlier findings separately. For the separate hosted
-mode, see [The local security scan](#the-local-security-scan).
+For an OpenCode report with unset effort, pass `--runner opencode` and
+`--effort default` with the report's model. For the separate hosted mode, see [The local security scan](#the-local-security-scan).
 
 After the setup above succeeds, change to the repository whose commits
 you want to review. The launcher requires full Git history to cover the

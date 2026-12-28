@@ -400,6 +400,7 @@ test("help documents the model, effort and follow-up requirements", () => {
   assert.ok(result.stdout.includes(`${anthropic.model} with ${anthropic.effort} effort`));
   assert.ok(result.stdout.includes(`${go.model} with ${go.effort ?? "the model's default"} effort`));
   assert.match(result.stdout, /Default runners: codex for review and codex for scan/);
+  assert.match(result.stdout, /On OpenCode, --effort default uses the model's own effort/);
   assert.match(result.stdout, /previous report must match the selected runner, model and effort/);
 });
 
@@ -550,6 +551,26 @@ test("older OpenCode reports with null effort cannot silently switch to the new 
     const mismatch = run(mode, { ...options, previous });
     assert.equal(mismatch.status, 3, mismatch.stderr);
     assert.match(mismatch.stderr, /previous report used a different model or effort/);
+    assert.equal(invoked(), false);
+    for (const launcher of [script, neutralScript]) {
+      const resumed = run(mode, {
+        ...options,
+        launcher,
+        previous,
+        extraArgs: [...options.extraArgs, "--effort", "default"],
+      });
+      assertSelection(resumed, invocation(), { ...modelDefaults[mode]["opencode-go"], effort: null });
+      assert.equal(JSON.parse(resumed.stdout).round, 2);
+    }
+  }
+});
+
+test("default effort is only accepted for OpenCode", (t) => {
+  const { run, invoked } = fixture(t);
+  for (const runner of ["claude-code", "codex"]) {
+    const refused = run("review", { extraArgs: ["--runner", runner, "--effort", "default"] });
+    assert.equal(refused.status, 3, refused.stderr);
+    assert.match(refused.stderr, /invalid --effort level/);
     assert.equal(invoked(), false);
   }
 });
