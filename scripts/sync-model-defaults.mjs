@@ -62,14 +62,21 @@ export function replaceModelDefaultBlocks(text, prefix, block, expectedCount, fi
     !lines.some((line) => /[\r\n]/.test(line)),
     file + " has mixed or unsupported line endings",
   );
-  const markers = lines.filter((line) =>
-    /^[ \t]*(?:#|\/\/)[ \t]*(?:BEGIN|END) GENERATED MODEL DEFAULTS\s*$/.test(line),
-  );
+  const marker = /^[ \t]*(?:#|\/\/)[ \t]*(?:BEGIN|END) GENERATED MODEL DEFAULTS\s*$/;
+  const positions = lines.flatMap((line, index) => (marker.test(line) ? [index] : []));
   const expected = Array.from({ length: expectedCount }, () => [opening, closing]).flat();
-  assert.deepEqual(markers, expected, file + " has malformed model defaults markers");
+  assert.deepEqual(
+    positions.map((index) => lines[index]),
+    expected,
+    file + " has malformed model defaults markers",
+  );
 
-  const pattern = new RegExp(`^${opening}${newline}[\\s\\S]*?^${closing}$`, "gm");
-  return text.replace(pattern, () => block.replaceAll("\n", newline));
+  const replacement = block.split("\n");
+  for (let i = positions.length - 2; i >= 0; i -= 2) {
+    const start = positions[i];
+    lines.splice(start, positions[i + 1] - start + 1, ...replacement);
+  }
+  return lines.join(newline);
 }
 
 export function modelDefaultUpdates() {

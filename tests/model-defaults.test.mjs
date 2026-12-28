@@ -43,6 +43,11 @@ test("regeneration rejects malformed markers and preserves text outside valid bl
     `before\n${block}\nhand-written code\n${block}\nafter\n`.replaceAll("\n", "\r\n"),
   );
   assert.throws(() => replace(`${old}\r\n${old}\n`), /mixed or unsupported line endings/);
+
+  for (const separator of ["\u2028", "\u2029"]) {
+    const handWritten = `before${separator}${begin}\nhand-written code\n`;
+    assert.equal(replace(`${handWritten}${old}\n${old}\n`), `${handWritten}${block}\n${block}\n`);
+  }
 });
 
 test("the regeneration command writes nothing if a later file has malformed markers", (t) => {
