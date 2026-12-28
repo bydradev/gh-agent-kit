@@ -437,7 +437,7 @@ test(
   },
 );
 
-function networkFixture(t, request, timeout = false) {
+function networkFixture(t, request, { timeout = false, sshError } = {}) {
   const f = fixture(t);
   const dir = dirname(f.work);
   const started = join(dir, "request.json");
@@ -496,8 +496,8 @@ if (args.includes("--hostname") && args.includes("graphql")) {
     { mode: 0o700 },
   );
 
-  // Use Git itself for the fetch, with its SSH transport replaced by a
-  // stall. No network, host credentials or user Git config are needed.
+  // Use Git itself for the fetch, with a simulated SSH transport. No
+  // network, host credentials or user Git config are needed.
   const git = spawnSync("which", ["git"], { encoding: "utf8" });
   assert.equal(git.status, 0, git.stderr);
   rmSync(join(f.bin, "git"));
@@ -505,7 +505,19 @@ if (args.includes("--hostname") && args.includes("graphql")) {
   const ssh = join(f.bin, "ssh");
   writeFileSync(
     ssh,
-    nodeStub(process.execPath, `import { writeFileSync } from "node:fs";${stalled}`),
+    nodeStub(
+      process.execPath,
+      `
+import { writeFileSync } from "node:fs";
+${
+  sshError
+    ? `writeFileSync(${JSON.stringify(started)}, JSON.stringify({ prompts: process.env.GIT_TERMINAL_PROMPT, stdinIsTTY: Boolean(process.stdin.isTTY) }));
+  console.error(${JSON.stringify(sshError)});
+  process.exit(128);`
+    : stalled
+}
+`,
+    ),
     {
       mode: 0o700,
     },
@@ -550,7 +562,7 @@ for (const [request, signal] of [
     `the real hosted scanner cleans up a stalled ${request} request after ${signal ?? "its timeout"}`,
     { timeout: 30000 },
     async (t) => {
-      const f = networkFixture(t, request, !signal);
+      const f = networkFixture(t, request, { timeout: !signal });
       const child = spawn(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
         cwd: f.options.cwd,
         env: f.options.env,
@@ -595,3 +607,23 @@ for (const [request, signal] of [
     },
   );
 }
+
+test("the real hosted scan fetch disables terminal prompts and diagnoses SSH host verification failure", (t) => {
+  const f = networkFixture(t, "git", { sshError: "Host key verification failed." });
+  const result = spawnSync(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
+    ...f.options,
+    timeout: 30000,
+    env: { ...f.options.env, GIT_TERMINAL_PROMPT: "1" },
+  });
+  assert.equal(result.status, 3, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(f.started, "utf8")), {
+    prompts: "0",
+    stdinIsTTY: false,
+  });
+  assert.match(result.stderr, /Host key verification failed/);
+  assert.match(result.stderr, /SSH agent or Git credential helper and verify the SSH host key/);
+  const scan = JSON.parse(readFileSync(f.out, "utf8"));
+  assert.equal(scan.completed, false);
+  assert.match(scan.error, /fetch runs without terminal prompts/);
+  f.assertClean();
+});

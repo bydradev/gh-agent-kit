@@ -543,14 +543,14 @@ function git(dir, args, { env, raw = false, ok = false, input } = {}) {
   return r.status === 0 ? (raw ? r.stdout : r.stdout.replace(/\n$/, "")) : null;
 }
 
-function checkGitResult(args, r, ok = false) {
+function checkGitResult(args, r, ok = false, hint = "") {
   if (r.error?.code === "ENOENT")
     fail("git is not on PATH outside this repository and the scan's working directory");
   if (r.status !== 0 && !ok) {
     fail(
       `git ${args.join(" ")} failed: ${String(r.stderr ?? r.error)
         .trim()
-        .slice(0, 300)}`,
+        .slice(0, 300)}${hint}`,
     );
   }
 }
@@ -560,11 +560,11 @@ function checkGitResult(args, r, ok = false) {
 const GH_REQUEST_TIMEOUT_MS = 30_000;
 const GIT_FETCH_TIMEOUT_MS = 300_000;
 const NETWORK_TIMEOUT = "request timed out";
-function runNetwork(command, args, { cwd, timeout, maxBuffer }) {
+function runNetwork(command, args, { cwd, env = toolEnv(), timeout, maxBuffer }) {
   const group = process.platform !== "win32";
   const child = spawn(tool(command), args, {
     cwd,
-    env: toolEnv(),
+    env,
     detached: group,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -654,10 +654,16 @@ async function fetchBranch(dir, branch) {
   ];
   const r = await runNetwork("git", [...GIT_SAFE, ...args], {
     cwd: dir,
+    env: toolEnv({ ...process.env, GIT_TERMINAL_PROMPT: "0" }),
     timeout: GIT_FETCH_TIMEOUT_MS,
     maxBuffer: 1 << 30,
   });
-  checkGitResult(args, r);
+  const authFailure =
+    /authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied \([^\n)]*publickey|host key verification failed|remote host identification has changed/i;
+  const hint = authFailure.test(r.stderr)
+    ? ". The scan fetch runs without terminal prompts. Set up an SSH agent or Git credential helper and verify the SSH host key if needed before scanning again"
+    : "";
+  checkGitResult(args, r, false, hint);
 }
 
 const scanGh = (args) =>

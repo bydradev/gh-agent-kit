@@ -129,10 +129,10 @@ async function expectNoResult(env) {
 test("direct runs reject below-minimum turn budgets before starting the model or MCP", async (t) => {
   const { env } = await fixture(t);
   for (const [mode, settings, prefix, min] of [
-    ["review", reviewEnv(env), "KIT_REVIEW", 3],
+    ["review", reviewEnv(env), "KIT_REVIEW", 15],
     ["scan", env, "KIT_SECURITY", 4],
     ["verify", env, "KIT_SECURITY", 4],
-    ["triage", triageEnv(env), "KIT_TRIAGE", 5],
+    ["triage", triageEnv(env), "KIT_TRIAGE", 9],
   ]) {
     const setting = prefix + "_MAX_TURNS";
     await assert.rejects(
@@ -499,6 +499,42 @@ test("the OpenAI runner refuses retired sweep configuration before starting the 
   await expectNoResult(triage);
 });
 
+test("individual triage accepts legacy workflow variables without passing them to MCP", async (t) => {
+  const { env } = await fixture(t);
+  const triage = triageEnv(env);
+  const config = JSON.parse(triage.MCP_CONFIG);
+  const server = config.mcpServers["agent-kit"];
+  const legacy = {
+    ELIGIBLE_ISSUES: path.join(env.RUNNER_TEMP, "eligible-issues"),
+    DISPATCH_LOG: path.join(env.RUNNER_TEMP, "dispatch-log"),
+    DISPATCH_QUEUE: path.join(env.RUNNER_TEMP, "dispatch-queue"),
+    GITHUB_REF_NAME: "main",
+  };
+  Object.assign(server.env, legacy);
+  const spawn = stubMcp(t, triageNames, undefined, { mode: "triage" });
+  const result = await runOpenAI("triage", { ...triage, MCP_CONFIG: JSON.stringify(config) }, {
+    fetchImpl: () => answer("Done."),
+    spawnImpl(executable, args, options) {
+      assert.equal(options.env.TRIAGE_ISSUE, "8");
+      for (const name of Object.keys(legacy)) assert.equal(options.env[name], undefined, name);
+      return spawn(executable, args, options);
+    },
+  });
+  assert.equal(result.num_turns, 1);
+
+  for (const invalid of [{ UNKNOWN: "value" }, { DISPATCH_LOG: 1 }, { GITHUB_REF_NAME: "x\0y" }]) {
+    server.env = { ...server.env, ...legacy, ...invalid };
+    await assert.rejects(
+      runOpenAI("triage", { ...triage, MCP_CONFIG: JSON.stringify(config) }, {
+        fetchImpl: () => assert.fail("invalid environment reached the API"),
+        spawnImpl: () => assert.fail("invalid environment started MCP"),
+      }),
+      { message: "other" },
+    );
+    for (const name of Object.keys(invalid)) delete server.env[name];
+  }
+});
+
 test("retries a transient request without replaying a GitHub tool or logging final prose", async (t) => {
   const { env } = await fixture(t);
   const post = fn("mcp__agent-kit__post_report", { body: "report", page: null }, 1);
@@ -537,20 +573,45 @@ test("retries a transient request without replaying a GitHub tool or logging fin
   assert.doesNotMatch(await fs.readFile(env.RESULT, "utf8"), /fixture private/);
 });
 
-for (const [mode, configure, setting, names, calls] of [
-  ["review", reviewEnv, "KIT_REVIEW_MAX_TURNS", reviewNames, ["pr", "post_report"]],
-  ["triage", triageEnv, "KIT_TRIAGE_MAX_TURNS", triageNames, ["view", "comments", "add_label", "comment"]],
+for (const [mode, configure, setting, names, budget, calls] of [
+  ["review", reviewEnv, "KIT_REVIEW_MAX_TURNS", reviewNames, 15, [
+    ["Read", ".agents/skills/github-pr-review/SKILL.md"],
+    ["show", "base:AGENTS.md"],
+    ["show", "base:.agents/skills/review-guidelines/SKILL.md"],
+    ["show", "base:.agents/skills/github-pr-review/SKILL.md"],
+    ["pr"], ["conversation"], ["inline"], ["reviews"], ["checks"], ["files"], ["diff"],
+    ["log"], ["show", "commit"], ["post_report", "Report"],
+  ]],
+  ["triage", triageEnv, "KIT_TRIAGE_MAX_TURNS", triageNames, 9, [
+    ["Read", ".agents/skills/github-issue-triage/SKILL.md"],
+    ["view"], ["comments"], ["Read", "AGENTS.md"],
+    ["add_label", "feature"], ["add_label", "P2"], ["comment", "Plan"], ["add_label", "triaged"],
+  ]],
 ]) {
   test(`${mode} completes its required tool calls and finishes at the minimum budget`, async (t) => {
-    const { env } = await fixture(t);
+    const { env, workspace } = await fixture(t);
+    for (const [name, target] of calls) {
+      if (name !== "Read") continue;
+      const file = path.join(workspace, target);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, `Fixture guidance for ${target}.\n`);
+    }
     const replies = [
-      ...calls.map((name, i) => output(fn("mcp__agent-kit__" + name, { body: "", page: null }, i))),
+      ...calls.map(([name, target], i) =>
+        name === "Read" ? output(fn(name, { path: target }, i))
+          : output(fn("mcp__agent-kit__" + name, { body: target ?? "", page: null }, i)),
+      ),
       answer("Done."),
     ];
-    const budget = replies.length;
+    let turn = 0;
     const result = await runOpenAI(mode, { ...configure(env), [setting]: String(budget) }, {
       fetchImpl(_url, { body }) {
-        if (replies.length === 1) assert.equal(JSON.parse(body).tool_choice, "none");
+        const request = JSON.parse(body);
+        const [lastTool, target] = calls[turn++ - 1] ?? [];
+        if (lastTool === "Read") {
+          assert.equal(toolOutput(request).text, `Fixture guidance for ${target}.\n`);
+        }
+        if (turn === budget) assert.equal(request.tool_choice, "none");
         return replies.shift();
       },
       spawnImpl: stubMcp(t, names, undefined, { mode }),

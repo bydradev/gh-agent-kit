@@ -65,8 +65,8 @@ const KIT_PREFIX = {
 };
 // OpenAI permits one tool call per turn and reserves the last turn for an answer.
 const MIN_TURNS = {
-  review: 3, // PR, report, answer
-  triage: 5, // issue, comments, one label operation, comment, answer
+  review: 15, // skill, three base reads, nine PR and commit reads, report, answer
+  triage: 9, // skill, issue, comments, AGENTS.md, three label operations, comment, answer
   scan: 4, // the shared scan/verify budget must cover all three verification inputs
   verify: 4,
 };
@@ -80,6 +80,8 @@ const MCP_COMMON_ENV = [
   "PRIVATE_REPO_NAMES_FILE",
 ];
 const MCP_TRIAGE_ENV = ["TRIAGE_ISSUE", "TRIAGE_EVENT", "VOUCHED_TEXT_SHA256"];
+// Older workflows can load this runner for an individual issue.
+const LEGACY_TRIAGE_ENV = ["ELIGIBLE_ISSUES", "DISPATCH_LOG", "DISPATCH_QUEUE", "GITHUB_REF_NAME"];
 const MAX_TOOL_BYTES = 192 * 1024;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
@@ -188,17 +190,23 @@ function selectMcp(mode, env) {
     ...MCP_COMMON_ENV,
     ...(mode === "review" ? ["PR", "GITHUB_WORKSPACE", "HEAD_SHA", "BASE"] : MCP_TRIAGE_ENV),
   ];
+  const legacyEnv = mode === "triage" ? LEGACY_TRIAGE_ENV : [];
   requireCondition(
     isObject(server.env) &&
       Object.entries(server.env).every(
         ([key, value]) =>
-          allowedEnv.includes(key) && typeof value === "string" && !value.includes("\0"),
+          (allowedEnv.includes(key) || legacyEnv.includes(key)) &&
+          typeof value === "string" &&
+          !value.includes("\0"),
       ),
   );
   requireCondition(server.env.GH_TOKEN_FILE === path.join(env.RUNNER_TEMP, "gh-token"));
   requireCondition(server.env.STATE_FILE === path.join(env.RUNNER_TEMP, "agent-kit-state.json"));
   if (mode === "review") requireCondition(server.env.GITHUB_WORKSPACE === env.GITHUB_WORKSPACE);
-  return { mode: serverMode, env: server.env };
+  return {
+    mode: serverMode,
+    env: Object.fromEntries(Object.entries(server.env).filter(([key]) => allowedEnv.includes(key))),
+  };
 }
 
 function inside(root, target) {

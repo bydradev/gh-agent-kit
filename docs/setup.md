@@ -218,7 +218,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_REVIEW_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_REVIEW_MODEL` | `claude-opus-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for review |
 | `KIT_REVIEW_EFFORT` | `medium` on the default Anthropic model, `high` on Go, `high` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_REVIEW_MAX_TURNS` | `80` | 3 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The reviewer's turn limit. |
+| `KIT_REVIEW_MAX_TURNS` | `80` | 15 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The reviewer's turn limit. |
 | `KIT_REVIEW_TIMEOUT_MINUTES` | `30` | 1 to 360 | The review job's time limit (GitHub-hosted jobs stop at 6 hours); set as a repository variable, it lets the review job read the settings itself, without the settings job |
 | `KIT_REVIEW_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not reviewed |
 | `KIT_REVIEW_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
@@ -235,7 +235,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_TRIAGE_RUNNER` | Follows provider | `claude-code`, `opencode`, `codex` | See [valid combinations](#keys-providers-and-runners) |
 | `KIT_TRIAGE_MODEL` | `claude-sonnet-5-6` on Anthropic, `deepseek-v4.1-flash` on Go, `gpt-6.2-sol` on OpenAI | A `claude-` model, Go model ID or [OpenAI model ID](#hosted-openai) respectively | Model for individual triage runs |
 | `KIT_TRIAGE_EFFORT` | `high` on the default Anthropic model, `high` on Go, `medium` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
-| `KIT_TRIAGE_MAX_TURNS` | `40` | 5 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The triage turn limit |
+| `KIT_TRIAGE_MAX_TURNS` | `40` | 9 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The triage turn limit |
 | `KIT_TRIAGE_TIMEOUT_MINUTES` | `15` | 1 to 360 | The triage job's time limit; set as a repository variable, it lets the triage job read the settings itself, without the settings job |
 
 For hosted review and triage, a different Claude model uses its CLI
@@ -329,11 +329,13 @@ A rejected selection fails without changing models. For
 recognized model, effort or capability errors, the runner identifies the
 setting to check without printing the API error text. Each turn allows a
 single tool request, except the last turn, which can only answer. Review
-requires at least three turns to read the PR, post the report and answer.
+requires at least 15 turns to read the skill, base instructions, PR
+context and commit history, then post the report and answer.
 Scan and verification use at least four turns so verification can read the
 file list, diff and candidates, then answer. Single-issue triage requires at
-least five turns to read the issue and comments, change a label, post a
-comment and answer. Additional reads and actions can require more turns.
+least nine turns to read the skill, issue, comments and repository
+instructions, make three label changes, post a comment and answer.
+Additional reads and actions can require more turns.
 The runner accepts up to 8 MiB per text file,
 16 MiB per API request and 2 MiB per API response. A scan that cannot read
 all its inputs within those limits fails.
@@ -1732,7 +1734,10 @@ comes base64-encoded in the API's JSON answer and is decoded locally,
 because `gh`'s output of the raw media type was not the file byte for
 byte (the same check). The command then
 fetches the base and the default branch itself, with the protections
-below, and compares itself with the default branch. The lines are chained so that when one fails the rest do not run:
+below, and compares itself with the default branch. Set up Git
+authentication and any required SSH host trust before launching the scan,
+since its fetch runs without terminal prompts. The lines are chained so
+that when one fails the rest do not run:
 `node` on an empty file exits 0, which reads as no findings for the scan
 and as posted for `post`. The command must be on the default branch: when
 the API has no such file there, there is no local scan of that pull
@@ -1816,9 +1821,14 @@ outside its `.git` directory, or reads one there: the head's checkout
 writes that file, and it could set what the fetch runs. A name counts by
 where it is written, so a link in the working tree to a file in `.git`
 is refused too. Other programs the user's own configuration names, such
-as `core.sshCommand` or a credential helper, run as on any fetch of the
-user's: the command does not check where they are. The CLI's version
-check runs in the scan's own home, not in the checkout. Before it runs
+as `core.sshCommand` or a credential helper, still run during the fetch.
+The command does not check where they are. The fetch runs without a
+controlling terminal on macOS and Linux so the scanner can stop Git and
+its transport helpers together. Use an SSH agent with the key loaded or
+a Git credential helper with credentials already available. If the
+remote's SSH host key needs verification, verify it and establish trust
+with a manual `git fetch origin` before launching the scan. The CLI's
+version check runs in the scan's own home, not in the checkout. Before it runs
 any program, the command rules out the directory
 it runs in and the checkout around it, found on the disk alone: the
 nearest directory above holding `.git` and, when that `.git` is a file (a

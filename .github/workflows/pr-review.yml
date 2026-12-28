@@ -412,7 +412,7 @@ jobs:
           fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
           min_turns=1
-          if [ "$provider" = openai ]; then min_turns=3; fi
+          if [ "$provider" = openai ]; then min_turns=15; fi
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500 "$min_turns"
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
@@ -993,7 +993,7 @@ jobs:
           fi
           effort KIT_REVIEW_EFFORT "${EFFORT:-$default_effort}"
           min_turns=1
-          if [ "$provider" = openai ]; then min_turns=3; fi
+          if [ "$provider" = openai ]; then min_turns=15; fi
           number KIT_REVIEW_MAX_TURNS "$MAX_TURNS" 80 500 "$min_turns"
           # The review job's timeout-minutes; a value outside 1 to 360
           # (GitHub-hosted jobs stop at 6 hours) fails here, before it starts.
