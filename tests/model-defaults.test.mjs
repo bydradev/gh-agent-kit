@@ -64,7 +64,12 @@ for (const [phase, file, prefix] of workflows) {
         ["MODEL", overrides.MODEL ?? defaults.model],
         ["EFFORT", overrides.EFFORT ?? customModelEffort ?? defaults.effort ?? ""],
       ]) {
-        assert.ok(lines.includes(`${prefix}_${setting}=${value}`), result);
+        const assignment = `${prefix}_${setting}=`;
+        assert.deepEqual(
+          lines.filter((line) => line.startsWith(assignment)),
+          [assignment + value],
+          result,
+        );
       }
     }
   });

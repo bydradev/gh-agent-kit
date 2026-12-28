@@ -40,9 +40,10 @@ symlinked `.claude` or `.claude/skills` or when either is a file, and
 nothing over a name the target already uses: a symlink or file the target
 put there stays, and only the kit's own symlink is removed when a skill is
 dropped. Run it again from a clone checked out at a newer release to update
-([Updates](#updates)); it replaces the kit's files
-and nothing else, and prints the diff of what changed. Commit the result on a
-branch and open a pull request, as you would for any change.
+([Updates](#updates)). The installer updates the kit's files and prints
+the diff. An existing [local pre-PR launcher](#local-pre-pr-review-and-scan)
+must match the kit's copy. Commit the result on a branch and open a pull
+request, as you would for any change.
 
 To see whether a target is behind without changing it:
 
@@ -750,12 +751,10 @@ tab.
 
 ## Local pre-PR review and scan
 
-Before upgrading, preserve any unrelated file or local edits at
-`.github/scripts/review-local.mjs`. The installer replaces a differing
-copy only if the previous verified install managed it and its bytes
-match the launcher at that recorded kit commit. Otherwise it stops
-before writing. If a shallow kit clone lacks that commit, fetch trusted
-kit history and verify the recorded ref before retrying.
+The installer creates `.github/scripts/review-local.mjs` when missing and
+accepts an identical file. A differing file stops the install even when
+the lock lists it as managed. Inspect the file, save it aside and retry.
+Upgrades normally update the implementation in `codex-review-local.mjs`.
 
 Use `.github/scripts/review-local.mjs` with its sibling
 `.github/scripts/codex-review-local.mjs`. Extract both from the same
@@ -2422,6 +2421,9 @@ pins back, and Dependabot proposes any newer one again. The kit's own
 Dependabot keeps each release's pins current.
 
 ## The pinned CLI
+
+Keep the `.github/scripts/review-local.mjs` launcher byte-for-byte stable
+across releases. Make implementation changes in `codex-review-local.mjs`.
 
 The provider, model and effort defaults come from
 [`scripts/model-defaults.mjs`](../scripts/model-defaults.mjs). After editing

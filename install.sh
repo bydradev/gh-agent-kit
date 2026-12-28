@@ -117,50 +117,8 @@ is_seed() { local p; for p in "${seeds[@]+"${seeds[@]}"}"; do [ "$p" = "$1" ] &&
 # chmod takes no "--": BSD chmod (macOS) reads one after the mode as a file
 # name, and the temporary file's path is absolute, so it never starts with -.
 review_launcher=.github/scripts/review-local.mjs
-replace_review_launcher=0
-matches_previous_launcher() {
-  [ -f "$1" ] && [ ! -L "$1" ] \
-    && git -C "$kit" cat-file blob "$old_ref:$review_launcher" 2>/dev/null | cmp -s -- - "$1"
-}
-publish_review_launcher() {
-  local tmp=$1 staging=$2 destination=$3 directory previous="" problem=""
-  directory=$(dirname "$destination")
-  if [ "$replace_review_launcher" -eq 1 ]; then
-    mkdir -- "$staging/previous"
-    # Claim the old path by moving it into staging before checking its bytes.
-    # Any file subsequently created at the target path belongs to someone else.
-    if mv -- "$destination" "$staging/previous"; then
-      previous="$staging/previous/${destination##*/}"
-    fi
-    if [ -z "$previous" ] || ! matches_previous_launcher "$previous"; then
-      problem="$destination changed during installation; save the existing file aside before retrying"
-    fi
-  fi
-  # Link using the final basename and parent directory so an existing entry
-  # at that basename, including a directory, can never be overwritten.
-  if [ -z "$problem" ] && ! ln -- "$tmp" "$directory"; then
-    problem="could not create $destination without overwriting it; save any existing file aside before retrying"
-  fi
-  rm -f -- "$tmp"
-  if [ -n "$previous" ]; then
-    # On failure restore the displaced entry only if its old name is free.
-    # Link a symlink itself, without following it; a directory stays staged.
-    if [ -n "$problem" ] && ! ln -P -- "$previous" "$directory"; then
-      echo "error: $problem" >&2
-      echo "The displaced entry was preserved at $previous; recover it from there before retrying." >&2
-      exit 2
-    fi
-    rm -f -- "$previous"
-  fi
-  [ "$replace_review_launcher" -eq 0 ] || rmdir -- "$staging/previous"
-  rmdir -- "$staging"
-  if [ -n "$problem" ]; then
-    echo "error: $problem" >&2
-    exit 2
-  fi
-}
 put() {
-  local tmp staging="" destination="$target/$1"
+  local tmp staging="" link_status=0 destination="$target/$1"
   [ "$check" -eq 0 ] || return 0
   if [ "$1" = "$review_launcher" ]; then
     staging=$(mktemp -d -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
@@ -174,7 +132,15 @@ put() {
     exit 1
   fi
   if [ -n "$staging" ]; then
-    publish_review_launcher "$tmp" "$staging" "$destination"
+    # Use the final basename so even a directory at the destination
+    # makes the link fail rather than accepting the file inside it.
+    ln -- "$tmp" "$(dirname "$destination")" || link_status=$?
+    rm -f -- "$tmp"
+    rmdir -- "$staging"
+    if [ "$link_status" -ne 0 ]; then
+      echo "error: could not create $destination without overwriting it; save any existing file aside before retrying" >&2
+      exit 2
+    fi
   else
     mv -f -- "$tmp" "$destination"
   fi
@@ -219,8 +185,6 @@ if [ -e "$lock" ] && [ ! -f "$lock" ]; then
 fi
 previous=()
 previous_seeds=""
-old_ref=""
-have_old_manifest=0
 lock_forms=""
 if [ -f "$lock" ]; then
   old_ref=$(sed -n 's/^  "ref": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$lock" | head -n 1)
@@ -228,7 +192,6 @@ if [ -f "$lock" ]; then
   if [ -n "$old_ref" ] && git -C "$kit" merge-base --is-ancestor "$old_ref" HEAD 2>/dev/null \
     && git -C "$kit" cat-file -e "$old_ref:kit-manifest.txt" 2>/dev/null; then
     old_manifest=$(git -C "$kit" show "$old_ref:kit-manifest.txt" | sed -n '/^#/d; /^$/d; p')
-    have_old_manifest=1
     previous_seeds=$(printf '%s\n' "$old_manifest" | sed -n 's/^seed //p')
     old_manifest=$(printf '%s\n' "$old_manifest" | sed 's/^seed //')
   else
@@ -337,27 +300,14 @@ for p in "${paths[@]}"; do
     echo "error: $target/$p exists and is not a regular file; move it aside" >&2
     exit 2
   fi
-  # The new launcher can collide with a repository's own script. Use the
-  # validated previous ownership and contents before replacing a differing copy.
   if [ "$p" != "$review_launcher" ] || is_seed "$p"; then
     continue
   fi
   install_launcher_first=1
+  # The stable launcher can share a path with a repository's own script.
   if [ -f "$target/$p" ] && ! cmp -s -- "$kit/$p" "$target/$p"; then
-    if ! printf '%s\n' "${previous[@]+"${previous[@]}"}" | grep -qxF -- "$p" \
-      || printf '%s\n' "$previous_seeds" | grep -qxF -- "$p"; then
-      if [ -n "$old_ref" ] && [ "$have_old_manifest" -eq 0 ]; then
-        echo "error: cannot verify ownership of $target/$p; fetch trusted kit history including the recorded ref $old_ref and retry" >&2
-        echo "If ownership still cannot be verified, check the kit revision and preserve the existing file before proceeding." >&2
-      else
-        echo "error: $target/$p differs from the kit's copy and is not managed by the previous install; move it aside" >&2
-      fi
-      exit 2
-    elif ! matches_previous_launcher "$target/$p"; then
-      echo "error: $target/$p cannot be verified against the previous kit revision $old_ref; save the existing file aside before retrying" >&2
-      exit 2
-    fi
-    replace_review_launcher=1
+    echo "error: $target/$p differs from the kit's copy; move it aside to preserve it before retrying" >&2
+    exit 2
   fi
 done
 for p in "${prune[@]+"${prune[@]}"}"; do

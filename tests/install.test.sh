@@ -374,8 +374,8 @@ printf 'Edited.\n' > "$t/$review_launcher"
 snapshot "$t" > "$work/before"
 for run in check_mode install; do
   check test "$("$run" "$t"; echo $?)" = 2
-  check contains "$work/out" "$review_launcher cannot be verified against the previous kit revision $head"
-  check contains "$work/out" "save the existing file aside before retrying"
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
   snapshot "$t" > "$work/after"
   check cmp -s "$work/before" "$work/after"
 done
@@ -556,39 +556,43 @@ rm -f "$kit/kit-manifest.txt.bak"
 git -C "$kit" commit -q -am "drop a file and a seed"
 dropped=$(git -C "$kit" rev-parse HEAD)
 
-it "an upgrade replaces an unchanged launcher from the previous kit revision"
+it "an engine upgrade leaves the launcher in place even when a writer has it open"
 new_target
-git -C "$kit" checkout -q -b review-launcher-upgrade "$head"
+git -C "$kit" checkout -q -b review-engine-upgrade "$head"
 check install "$t"
-printf '\n// Updated review launcher.\n' >> "$kit/$review_launcher"
-git -C "$kit" commit -q -m "update the review launcher" -- "$review_launcher"
+review_engine=.github/scripts/codex-review-local.mjs
+printf '\n// Updated review engine.\n' >> "$kit/$review_engine"
+git -C "$kit" commit -q -m "update the review engine" -- "$review_engine"
 snapshot "$t" > "$work/before"
 check test "$(check_mode "$t"; echo $?)" = 1
-check contains "$work/out" "updated    $review_launcher"
+check contains "$work/out" "updated    $review_engine"
+check contains "$work/out" "unchanged  $review_launcher"
 snapshot "$t" > "$work/after"
 check cmp -s "$work/before" "$work/after"
+exec 8>> "$t/$review_launcher"
 check install "$t"
-check contains "$work/out" "updated    $review_launcher"
+check contains "$work/out" "updated    $review_engine"
+check cmp -s "$kit/$review_engine" "$t/$review_engine"
 check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
+printf '\n// Written through the open launcher.\n' >&8
+exec 8>&-
+check contains "$t/$review_launcher" "// Written through the open launcher."
 
-it "an upgrade preserves a managed launcher edited after preflight without changing other files"
+it "an upgrade refuses to replace the launcher when a later kit revision changes it"
 new_target
-git -C "$kit" checkout -q "$head"
 check install "$t"
-printf 'Edited managed workflow.\n' > "$t/.github/workflows/pr-review.yml"
-rm -- "$t/.github/workflows/security-scan.yml"
-cp "$t/$review_launcher" "$work/previous-launcher"
-printf 'Local review command.\n' > "$t/$review_launcher"
-snapshot "$t" without-times > "$work/expected"
-cp "$work/previous-launcher" "$t/$review_launcher"
-git -C "$kit" checkout -q review-launcher-upgrade
-check test "$(with_racing_launcher; echo $?)" = 2
-check contains "$work/out" "$t/$review_launcher changed during installation"
-check contains "$work/out" "save the existing file aside before retrying"
-snapshot "$t" without-times > "$work/after"
-check cmp -s "$work/expected" "$work/after"
+printf '\n// Changed review launcher.\n' >> "$kit/$review_launcher"
+git -C "$kit" commit -q -m "change the review launcher" -- "$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
 
-it "an upgrade with missing kit history tells the operator how to verify review launcher ownership"
+it "an upgrade also preserves a differing launcher when kit history is missing"
 new_target
 git -C "$kit" checkout -q "$head"
 check install "$t"
@@ -598,9 +602,9 @@ git clone -q --depth 1 --branch dropped "file://$kit" "$shallow_kit"
 snapshot "$t" > "$work/before"
 for run in check_mode install; do
   check test "$(kit="$shallow_kit"; "$run" "$t"; echo $?)" = 2
-  check contains "$work/out" "cannot verify ownership of $t/$review_launcher"
-  check contains "$work/out" "fetch trusted kit history including the recorded ref $head and retry"
-  check test -z "$(grep -F 'move it aside' "$work/out")"
+  check contains "$work/out" "the lock's kit ref $head is not in the history"
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+  check contains "$work/out" "move it aside to preserve it before retrying"
   snapshot "$t" > "$work/after"
   check cmp -s "$work/before" "$work/after"
 done
