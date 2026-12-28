@@ -539,61 +539,62 @@ for (const provider of nativeProviders) {
     for (const launcher of [neutralScript, script]) {
       const result = run("review", { ...options, launcher });
       assert.equal(result.status, 0, result.stderr);
-      assertSelection(result, invocation(), modelDefaults.review[provider]);
-    }
-    assert.match(invocation().input, /BASE_REVIEW_RULE/);
-    assert.match(invocation().input, /BASE_CUSTOM_RULE/);
-    assert.match(invocation().input, /\+export const value = 2;/);
-    assert.match(invocation().input, /Return only one JSON object matching this schema/);
-    assert.doesNotMatch(invocation().input, /UNCOMMITTED_FIXTURE/);
-    const { cwd, args, env: child } = invocation();
-    assert.notEqual(cwd, repo);
-    assert.ok(cwd.startsWith(child.HOME + "/"));
-    assert.equal(existsSync(cwd), false, "private scratch is removed after success");
-    assert.equal(child.NODE_OPTIONS, undefined);
-    assert.equal(child.CODEX_API_KEY, undefined);
-    assert.equal(child.OPENAI_API_KEY, undefined);
-    assert.equal(child.GH_TOKEN, undefined);
-    assert.equal(child.ANTHROPIC_AUTH_TOKEN, undefined);
-    assert.equal(child.ANTHROPIC_BASE_URL, undefined);
-    assert.equal(child.OPENCODE_API_KEY, undefined);
-    assert.equal(child.OPENCODE_SERVER, undefined);
-    for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"]) {
-      assert.ok(!versionEnv().includes(name));
-    }
-    assert.ok(args.every((arg) => !arg.includes("export const")));
-    if (runner === "claude-code") {
-      assert.equal(child.ANTHROPIC_API_KEY, env[key]);
-      assert.ok(child.CLAUDE_CONFIG_DIR.startsWith(child.HOME + "/"));
-      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, undefined);
-      assert.equal(child.OPENCODE_CONFIG_CONTENT, undefined);
-      for (const flag of [
-        "--bare",
-        "--restricted",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-      ]) {
-        assert.ok(args.includes(flag));
+      const call = invocation();
+      assertSelection(result, call, modelDefaults.review[provider]);
+      const { input, cwd, args, env: child } = call;
+      assert.match(input, /BASE_REVIEW_RULE/);
+      assert.match(input, /BASE_CUSTOM_RULE/);
+      assert.match(input, /\+export const value = 2;/);
+      assert.match(input, /Return only one JSON object matching this schema/);
+      assert.doesNotMatch(input, /UNCOMMITTED_FIXTURE/);
+      assert.notEqual(cwd, repo);
+      assert.ok(cwd.startsWith(child.HOME + "/"));
+      assert.equal(existsSync(cwd), false, "private scratch is removed after success");
+      assert.equal(child.NODE_OPTIONS, undefined);
+      assert.equal(child.CODEX_API_KEY, undefined);
+      assert.equal(child.OPENAI_API_KEY, undefined);
+      assert.equal(child.GH_TOKEN, undefined);
+      assert.equal(child.ANTHROPIC_AUTH_TOKEN, undefined);
+      assert.equal(child.ANTHROPIC_BASE_URL, undefined);
+      assert.equal(child.OPENCODE_API_KEY, undefined);
+      assert.equal(child.OPENCODE_SERVER, undefined);
+      for (const name of ["ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "AGENT_KIT_OPENCODE_API_KEY"]) {
+        assert.ok(!versionEnv().includes(name));
       }
-      assert.equal(args[args.indexOf("--tools") + 1], "");
-      assert.equal(args[args.indexOf("--disallowedTools") + 1], "*");
-      assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
-    } else {
-      assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, env[key]);
-      assert.equal(child.ANTHROPIC_API_KEY, undefined);
-      assert.equal(child.CLAUDE_CONFIG_DIR, undefined);
-      assert.equal(child.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
-      assert.equal(child.OPENCODE_DISABLE_CLAUDE_CODE, "1");
-      assert.ok(child.XDG_DATA_HOME.startsWith(child.HOME + "/"));
-      assert.ok(args.includes("--standalone"));
-      const config = JSON.parse(child.OPENCODE_CONFIG_CONTENT);
-      assert.deepEqual(config.enabled_providers, ["opencode-go"]);
-      assert.deepEqual(config.plugins, []);
-      assert.deepEqual(config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
-      assert.equal(
-        config.providers["opencode-go"].settings.apiKey,
-        "{env:AGENT_KIT_OPENCODE_API_KEY}",
-      );
+      assert.ok(args.every((arg) => !arg.includes("export const")));
+      if (runner === "claude-code") {
+        assert.equal(child.ANTHROPIC_API_KEY, env[key]);
+        assert.ok(child.CLAUDE_CONFIG_DIR.startsWith(child.HOME + "/"));
+        assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, undefined);
+        assert.equal(child.OPENCODE_CONFIG_CONTENT, undefined);
+        for (const flag of [
+          "--bare",
+          "--restricted",
+          "--strict-mcp-config",
+          "--no-session-persistence",
+        ]) {
+          assert.ok(args.includes(flag));
+        }
+        assert.equal(args[args.indexOf("--tools") + 1], "");
+        assert.equal(args[args.indexOf("--disallowedTools") + 1], "*");
+        assert.equal(args[args.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
+      } else {
+        assert.equal(child.AGENT_KIT_OPENCODE_API_KEY, env[key]);
+        assert.equal(child.ANTHROPIC_API_KEY, undefined);
+        assert.equal(child.CLAUDE_CONFIG_DIR, undefined);
+        assert.equal(child.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+        assert.equal(child.OPENCODE_DISABLE_CLAUDE_CODE, "1");
+        assert.ok(child.XDG_DATA_HOME.startsWith(child.HOME + "/"));
+        assert.ok(args.includes("--standalone"));
+        const config = JSON.parse(child.OPENCODE_CONFIG_CONTENT);
+        assert.deepEqual(config.enabled_providers, ["opencode-go"]);
+        assert.deepEqual(config.plugins, []);
+        assert.deepEqual(config.permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+        assert.equal(
+          config.providers["opencode-go"].settings.apiKey,
+          "{env:AGENT_KIT_OPENCODE_API_KEY}",
+        );
+      }
     }
 
     const override = run("review", {

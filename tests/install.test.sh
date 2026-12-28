@@ -509,6 +509,23 @@ rm -f "$kit/kit-manifest.txt.bak"
 git -C "$kit" commit -q -am "drop a file and a seed"
 dropped=$(git -C "$kit" rev-parse HEAD)
 
+it "an upgrade with missing kit history tells the operator how to verify review launcher ownership"
+new_target
+git -C "$kit" checkout -q "$head"
+check install "$t"
+printf 'Edited.\n' > "$t/$review_launcher"
+shallow_kit="$work/shallow-review-kit"
+git clone -q --depth 1 --branch dropped "file://$kit" "$shallow_kit"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$(kit="$shallow_kit"; "$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "cannot verify ownership of $t/$review_launcher"
+  check contains "$work/out" "fetch trusted kit history including the recorded ref $head and retry"
+  check test -z "$(grep -F 'move it aside' "$work/out")"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
+
 it "an update removes a file the kit dropped and keeps a dropped seed"
 new_target
 git -C "$kit" checkout -q "$head"

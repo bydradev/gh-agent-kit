@@ -166,6 +166,8 @@ if [ -e "$lock" ] && [ ! -f "$lock" ]; then
 fi
 previous=()
 previous_seeds=""
+old_ref=""
+have_old_manifest=0
 lock_forms=""
 if [ -f "$lock" ]; then
   old_ref=$(sed -n 's/^  "ref": "\([0-9a-f]\{40\}\)",\{0,1\}$/\1/p' "$lock" | head -n 1)
@@ -173,6 +175,7 @@ if [ -f "$lock" ]; then
   if [ -n "$old_ref" ] && git -C "$kit" merge-base --is-ancestor "$old_ref" HEAD 2>/dev/null \
     && git -C "$kit" cat-file -e "$old_ref:kit-manifest.txt" 2>/dev/null; then
     old_manifest=$(git -C "$kit" show "$old_ref:kit-manifest.txt" | sed -n '/^#/d; /^$/d; p')
+    have_old_manifest=1
     previous_seeds=$(printf '%s\n' "$old_manifest" | sed -n 's/^seed //p')
     old_manifest=$(printf '%s\n' "$old_manifest" | sed 's/^seed //')
   else
@@ -265,7 +268,12 @@ for p in "${paths[@]}"; do
     && ! cmp -s -- "$kit/$p" "$target/$p"; then
     if ! printf '%s\n' "${previous[@]+"${previous[@]}"}" | grep -qxF -- "$p" \
       || printf '%s\n' "$previous_seeds" | grep -qxF -- "$p"; then
-      echo "error: $target/$p differs from the kit's copy and is not managed by the previous install; move it aside" >&2
+      if [ -n "$old_ref" ] && [ "$have_old_manifest" -eq 0 ]; then
+        echo "error: cannot verify ownership of $target/$p; fetch trusted kit history including the recorded ref $old_ref and retry" >&2
+        echo "If ownership still cannot be verified, check the kit revision and preserve the existing file before proceeding." >&2
+      else
+        echo "error: $target/$p differs from the kit's copy and is not managed by the previous install; move it aside" >&2
+      fi
       exit 2
     fi
   fi

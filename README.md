@@ -236,8 +236,10 @@ deny `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`,
   and OpenCode Go also need the pinned CLI for the configured runner.
   OpenAI needs Node with `path.matchesGlob`. Use Node 24 or later.
 - For [local pre-PR review and scan](docs/setup.md#local-pre-pr-review-and-scan),
-  use Node, Git 2.45 or later and the authenticated CLI for the selected
-  runner. Claude Code is the default. Both checks run without `gh`.
+  use Node, Git 2.45 or later and the selected CLI. Claude Code (the
+  default) needs `ANTHROPIC_API_KEY` and, on Linux, `bubblewrap` and `socat`.
+  OpenCode Go needs `OPENCODE_API_KEY`. Codex uses a saved sign-in or
+  `CODEX_API_KEY`. Both checks run without `gh`.
 
 ## Documentation
 

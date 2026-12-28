@@ -798,9 +798,10 @@ CLI and model support it. OpenCode requires a Go model and checks an
 explicit effort against that model's variants. Scan verification uses
 the same runner, model and effort as the scan. Local pre-PR runs resolve
 provider, model and effort from the command-line flags and defaults
-above, independently of hosted settings. With locally available refs,
-they run without `gh` or a GitHub connection. If the selected runner or
-credential fails, the run stops with a diagnostic.
+above, independently of hosted settings. They run without `gh` or a
+GitHub connection when the refs and their Git objects are available
+locally. If the selected runner or credential fails, the run stops with
+a diagnostic.
 
 For Claude review, `review-local.mjs` uses the selected model's CLI
 effort when you override only the model with a different one.
