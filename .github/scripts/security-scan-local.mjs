@@ -543,14 +543,14 @@ function git(dir, args, { env, raw = false, ok = false, input } = {}) {
   return r.status === 0 ? (raw ? r.stdout : r.stdout.replace(/\n$/, "")) : null;
 }
 
-function checkGitResult(args, r, ok = false, hint = "") {
+function checkGitResult(args, r, ok = false) {
   if (r.error?.code === "ENOENT")
     fail("git is not on PATH outside this repository and the scan's working directory");
   if (r.status !== 0 && !ok) {
     fail(
       `git ${args.join(" ")} failed: ${String(r.stderr ?? r.error)
         .trim()
-        .slice(0, 300)}${hint}`,
+        .slice(0, 300)}`,
     );
   }
 }
@@ -612,6 +612,7 @@ function runNetwork(command, args, { cwd, env = toolEnv(), timeout, maxBuffer })
         status: reason || error ? null : status,
         stdout: reason || error ? "" : Buffer.concat(stdout).toString("utf8"),
         stderr: reason ?? error?.message ?? Buffer.concat(stderr).toString("utf8"),
+        reason,
         error,
       });
     };
@@ -658,12 +659,26 @@ async function fetchBranch(dir, branch) {
     timeout: GIT_FETCH_TIMEOUT_MS,
     maxBuffer: 1 << 30,
   });
-  const authFailure =
-    /authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied \([^\n)]*publickey|host key verification failed|remote host identification has changed/i;
-  const hint = authFailure.test(r.stderr)
-    ? ". The scan fetch runs without terminal prompts. Set up an SSH agent or Git credential helper and verify the SSH host key if needed before scanning again"
-    : "";
-  checkGitResult(args, r, false, hint);
+  if (r.status === 0) return;
+  if (r.error?.code === "ENOENT")
+    fail("git is not on PATH outside this repository and the scan's working directory");
+  const failure = "git fetch from origin failed";
+  if (r.reason === NETWORK_TIMEOUT) fail(`${failure}: ${NETWORK_TIMEOUT}`);
+  // Git and helpers can print remote URLs with embedded credentials.
+  // Classify their output privately and report only fixed diagnostics.
+  if (/host key verification failed|remote host identification has changed/i.test(r.stderr))
+    fail(
+      `${failure}: Host key verification failed. The scan fetch runs without terminal prompts. Use an SSH agent or Git credential helper and verify the SSH host key with trusted SSH tools outside the reviewed checkout before scanning again`,
+    );
+  if (
+    /authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied \([^\n)]*publickey/i.test(
+      r.stderr,
+    )
+  )
+    fail(
+      `${failure}: Authentication failed. The scan fetch runs without terminal prompts. Set up an SSH agent or Git credential helper before scanning again`,
+    );
+  fail(failure);
 }
 
 const scanGh = (args) =>

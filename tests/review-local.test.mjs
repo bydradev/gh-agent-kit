@@ -609,7 +609,10 @@ for (const [request, signal] of [
 }
 
 test("the real hosted scan fetch disables terminal prompts and diagnoses SSH host verification failure", (t) => {
-  const f = networkFixture(t, "git", { sshError: "Host key verification failed." });
+  const dummyUrl = "https://fixture:placeholder@example.com/repo";
+  const f = networkFixture(t, "git", {
+    sshError: `Host key verification failed. Transport details: ${dummyUrl}`,
+  });
   const result = spawnSync(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
     ...f.options,
     timeout: 30000,
@@ -622,7 +625,10 @@ test("the real hosted scan fetch disables terminal prompts and diagnoses SSH hos
   });
   assert.match(result.stderr, /Host key verification failed/);
   assert.match(result.stderr, /SSH agent or Git credential helper and verify the SSH host key/);
-  const scan = JSON.parse(readFileSync(f.out, "utf8"));
+  assert.doesNotMatch(result.stdout + result.stderr, /placeholder|Transport details/);
+  const saved = readFileSync(f.out, "utf8");
+  assert.doesNotMatch(saved, /placeholder|Transport details/);
+  const scan = JSON.parse(saved);
   assert.equal(scan.completed, false);
   assert.match(scan.error, /fetch runs without terminal prompts/);
   f.assertClean();

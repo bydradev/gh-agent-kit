@@ -1837,8 +1837,8 @@ The command does not check where they are. The fetch runs without a
 controlling terminal on macOS and Linux so the scanner can stop Git and
 its transport helpers together. Use an SSH agent with the key loaded or
 a Git credential helper with credentials already available. If the
-remote's SSH host key needs verification, verify it and establish trust
-with a manual `git fetch origin` before launching the scan. The CLI's
+remote's SSH host key needs verification, verify and register it before
+launching the scan using trusted SSH tools outside the reviewed checkout. The CLI's
 version check runs in the scan's own home, not in the checkout. Before it runs
 any program, the command rules out the directory
 it runs in and the checkout around it, found on the disk alone: the
