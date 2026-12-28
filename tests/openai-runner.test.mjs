@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
+import { ghCalls, gitRepo, root, stubGh } from "./helpers/server.mjs";
 
 const reviewNames =
   "inline_comment pr conversation inline reviews checks issue issue_comments comment_body files diff show log range_diff file_issue post_report".split(
@@ -573,50 +574,135 @@ test("retries a transient request without replaying a GitHub tool or logging fin
   assert.doesNotMatch(await fs.readFile(env.RESULT, "utf8"), /fixture private/);
 });
 
-for (const [mode, configure, setting, names, budget, calls] of [
-  ["review", reviewEnv, "KIT_REVIEW_MAX_TURNS", reviewNames, 15, [
-    ["Read", ".agents/skills/github-pr-review/SKILL.md"],
-    ["show", "base:AGENTS.md"],
-    ["show", "base:.agents/skills/review-guidelines/SKILL.md"],
-    ["show", "base:.agents/skills/github-pr-review/SKILL.md"],
-    ["pr"], ["conversation"], ["inline"], ["reviews"], ["checks"], ["files"], ["diff"],
-    ["log"], ["show", "commit"], ["post_report", "Report"],
-  ]],
-  ["triage", triageEnv, "KIT_TRIAGE_MAX_TURNS", triageNames, 9, [
-    ["Read", ".agents/skills/github-issue-triage/SKILL.md"],
-    ["view"], ["comments"], ["Read", "AGENTS.md"],
-    ["add_label", "feature"], ["add_label", "P2"], ["comment", "Plan"], ["add_label", "triaged"],
-  ]],
-]) {
-  test(`${mode} completes its required tool calls and finishes at the minimum budget`, async (t) => {
-    const { env, workspace } = await fixture(t);
-    for (const [name, target] of calls) {
-      if (name !== "Read") continue;
-      const file = path.join(workspace, target);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, `Fixture guidance for ${target}.\n`);
-    }
-    const replies = [
-      ...calls.map(([name, target], i) =>
-        name === "Read" ? output(fn(name, { path: target }, i))
-          : output(fn("mcp__agent-kit__" + name, { body: target ?? "", page: null }, i)),
-      ),
-      answer("Done."),
-    ];
-    let turn = 0;
-    const result = await runOpenAI(mode, { ...configure(env), [setting]: String(budget) }, {
-      fetchImpl(_url, { body }) {
-        const request = JSON.parse(body);
-        const [lastTool, target] = calls[turn++ - 1] ?? [];
+const boundaryRepo = "acme/widgets";
+const readGuidance = (file) => ["Read", { path: file, offset: null, limit: null }];
+const guidance = (file) => `Fixture guidance for ${file}.\n`;
+
+async function runBudgetFixture(mode, settings, budget, calls, gh, extraMcpEnv = {}) {
+  const config = JSON.parse(settings.MCP_CONFIG);
+  const serverEnv = config.mcpServers["agent-kit"].env;
+  Object.assign(serverEnv, extraMcpEnv, {
+    GITHUB_REPOSITORY: boundaryRepo,
+    GITHUB_RUN_ID: "1001",
+    GITHUB_RUN_ATTEMPT: "1",
+  });
+  await fs.writeFile(serverEnv.GH_TOKEN_FILE, "fixture-token", { mode: 0o600 });
+  let turn = 0;
+  const result = await runOpenAI(mode, {
+    ...settings,
+    MCP_CONFIG: JSON.stringify(config),
+    [mode === "review" ? "KIT_REVIEW_MAX_TURNS" : "KIT_TRIAGE_MAX_TURNS"]: String(budget),
+  }, {
+    signal: AbortSignal.timeout(30_000),
+    spawnImpl(executable, args, options) {
+      assert.deepEqual(args, ["/opt/agent-kit/mcp-server.mjs", mode]);
+      return spawn(executable, [path.join(root, ".github/scripts/mcp-server.mjs"), mode], {
+        ...options,
+        env: {
+          ...options.env,
+          PATH: [gh.bin, process.env.PATH].join(path.delimiter),
+          GH_STUB_RULES: gh.rulesFile,
+          GH_STUB_LOG: gh.log,
+        },
+      });
+    },
+    fetchImpl(_url, { body }) {
+      const request = JSON.parse(body);
+      if (turn > 0) {
+        const [lastTool, lastArgs] = calls[turn - 1];
+        const reply = toolOutput(request);
         if (lastTool === "Read") {
-          assert.equal(toolOutput(request).text, `Fixture guidance for ${target}.\n`);
+          assert.equal(reply.text, guidance(lastArgs.path));
+        } else {
+          assert.ok(!reply.isError, `${lastTool}: ${JSON.stringify(reply)}`);
+          assert.ok(reply.content[0].text, lastTool);
         }
-        if (turn === budget) assert.equal(request.tool_choice, "none");
-        return replies.shift();
-      },
-      spawnImpl: stubMcp(t, names, undefined, { mode }),
-    });
-    assert.equal(result.num_turns, budget);
+      }
+      if (turn === calls.length) {
+        assert.equal(request.tool_choice, "none");
+        return answer("Done.");
+      }
+      const [tool, args] = calls[turn++];
+      const name = tool === "Read" ? tool : "mcp__agent-kit__" + tool;
+      const definition = request.tools.find((entry) => entry.name === name);
+      assert.equal(definition.strict, true);
+      assert.deepEqual(Object.keys(args).sort(), definition.parameters.required.toSorted(), name);
+      return output(fn(name, args, turn));
+    },
+  });
+  assert.equal(turn, calls.length);
+  assert.equal(result.num_turns, budget);
+}
+
+test("review completes the ordinary checks and posts its report in 15 turns", async (t) => {
+  const { env, temp } = await fixture(t);
+  const { dir, git, commit } = gitRepo(t);
+  const skill = ".agents/skills/github-pr-review/SKILL.md";
+  const baseFiles = ["AGENTS.md", ".agents/skills/review-guidelines/SKILL.md", skill];
+  for (const file of baseFiles) commit(file, guidance(file), `Add ${file}`);
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  const head = commit("sample.txt", "A change to review.\n", "Update sample");
+  const pr = { number: 7, title: "Fixture PR", body: "A change to review.", state: "open",
+    user: { login: "maintainer" }, draft: false, base: { ref: "main", sha: base }, head: { sha: head } };
+  const gh = stubGh(temp, [
+    { match: "^api --method GET repos/acme/widgets/pulls/7$", stdout: pr },
+    { match: "^api --method GET repos/acme/widgets/(issues/7/comments|pulls/7/(comments|reviews))[?]", stdout: [] },
+    { match: "^api --paginate --slurp repos/acme/widgets/commits/.*/check-runs[?]", stdout: [{ check_runs: [] }] },
+    { match: "^api -X POST repos/acme/widgets/issues/7/comments ", stdout: "https://example.com/report" },
+  ]);
+  const report = "## Review R1: No blocking findings\n\nReviewed the fixture.";
+  const calls = [
+    readGuidance(skill),
+    ...baseFiles.map((file) => ["show", { ref: "origin/main", path: file, page: null }]),
+    ["pr", { page: null }],
+    ...["conversation", "inline", "reviews"].map((tool) => [tool, { start: null }]),
+    ["checks", { page: null }],
+    ["files", { page: null }],
+    ["diff", { path: "sample.txt", page: null }],
+    ["log", { range: "origin/main..HEAD", page: null }],
+    ["show", { ref: head, path: null, page: null }],
+    ["post_report", { body: report }],
+  ];
+  await runBudgetFixture("review", reviewEnv({ ...env, GITHUB_WORKSPACE: dir }), 15, calls, gh,
+    { PR: "7", BASE: "main", HEAD_SHA: head });
+  const writes = ghCalls(gh).filter(({ args }) => args.includes("POST"));
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].stdin.startsWith(report + "\n\n"));
+  assert.ok(writes[0].stdin.includes(`Head reviewed: ${head}`));
+});
+
+for (const [initialLabels, budget] of [[[], 9], [["needs-triage"], 10]]) {
+  test(`triage finishes in ${budget} turns with initial labels ${JSON.stringify(initialLabels)}`, async (t) => {
+    const { env, workspace, temp } = await fixture(t);
+    const skill = ".agents/skills/github-issue-triage/SKILL.md";
+    for (const file of [skill, "AGENTS.md"]) {
+      const target = path.join(workspace, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, guidance(file));
+    }
+    const issue = { number: 8, title: "Fixture issue", body: "A change to plan.", state: "open",
+      user: { login: "maintainer", type: "User" }, labels: initialLabels.map((name) => ({ name })) };
+    const gh = stubGh(temp, [
+      { match: "^api --method GET repos/acme/widgets/issues/8$", stdout: issue },
+      { match: "^api --method GET repos/acme/widgets/issues/8/comments[?]", stdout: [] },
+      { match: "^issue edit 8 --repo acme/widgets --(add|remove)-label " },
+      { match: "^api -X POST repos/acme/widgets/issues/8/comments ", stdout: "https://example.com/plan" },
+    ]);
+    const plan = "## Triage\n\nPlan the fixture change.";
+    const calls = [
+      readGuidance(skill), ["view", { page: null }], ["comments", { start: null }], readGuidance("AGENTS.md"),
+      ["add_label", { label: "feature" }], ["add_label", { label: "P2" }], ["comment", { body: plan }],
+      ["add_label", { label: "triaged" }],
+      ...initialLabels.map((label) => ["remove_label", { label }]),
+    ];
+    await runBudgetFixture("triage", triageEnv(env), budget, calls, gh);
+    const writes = ghCalls(gh).filter(({ args }) => args[0] === "issue" || args.includes("POST"));
+    assert.deepEqual(writes.map(({ args }) => args[0] === "issue" ? args.slice(-2) : "comment"), [
+      ["--add-label", "feature"], ["--add-label", "P2"], "comment", ["--add-label", "triaged"],
+      ...initialLabels.map((label) => ["--remove-label", label]),
+    ]);
+    assert.ok(writes[2].stdin.startsWith(plan + "\n\n"));
   });
 }
 

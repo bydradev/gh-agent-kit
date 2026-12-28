@@ -332,12 +332,14 @@ single tool request, except the last turn, which can only answer. Review
 requires at least 15 turns to read the skill, base instructions, PR
 context and commit history, then post the report and answer.
 Scan and verification use at least four turns so verification can read the
-file list, diff and candidates, then answer. Single-issue triage requires at
-least nine turns to read the skill, issue, comments and repository
-instructions, make three label changes, post a comment and answer.
-These minimums cover the operations listed above. Reading linked issues,
-inspecting affected code or paging through longer results can require more
-turns. Keep the default budgets of 80 for review and 40 for triage.
+file list, diff and candidates, then answer. Nine turns is the triage
+settings floor. An unlabelled, plan-ready issue needs at least those nine
+turns to read the skill, issue, comments and repository instructions, add
+type, priority and `triaged` labels, post the plan and answer. The same
+issue with `needs-triage` already applied needs ten turns to also remove
+that label. Inspecting affected code, reading linked issues or paging
+through longer results can require more turns. Keep the default budgets
+of 80 for review and 40 for triage.
 The runner accepts up to 8 MiB per text file,
 16 MiB per API request and 2 MiB per API response. A scan that cannot read
 all its inputs within those limits fails.

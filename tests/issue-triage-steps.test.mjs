@@ -107,7 +107,7 @@ const ago = (days) => new Date(Date.now() - days * DAY).toISOString().replace(/\
 
 // The sweep's issue listing and per-issue revalidation, followed by the
 // handoff to the job that owns the dispatch token.
-function sweep(t, issues, { comments = {}, live = {}, failures = [] } = {}) {
+function sweep(t, issues, { comments = {}, live = {}, permissions = {}, failures = [] } = {}) {
   const dir = tempDir(t);
   const issue = ({ number, login = "maint", type = "User", labels = [], updated = ago(1), pr, state = "open" }) => ({
     number,
@@ -130,6 +130,10 @@ function sweep(t, issues, { comments = {}, live = {}, failures = [] } = {}) {
     ...Object.entries(comments).map(([number, list]) => ({
       match: `^api --paginate repos/acme/widgets/issues/${number}/comments --jq`,
       json: list,
+    })),
+    ...Object.entries(permissions).map(([login, response]) => ({
+      match: `^api --method GET repos/acme/widgets/collaborators/${login}/permission --jq`,
+      ...response,
     })),
     { match: "^api --method GET repos/acme/widgets/collaborators/maint/permission --jq", json: { permission: "write" } },
   ]);
@@ -244,6 +248,46 @@ test("revalidation skips closed, claimed, triaged, bot-authored and pull-request
   assert.equal(r.queue, "6\n");
   assert.equal(r.handedOff, "6 ");
   for (let i = 1; i <= 5; i++) assert.ok(r.stdout.includes(`not dispatched: #${i} `));
+});
+
+test("the sweep skips read-only authors and permission lookups that return 404", (t) => {
+  const r = sweep(t, [
+    { number: 1 },
+    { number: 2, login: "reader", labels: ["needs-triage"] },
+    { number: 3, login: "missing", labels: ["needs-triage"] },
+    { number: 4 },
+  ], {
+    permissions: {
+      reader: { json: { permission: "read" } },
+      missing: { status: 1, stderr: "gh: Not Found (HTTP 404)\n" },
+    },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stderr, "");
+  assert.equal(r.eligible, "1\n2\n3\n4\n");
+  assert.equal(r.log, "1\n2\n3\n4\n");
+  assert.equal(r.queue, "1\n4\n");
+  assert.equal(r.handedOff, "1 4 ");
+  assert.match(r.stdout, /^not dispatched: #2 author lacks write access$/m);
+  assert.match(r.stdout, /^not dispatched: #3 author lacks write access$/m);
+});
+
+test("the sweep fails on a permission error other than 404 and hands off only previously validated issues", (t) => {
+  const error = "gh: Bad Gateway (HTTP 502)\n";
+  const r = sweep(t, [
+    { number: 1 },
+    { number: 2, login: "unavailable", labels: ["needs-triage"] },
+    { number: 3 },
+  ], {
+    permissions: { unavailable: { status: 1, stderr: error } },
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.stderr, error);
+  assert.equal(r.eligible, "1\n2\n3\n");
+  assert.equal(r.log, "1\n");
+  assert.equal(r.queue, "1\n");
+  assert.equal(r.handedOff, "1 ");
+  assert.equal(r.calls.at(-1), "api --method GET repos/acme/widgets/collaborators/unavailable/permission --jq .permission");
 });
 
 test("a stale in-progress issue already warned by the bot is not dispatched again", (t) => {
