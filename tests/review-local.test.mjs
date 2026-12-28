@@ -42,7 +42,10 @@ writeFileSync(process.env.SCAN_LOG, JSON.stringify({
 if (process.env.SCAN_STATUS === "wait") {
   process.on("SIGTERM", () => process.exit(3));
   // Even a broken launcher must not leave a test worker running.
-  setTimeout(() => process.exit(98), 15000);
+  setTimeout(() => {
+    writeFileSync(process.env.SCAN_LOG + ".expired", "");
+    process.exit(98);
+  }, 15000);
 } else if (process.env.SCAN_STATUS === "signal") {
   process.kill(process.pid, "SIGTERM");
 } else {
@@ -125,7 +128,10 @@ if (scenario.stall === (discovery ? "discovery" : "download")) {
   writeFileSync(marker + ".tmp", String(process.pid));
   renameSync(marker + ".tmp", marker);
   // Even a broken launcher must not leave a test worker running.
-  setTimeout(() => process.exit(98), 15000);
+  setTimeout(() => {
+    writeFileSync(marker + ".expired", "");
+    process.exit(98);
+  }, 15000);
 } else {
   const response = discovery
     ? scenario.metadata ?? ${JSON.stringify(metadata(scenario.file))}
@@ -367,7 +373,7 @@ test("hosted mode times out and removes a stalled GitHub API process", async (t)
     ["download", 2],
   ]) {
     await t.test(phase, (t) => {
-      const { work, run, calls, assertClean, scanLog } = fixture(t, { stall: phase });
+      const { work, run, calls, assertClean, scanLog, stalledPid } = fixture(t, { stall: phase });
       const localWrapper = join(dirname(work), "review-local.mjs");
       const localEngine = join(dirname(work), "codex-review-local.mjs");
       writeFileSync(localWrapper, readFileSync(wrapper));
@@ -379,6 +385,7 @@ test("hosted mode times out and removes a stalled GitHub API process", async (t)
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
       assert.equal(result.status, 3, result.stderr);
       assert.match(result.stderr, /request timed out/);
+      assert.equal(existsSync(stalledPid + ".expired"), false);
       assert.equal(existsSync(scanLog), false);
       assertClean();
     });
@@ -425,6 +432,7 @@ test(
     assert.match(String(ready[0]), /synthetic scanner stdout/);
     child.kill("SIGTERM");
     assert.deepEqual(await closed, [3, null]);
+    assert.equal(existsSync(scanLog + ".expired"), false);
     assertClean();
   },
 );
@@ -457,6 +465,7 @@ for (const [phase, count] of [
         child.kill("SIGINT");
         assert.deepEqual(await closePromptly(closed), [130, null]);
         assert.equal(signalProcess(pid, 0), false);
+        assert.equal(existsSync(stalledPid + ".expired"), false);
         assert.equal(existsSync(scanLog), false);
         assert.equal(calls().length, count);
         assertClean();
@@ -501,7 +510,10 @@ writeFileSync(marker + ".tmp", JSON.stringify({
 }));
 renameSync(marker + ".tmp", marker);
 // The fixture ends even if a regression prevents cancellation.
-setTimeout(() => process.exit(98), 15000);
+setTimeout(() => {
+  writeFileSync(marker + ".expired", "");
+  process.exit(98);
+}, 15000);
 `;
   writeFileSync(
     join(f.bin, "gh"),
@@ -537,8 +549,28 @@ if (args.includes("--hostname") && args.includes("graphql")) {
   // network, host credentials or user Git config are needed.
   const git = spawnSync("which", ["git"], { encoding: "utf8" });
   assert.equal(git.status, 0, git.stderr);
-  rmSync(join(f.bin, "git"));
-  symlinkSync(realpathSync(git.stdout.trim()), join(f.bin, "git"));
+  const gitCommand = join(f.bin, "git");
+  const realGit = realpathSync(git.stdout.trim());
+  const gitInput = join(f.bin, "git-fetch.stdin");
+  rmSync(gitCommand);
+  if (sshError) {
+    mkdirSync(join(f.bin, "git-backend"));
+    symlinkSync(realGit, join(f.bin, "git-backend", "git"));
+    // Record descriptor 0 at Git's entry point, before Git creates pipes for SSH.
+    writeFileSync(
+      gitCommand,
+      `#!/bin/sh
+bin=\${0%/*}
+case " $* " in
+  *" fetch "*) /bin/cat > "$bin/git-fetch.stdin" || exit $? ;;
+esac
+exec "$bin/git-backend/git" "$@"
+`,
+      { mode: 0o700 },
+    );
+  } else {
+    symlinkSync(realGit, gitCommand);
+  }
   const ssh = join(f.bin, "ssh");
   writeFileSync(
     ssh,
@@ -574,7 +606,7 @@ ${
     assert.equal(result.status, 0, result.stderr);
   }
 
-  return { ...f, out, started };
+  return { ...f, out, started, gitInput };
 }
 
 function signalProcess(pid, signal) {
@@ -668,6 +700,7 @@ for (const [request, signal] of [
         assert.match(output, /The scan did not complete\./);
         assert.equal(runningProcess(pid), false, `the ${request} transport survived: pid ${pid}`);
         assert.equal(runningProcess(parent), false, `its parent survived: pid ${parent}`);
+        assert.equal(existsSync(f.started + ".expired"), false);
         const result = JSON.parse(readFileSync(f.out, "utf8"));
         assert.equal(result.completed, false);
         assert.equal(result.eligible, false);
@@ -696,9 +729,12 @@ test("the real hosted scan fetch disables terminal prompts and diagnoses SSH hos
   const result = spawnSync(process.execPath, [wrapper, ...hostArgs, "--out", f.out], {
     ...f.options,
     timeout: 30000,
+    input: "identifiable caller stdin\n",
     env: { ...f.options.env, GIT_TERMINAL_PROMPT: "1" },
   });
   assert.equal(result.status, 3, result.stderr);
+  assert.ok(existsSync(f.gitInput), result.stderr);
+  assert.equal(readFileSync(f.gitInput, "utf8"), "");
   assert.deepEqual(JSON.parse(readFileSync(f.started, "utf8")), {
     prompts: "0",
     stdinIsTTY: false,

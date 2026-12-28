@@ -3292,7 +3292,10 @@ import { renameSync, writeFileSync } from "node:fs";
 const marker = ${JSON.stringify(marker)};
 writeFileSync(marker + ".tmp", String(process.pid));
 renameSync(marker + ".tmp", marker);
-setTimeout(() => process.exit(98), 15000);
+setTimeout(() => {
+  writeFileSync(marker + ".expired", "");
+  process.exit(98);
+}, 15000);
 `);
   fs.writeFileSync(gh, `#!/bin/sh
 case "$*" in
@@ -3335,6 +3338,7 @@ esac
     ]);
     assert.deepEqual(exited, [local.EXIT.INCOMPLETE, null], output);
     assert.equal(signalFixture(0), false);
+    assert.equal(fs.existsSync(marker + ".expired"), false);
     const resultFile = `security-scan-local-${fx.head.slice(0, 12)}.json`;
     const result = readJson(path.join(tmp, resultFile));
     assert.equal(result.head, fx.head);
