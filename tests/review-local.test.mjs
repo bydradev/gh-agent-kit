@@ -21,14 +21,13 @@ const wrapper = fileURLToPath(new URL("../.github/scripts/review-local.mjs", imp
 const engine = fileURLToPath(new URL("../.github/scripts/codex-review-local.mjs", import.meta.url));
 const repo = "Example-Team/Target.repo";
 const tip = "ab".repeat(20);
+const blobOid = "cd".repeat(20);
 const branch = "stable/release#1%";
 const scannerPath = ".github/scripts/security-scan-local.mjs";
 const hostArgs = ["scan", "--hosted", "--repo", repo];
-const defaultMetadata = {
-  data: { repository: { defaultBranchRef: { name: branch, target: { oid: tip } } } },
-};
 const scanScript = `
-import { statSync, writeFileSync } from "node:fs";
+// Preserve Unicode byte for byte: \u2603 \u202e \u009f
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 const script = fileURLToPath(import.meta.url);
@@ -36,12 +35,14 @@ const args = process.argv.slice(2);
 writeFileSync(process.env.SCAN_LOG, JSON.stringify({
   script, cwd: process.cwd(), args, path: process.env.PATH, nodePath: process.env.NODE_PATH,
   hasKey: process.env.OPENAI_API_KEY === "synthetic-provider-key",
+  source: readFileSync(script, "base64"),
   mode: statSync(script).mode & 0o777,
   dirMode: statSync(dirname(script)).mode & 0o777,
 }));
 if (process.env.SCAN_STATUS === "wait") {
   process.on("SIGTERM", () => process.exit(3));
-  setInterval(() => {}, 1000);
+  // Even a broken launcher must not leave a test worker running.
+  setTimeout(() => process.exit(98), 15000);
 } else if (process.env.SCAN_STATUS === "signal") {
   process.kill(process.pid, "SIGTERM");
 } else {
@@ -50,13 +51,22 @@ if (process.env.SCAN_STATUS === "wait") {
 console.log("synthetic scanner stdout");
 console.error("synthetic scanner stderr");
 `;
-const scanBytes = Buffer.from(scanScript);
-const validFile = {
-  type: "file",
+const validBlob = { oid: blobOid, byteSize: Buffer.byteLength(scanScript) };
+const validDownload = {
+  sha: blobOid,
+  size: validBlob.byteSize,
   encoding: "base64",
-  size: scanBytes.length,
-  content: scanBytes.toString("base64").replace(/.{60}/g, "$&\n"),
+  content: Buffer.from(scanScript).toString("base64").replace(/.{60}/g, "$&\n"),
 };
+const validFile = {
+  name: "security-scan-local.mjs",
+  type: "blob",
+  mode: 0o100644,
+  object: validBlob,
+};
+const metadata = (file = validFile, oid = tip) => ({
+  data: { repository: { defaultBranchRef: { name: branch, target: { oid, file } } } },
+});
 
 function fixture(t, scenario = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "kit-hosted-test-")));
@@ -91,17 +101,19 @@ const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const discovery = args.includes("graphql");
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({
-  args, cwd: process.cwd(), env: Object.keys(process.env),
+  args, cwd: process.cwd(), env: Object.keys(process.env), pid: process.pid,
 }) + "\\n");
 const scenario = ${JSON.stringify(scenario)};
-if (discovery ? scenario.discoveryFailure : scenario.downloadFailure) {
-  console.log(JSON.stringify(${JSON.stringify(validFile)}));
-  process.exitCode = 9;
+if (scenario.stall === (discovery ? "discovery" : "download")) {
+  process.on("SIGTERM", () => {});
+  // Even a broken launcher must not leave a test worker running.
+  setTimeout(() => process.exit(98), 15000);
 } else {
   const response = discovery
-    ? scenario.metadata ?? ${JSON.stringify(defaultMetadata)}
-    : scenario.file ?? ${JSON.stringify(validFile)};
+    ? scenario.metadata ?? ${JSON.stringify(metadata(scenario.file))}
+    : scenario.download ?? ${JSON.stringify(validDownload)};
   console.log(scenario.invalidJson ? "invalid json" : JSON.stringify(response));
+  process.exitCode = scenario.failure === (discovery ? "discovery" : "download") ? 9 : 0;
 }
 `;
   writeFileSync(join(bin, "gh"), gh, { mode: 0o700 });
@@ -119,6 +131,7 @@ if (discovery ? scenario.discoveryFailure : scenario.downloadFailure) {
     },
     encoding: "utf8",
     timeout: 5000,
+    killSignal: "SIGKILL",
   };
   const run = (args = hostArgs, env = {}, script = wrapper) =>
     spawnSync(process.execPath, [script, ...args], {
@@ -164,22 +177,21 @@ test("hosted mode fetches from the named base repository and runs only the stage
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "synthetic scanner stdout\n");
   assert.equal(result.stderr, "synthetic scanner stderr\n");
-  const [discovery, download] = calls();
+  const [request, download] = calls();
   assert.equal(calls().length, 2);
-  assert.deepEqual(discovery.args.slice(0, 4), ["api", "--hostname", "github.com", "graphql"]);
-  assert.match(discovery.args[5], /defaultBranchRef \{ name target \{ oid \} \}/);
-  assert.deepEqual(discovery.args.slice(6), ["-f", "owner=Example-Team", "-f", "name=Target.repo"]);
+  assert.deepEqual(request.args.slice(0, 4), ["api", "--hostname", "github.com", "graphql"]);
+  assert.match(request.args[5], /defaultBranchRef \{ name target \{ oid \.\.\. on Commit/);
+  assert.ok(request.args[5].includes(`file(path: "${scannerPath}")`));
+  assert.deepEqual(request.args.slice(6), ["-f", "owner=Example-Team", "-f", "name=Target.repo"]);
   assert.deepEqual(download.args, [
     "api",
     "--hostname",
     "github.com",
     "--method",
     "GET",
-    `repos/${repo}/contents/${scannerPath}`,
-    "-f",
-    `ref=${tip}`,
+    `repos/${repo}/git/blobs/${blobOid}`,
   ]);
-  for (const call of [discovery, download]) {
+  for (const call of [request, download]) {
     assert.equal(dirname(call.cwd), work);
     assert.ok(call.env.includes("GH_TOKEN"));
     assert.equal(
@@ -188,7 +200,8 @@ test("hosted mode fetches from the named base repository and runs only the stage
     );
   }
   const scanner = JSON.parse(readFileSync(scanLog, "utf8"));
-  assert.equal(scanner.script, join(download.cwd, "security-scan-local.mjs"));
+  assert.equal(scanner.script, join(request.cwd, "security-scan-local.mjs"));
+  assert.equal(scanner.source, Buffer.from(scanScript).toString("base64"));
   assert.equal(scanner.cwd, cwd);
   assert.deepEqual(scanner.args, ["scan", "--repo", repo, ...flags]);
   assert.equal(scanner.mode, 0o600);
@@ -247,32 +260,35 @@ test("hosted mode refuses a checkout launcher, checkout temporary directory, and
   assertClean();
 });
 
-test("hosted discovery and downloads fail closed and remove their temporary files", async (t) => {
+test("hosted mode rejects invalid GitHub responses and removes temporary files", async (t) => {
   const cases = [
-    ["discovery failure", { discoveryFailure: true }, 1],
+    ["discovery failure", { failure: "discovery" }, 1],
     ["broken JSON", { invalidJson: true }, 1],
     ["no default branch", { metadata: {} }, 1],
-    ["GraphQL errors", { metadata: { ...defaultMetadata, errors: [{ message: "unknown" }] } }, 1],
+    ["GraphQL errors", { metadata: { ...metadata(), errors: [{ message: "unknown" }] } }, 1],
+    ["malformed commit", { metadata: metadata(validFile, "other-branch") }, 1],
+    ["wrong path", { file: { ...validFile, name: "other.mjs" } }, 1],
+    ["wrong type", { file: { ...validFile, type: "tree" } }, 1],
+    ["symlink", { file: { ...validFile, mode: 0o120000 } }, 1],
+    ["invalid blob ID", { file: { ...validFile, object: { ...validBlob, oid: "main" } } }, 1],
+    ["empty file", { file: { ...validFile, object: { ...validBlob, byteSize: 0 } } }, 1],
+    ["download failure", { failure: "download" }, 2],
+    ["wrong blob ID", { download: { ...validDownload, sha: tip } }, 2],
+    ["wrong size", { download: { ...validDownload, size: 10 } }, 2],
     [
-      "malformed commit",
-      {
-        metadata: {
-          data: {
-            repository: {
-              defaultBranchRef: { name: branch, target: { oid: "other-branch" } },
-            },
-          },
-        },
-      },
-      1,
+      "malformed base64",
+      { download: { ...validDownload, content: validDownload.content + "!" } },
+      2,
     ],
-    ["download failure", { downloadFailure: true }, 2],
-    ["wrong type", { file: { ...validFile, type: "dir" } }, 2],
-    ["wrong encoding", { file: { ...validFile, encoding: "none" } }, 2],
-    ["invalid base64", { file: { ...validFile, content: validFile.content + "!" } }, 2],
-    ["empty file", { file: { ...validFile, content: "", size: 0 } }, 2],
-    ["blank file", { file: { ...validFile, content: "IAo=", size: 2 } }, 2],
-    ["truncated file", { file: { ...validFile, content: "YWJj" } }, 2],
+    ["truncated file", { download: { ...validDownload, content: "YWJj" } }, 2],
+    [
+      "blank file",
+      {
+        file: { ...validFile, object: { ...validBlob, byteSize: 1 } },
+        download: { ...validDownload, size: 1, content: "IA==" },
+      },
+      2,
+    ],
   ];
   for (const [name, scenario, count] of cases) {
     await t.test(name, (t) => {
@@ -282,6 +298,36 @@ test("hosted discovery and downloads fail closed and remove their temporary file
       assert.match(result.stderr, /Local review: (?:could not|GitHub)/);
       assert.equal(existsSync(scanLog), false);
       assert.equal(calls().length, count);
+      assertClean();
+    });
+  }
+});
+
+test("hosted mode times out and removes a stalled GitHub API process", async (t) => {
+  const source = readFileSync(engine, "utf8");
+  const shortTimeout = source.replace(
+    "const HOSTED_API_TIMEOUT_MS = 30_000;",
+    "const HOSTED_API_TIMEOUT_MS = 1000;",
+  );
+  assert.notEqual(shortTimeout, source);
+  for (const [phase, count] of [
+    ["discovery", 1],
+    ["download", 2],
+  ]) {
+    await t.test(phase, (t) => {
+      const { work, run, calls, assertClean, scanLog } = fixture(t, { stall: phase });
+      const localWrapper = join(dirname(work), "review-local.mjs");
+      const localEngine = join(dirname(work), "codex-review-local.mjs");
+      writeFileSync(localWrapper, readFileSync(wrapper));
+      writeFileSync(localEngine, shortTimeout);
+      const result = run(hostArgs, { SCAN_LOG: scanLog }, localWrapper);
+      const invoked = calls();
+      assert.equal(invoked.length, count);
+      const { pid } = invoked.at(-1);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      assert.equal(result.status, 3, result.stderr);
+      assert.match(result.stderr, /request timed out/);
+      assert.equal(existsSync(scanLog), false);
       assertClean();
     });
   }

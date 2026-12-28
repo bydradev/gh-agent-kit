@@ -313,11 +313,8 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          # An effort level the CLI takes, or none when unset: the run then
-          # passes no --effort (no #variant on OpenCode) and the CLI's
-          # default for the model applies. Claude Code ignores an unknown
-          # level with a warning, so it fails here; on OpenCode the run step
-          # checks the level against the model's variants.
+          # An empty resolved effort leaves the choice to the CLI.
+          # OpenCode checks variants against the selected model at run time.
           effort() {
             local name=$1 value=$2
             if [ -n "$value" ] && ! [[ "$value" =~ ^(low|medium|high|xhigh|max)$ ]]; then
@@ -682,11 +679,8 @@ jobs:
             echo "$name=$value" >> "$GITHUB_ENV"
             echo "$name=$value"
           }
-          # An effort level the CLI takes, or none when unset: the run then
-          # passes no --effort (no #variant on OpenCode) and the CLI's
-          # default for the model applies. Claude Code ignores an unknown
-          # level with a warning, so it fails here; on OpenCode the run step
-          # checks the level against the model's variants.
+          # An empty resolved effort leaves the choice to the CLI.
+          # OpenCode checks variants against the selected model at run time.
           effort() {
             local name=$1 value=$2
             if [ -n "$value" ] && ! [[ "$value" =~ ^(low|medium|high|xhigh|max)$ ]]; then

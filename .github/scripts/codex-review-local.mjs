@@ -1890,6 +1890,7 @@ async function verifyScan(result, prompt, run, runner) {
   return { ...result, findings, dispositions, excludedFindings };
 }
 
+const HOSTED_API_TIMEOUT_MS = 30_000;
 const runFile = promisify(execFile);
 
 function hostedOptions(args) {
@@ -1969,9 +1970,12 @@ async function runHostedScan({ repo, forwarded }) {
         env: ghEnv,
         maxBuffer: MAX_OUTPUT,
         signal: controller.signal,
+        timeout: HOSTED_API_TIMEOUT_MS,
+        killSignal: "SIGKILL",
       }));
-    } catch {
-      throw new Incomplete(failure);
+    } catch (error) {
+      const timedOut = error?.killed && error.code === null && error.signal === "SIGKILL";
+      throw new Incomplete(timedOut ? `${failure} (request timed out)` : failure);
     }
     return decodeJson(stdout, "GitHub did not return valid JSON");
   }
@@ -1982,13 +1986,13 @@ async function runHostedScan({ repo, forwarded }) {
       [
         "graphql",
         "-f",
-        "query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }",
+        'query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid ... on Commit { file(path: ".github/scripts/security-scan-local.mjs") { name mode type object { oid ... on Blob { byteSize } } } } } } } }',
         "-f",
         `owner=${owner}`,
         "-f",
         `name=${name}`,
       ],
-      "could not read the base repository's default branch from GitHub",
+      "could not read the base repository's default-branch scanner metadata from GitHub",
     );
     const ref = repository?.data?.repository?.defaultBranchRef;
     const tip = ref?.target?.oid;
@@ -1996,34 +2000,41 @@ async function runHostedScan({ repo, forwarded }) {
       !repository?.errors &&
         typeof ref?.name === "string" &&
         ref.name.length > 0 &&
-        ref.name === ref.name.trim() &&
-        !unsupportedText.test(ref.name) &&
-        !/[\t\r\n]/.test(ref.name) &&
         typeof tip === "string" &&
         objectId.test(tip),
       "GitHub did not identify the base repository's default branch and commit",
     );
-    const file = await api(
-      [
-        "--method",
-        "GET",
-        `repos/${repo}/contents/.github/scripts/security-scan-local.mjs`,
-        "-f",
-        `ref=${tip}`,
-      ],
-      "could not download the default-branch security scanner from GitHub",
+    const file = ref.target.file;
+    const blob = file?.object;
+    requireCondition(
+      file?.name === "security-scan-local.mjs" &&
+        file.type === "blob" &&
+        (file.mode === 0o100644 || file.mode === 0o100755) &&
+        typeof blob?.oid === "string" &&
+        objectId.test(blob.oid) &&
+        Number.isSafeInteger(blob.byteSize) &&
+        blob.byteSize > 0,
+      "GitHub did not identify a regular security scanner file at the default-branch commit",
+    );
+    // Fetch the exact blob, since the contents endpoint can follow symlinks.
+    const downloaded = await api(
+      ["--method", "GET", `repos/${repo}/git/blobs/${blob.oid}`],
+      "could not download the default-branch security scanner blob from GitHub",
     );
     requireCondition(
-      file?.type === "file" && file.encoding === "base64" && typeof file.content === "string",
-      "GitHub did not return the security scanner as a base64 file",
+      downloaded?.sha === blob.oid &&
+        downloaded.size === blob.byteSize &&
+        downloaded.encoding === "base64" &&
+        typeof downloaded.content === "string",
+      "GitHub did not return the expected security scanner blob",
     );
-    const encoded = file.content.replace(/[\r\n]/g, "");
+    const encoded = downloaded.content.replace(/[\r\n]/g, "");
     const source = Buffer.from(encoded, "base64");
     requireCondition(
-      source.length > 0 &&
+      source.length === blob.byteSize &&
         source.toString("base64") === encoded &&
-        file.size === source.length &&
-        decode(source, "security scanner").trim(),
+        !source.includes(0) &&
+        decode(source, "GitHub scanner blob").trim(),
       "GitHub returned an empty or invalid security scanner file",
     );
     if (interrupted) {
