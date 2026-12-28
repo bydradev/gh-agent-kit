@@ -750,9 +750,12 @@ tab.
 
 ## Local pre-PR review and scan
 
-The kit now manages `.github/scripts/review-local.mjs`. Before upgrading,
-move any unrelated file at that path aside. Installation stops before
-writing if the file differs and the previous install did not manage it.
+Before upgrading, preserve any unrelated file or local edits at
+`.github/scripts/review-local.mjs`. The installer replaces a differing
+copy only if the previous verified install managed it and its bytes
+match the launcher at that recorded kit commit. Otherwise it stops
+before writing. If a shallow kit clone lacks that commit, fetch trusted
+kit history and verify the recorded ref before retrying.
 
 Use `.github/scripts/review-local.mjs` with its sibling
 `.github/scripts/codex-review-local.mjs`. Extract both from the same
@@ -774,10 +777,12 @@ test -s "$review_dir/codex-review-local.mjs"
 
 On macOS or Linux, use Node, Git 2.45 or later and the selected CLI on
 the trusted PATH. For Claude Code on Linux, install `bubblewrap` and
-`socat` for [subprocess isolation](#data-and-access).
-Both `review` and `scan` accept `--runner`. Before
-running a check, obtain the operator's approval to send its inputs to the
-selected provider for this repository and purpose.
+`socat` for [subprocess isolation](#data-and-access). They must be on the
+child PATH, which uses the directory of the resolved Node binary and
+`/usr/bin`, `/bin`, `/usr/sbin` and `/sbin` outside the reviewed checkout.
+Both `review` and `scan` accept `--runner`. Obtain the operator's approval
+to send the check's inputs to the selected provider for this repository
+and purpose before running it.
 
 | Runner | CLI and credential | Default model | Review effort | Scan effort |
 | --- | --- | --- | --- | --- |

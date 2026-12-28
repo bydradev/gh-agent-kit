@@ -299,14 +299,19 @@ done
 
 it "an upgrade refuses a different repository-owned review launcher even if the old lock lists it"
 new_target
-review_launcher_added=$(git -C "$kit" log -1 --format=%H --diff-filter=A -- "$review_launcher")
-git -C "$kit" checkout -q "${review_launcher_added}^"
+git -C "$kit" checkout -q -b before-review-launcher "$head"
+sed -i.bak '/^\.github\/scripts\/review-local\.mjs$/d' "$kit/kit-manifest.txt"
+rm -f "$kit/kit-manifest.txt.bak"
+git -C "$kit" add kit-manifest.txt
+git -C "$kit" rm -q -- "$review_launcher"
+git -C "$kit" commit -q -m "omit the review launcher"
 check install "$t"
 check test ! -e "$t/$review_launcher"
 printf 'Local review command.\n' > "$t/$review_launcher"
 insert_before "$t/.github/gh-agent-kit.lock" '    ".github/scripts/codex-review-local.mjs",' "    \"$review_launcher\","
 check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
-git -C "$kit" checkout -q "$head"
+git -C "$kit" checkout -q "$head" -- kit-manifest.txt "$review_launcher"
+git -C "$kit" commit -q -m "introduce the review launcher"
 snapshot "$t" > "$work/before"
 for run in check_mode install; do
   check test "$("$run" "$t"; echo $?)" = 2
@@ -316,7 +321,29 @@ for run in check_mode install; do
   check cmp -s "$work/before" "$work/after"
 done
 
-it "an identical review launcher can be adopted and a managed launcher can be updated"
+git -C "$kit" checkout -q "$head"
+
+it "a launcher that appears after preflight is kept"
+new_target
+mkdir -p "$work/racing-bin"
+cat > "$work/racing-bin/cp" <<'EOF'
+#!/usr/bin/env bash
+if [ "$2" = "$RACE_LAUNCHER_SOURCE" ]; then
+  printf 'Local review command.\n' > "$RACE_LAUNCHER_TARGET"
+fi
+exec "$RACE_REAL_CP" "$@"
+EOF
+chmod +x "$work/racing-bin/cp"
+race_real_cp=$(command -v cp)
+check test "$(PATH="$work/racing-bin:$PATH" RACE_REAL_CP="$race_real_cp" \
+  RACE_LAUNCHER_SOURCE="$kit/$review_launcher" RACE_LAUNCHER_TARGET="$t/$review_launcher" \
+  install "$t"; echo $?)" = 2
+check contains "$work/out" "could not create $t/$review_launcher without overwriting it"
+check contains "$t/$review_launcher" "Local review command."
+check test ! -e "$t/.github/gh-agent-kit.lock"
+check test -z "$(temp_files "$t")"
+
+it "a fresh install can adopt an identical review launcher"
 new_target
 mkdir -p "$t/.github/scripts"
 cp "$kit/$review_launcher" "$t/$review_launcher"
@@ -325,13 +352,17 @@ check contains "$work/out" "unchanged  $review_launcher"
 check install "$t"
 check contains "$work/out" "unchanged  $review_launcher"
 check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
+
+it "an edited launcher is refused even when the current kit lock lists it"
 printf 'Edited.\n' > "$t/$review_launcher"
-check test "$(check_mode "$t"; echo $?)" = 1
-check contains "$work/out" "updated    $review_launcher"
-check contains "$t/$review_launcher" "Edited."
-check install "$t"
-check contains "$work/out" "updated    $review_launcher"
-check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
+snapshot "$t" > "$work/before"
+for run in check_mode install; do
+  check test "$("$run" "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher cannot be verified against the previous kit revision $head"
+  check contains "$work/out" "save the existing file aside before retrying"
+  snapshot "$t" > "$work/after"
+  check cmp -s "$work/before" "$work/after"
+done
 
 it "--check reports an edited file and a lost exec bit without fixing them"
 new_target
@@ -508,6 +539,21 @@ sed -i.bak '/^\.github\/ISSUE_TEMPLATE\/config\.yml$/d; /^seed \.github\/securit
 rm -f "$kit/kit-manifest.txt.bak"
 git -C "$kit" commit -q -am "drop a file and a seed"
 dropped=$(git -C "$kit" rev-parse HEAD)
+
+it "an upgrade replaces an unchanged launcher from the previous kit revision"
+new_target
+git -C "$kit" checkout -q -b review-launcher-upgrade "$head"
+check install "$t"
+printf '\n// Updated review launcher.\n' >> "$kit/$review_launcher"
+git -C "$kit" commit -q -m "update the review launcher" -- "$review_launcher"
+snapshot "$t" > "$work/before"
+check test "$(check_mode "$t"; echo $?)" = 1
+check contains "$work/out" "updated    $review_launcher"
+snapshot "$t" > "$work/after"
+check cmp -s "$work/before" "$work/after"
+check install "$t"
+check contains "$work/out" "updated    $review_launcher"
+check cmp -s "$kit/$review_launcher" "$t/$review_launcher"
 
 it "an upgrade with missing kit history tells the operator how to verify review launcher ownership"
 new_target

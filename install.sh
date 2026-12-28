@@ -111,20 +111,41 @@ fi
 
 is_seed() { local p; for p in "${seeds[@]+"${seeds[@]}"}"; do [ "$p" = "$1" ] && return 0; done; return 1; }
 
-# Write a kit file into the target by a new file and a rename, never into
-# the existing one: a hard link to it elsewhere then keeps the old content
-# and mode. Scripts are executable, the rest read-only for the group.
+# Stage a fresh file before publishing it, so a hard link to a replaced
+# file elsewhere keeps the old content and mode. Publish a launcher that
+# lacks ownership proof using a hard link that requires an absent path.
+# Scripts are executable, the rest read-only for the group.
 # chmod takes no "--": BSD chmod (macOS) reads one after the mode as a file
 # name, and the temporary file's path is absolute, so it never starts with -.
+review_launcher=.github/scripts/review-local.mjs
+replace_review_launcher=0
 put() {
-  local tmp
+  local tmp staging="" link_status=0 destination="$target/$1"
   [ "$check" -eq 0 ] || return 0
-  tmp=$(mktemp -- "$target/$(dirname "$1")/.gh-agent-kit.XXXXXX")
+  if [ "$1" = "$review_launcher" ] && [ "$replace_review_launcher" -eq 0 ]; then
+    # Link using the final basename and the parent directory. ln will then
+    # refuse any existing entry at the destination, including a directory.
+    staging=$(mktemp -d -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
+    tmp="$staging/$(basename "$destination")"
+  else
+    tmp=$(mktemp -- "$(dirname "$destination")/.gh-agent-kit.XXXXXX")
+  fi
   if ! cp -- "$kit/$1" "$tmp" || ! case "$1" in *.sh) chmod 0755 "$tmp" ;; *) chmod 0644 "$tmp" ;; esac; then
     rm -f -- "$tmp"
+    [ -z "$staging" ] || rmdir -- "$staging"
     exit 1
   fi
-  mv -f -- "$tmp" "$target/$1"
+  if [ -n "$staging" ]; then
+    ln -- "$tmp" "$(dirname "$destination")" || link_status=$?
+    rm -f -- "$tmp"
+    rmdir -- "$staging"
+    if [ "$link_status" -ne 0 ]; then
+      echo "error: could not create $destination without overwriting it; save any existing file aside before retrying" >&2
+      exit 2
+    fi
+  else
+    mv -f -- "$tmp" "$destination"
+  fi
 }
 
 # A symlink anywhere on a managed path would send the copy outside the
@@ -263,8 +284,8 @@ for p in "${paths[@]}"; do
     exit 2
   fi
   # The new launcher can collide with a repository's own script. Use the
-  # validated previous ownership before replacing any differing copy.
-  if [ "$p" = .github/scripts/review-local.mjs ] && [ -f "$target/$p" ] && ! is_seed "$p" \
+  # validated previous ownership and contents before replacing a differing copy.
+  if [ "$p" = "$review_launcher" ] && [ -f "$target/$p" ] && ! is_seed "$p" \
     && ! cmp -s -- "$kit/$p" "$target/$p"; then
     if ! printf '%s\n' "${previous[@]+"${previous[@]}"}" | grep -qxF -- "$p" \
       || printf '%s\n' "$previous_seeds" | grep -qxF -- "$p"; then
@@ -275,7 +296,11 @@ for p in "${paths[@]}"; do
         echo "error: $target/$p differs from the kit's copy and is not managed by the previous install; move it aside" >&2
       fi
       exit 2
+    elif ! git -C "$kit" cat-file blob "$old_ref:$p" 2>/dev/null | cmp -s -- - "$target/$p"; then
+      echo "error: $target/$p cannot be verified against the previous kit revision $old_ref; save the existing file aside before retrying" >&2
+      exit 2
     fi
+    replace_review_launcher=1
   fi
 done
 for p in "${prune[@]+"${prune[@]}"}"; do
