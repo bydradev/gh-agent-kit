@@ -352,10 +352,15 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-opus-5-5 default_effort="xhigh"
+              default_runner=claude-code default_model=claude-opus-5-6 default_effort="xhigh"
               model_check=model ;;
             opencode-go)
-              default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
+              default_runner=opencode default_model=deepseek-v4.1-flash default_effort="max"
+              # Go's default variant applies to the default model in OpenCode's CLI.
+              if [ "${RUNNER:-$default_runner}" != "$default_runner" ] ||
+                [ "${MODEL:-$default_model}" != "$default_model" ]; then
+                default_effort=""
+              fi
               model_check=go_model ;;
             openai)
               default_runner=codex default_model=gpt-6.2-sol default_effort="xhigh"
@@ -813,10 +818,15 @@ jobs:
           provider=${PROVIDER:-anthropic}
           case "$provider" in
             anthropic)
-              default_runner=claude-code default_model=claude-opus-5-5 default_effort="xhigh"
+              default_runner=claude-code default_model=claude-opus-5-6 default_effort="xhigh"
               model_check=model ;;
             opencode-go)
-              default_runner=opencode default_model=deepseek-v4.1-flash default_effort=""
+              default_runner=opencode default_model=deepseek-v4.1-flash default_effort="max"
+              # Go's default variant applies to the default model in OpenCode's CLI.
+              if [ "${RUNNER:-$default_runner}" != "$default_runner" ] ||
+                [ "${MODEL:-$default_model}" != "$default_model" ]; then
+                default_effort=""
+              fi
               model_check=go_model ;;
             openai)
               default_runner=codex default_model=gpt-6.2-sol default_effort="xhigh"

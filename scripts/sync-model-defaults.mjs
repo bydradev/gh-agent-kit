@@ -33,6 +33,15 @@ function workflowDefaults(phase) {
     ...Object.entries(modelDefaults[phase]).flatMap(([provider, { runner, model, effort }]) => [
       `  ${provider})`,
       `    default_runner=${runner} default_model=${model} default_effort=${json(effort ?? "")}`,
+      ...(provider === "opencode-go"
+        ? [
+            "    # Go's default variant applies to the default model in OpenCode's CLI.",
+            '    if [ "${RUNNER:-$default_runner}" != "$default_runner" ] ||',
+            '      [ "${MODEL:-$default_model}" != "$default_model" ]; then',
+            '      default_effort=""',
+            "    fi",
+          ]
+        : []),
       `    model_check=${modelCheck[provider]} ;;`,
     ]),
     `  *) default_runner=${modelDefaults[phase][defaultProvider].runner} model_check="" ;;`,

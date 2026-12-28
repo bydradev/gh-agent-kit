@@ -43,7 +43,7 @@ test("pr-review.yml: the runner follows the provider unless set, and opencode ne
   const unset = settings(t, {});
   assert.equal(unset.status, 0, unset.stdout);
   assert.equal(unset.env.KIT_REVIEW_RUNNER, "claude-code");
-  assert.equal(unset.env.KIT_REVIEW_MODEL, "claude-opus-5-5");
+  assert.equal(unset.env.KIT_REVIEW_MODEL, "claude-opus-5-6");
   assert.doesNotMatch(unset.stdout, /::warning::/);
 
   // On Go the review runs in OpenCode's CLI unless the setting says not.

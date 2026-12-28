@@ -518,6 +518,64 @@ test("the legacy script works alone under a different name and exchanges reports
   assert.equal(JSON.parse(third.stdout).round, 3);
 });
 
+test("custom OpenCode models use native effort unless overridden on either launcher", (t) => {
+  const { run, invocation } = fixture(t);
+  const runner = "opencode";
+  const { key, overrideModel: model } = runnerFixtures[runner];
+  for (const launcher of [script, neutralScript]) {
+    for (const mode of ["review", "scan"]) {
+      const result = run(mode, {
+        launcher,
+        env: { [key]: "fixture" },
+        extraArgs: ["--runner", runner, "--model", model],
+      });
+      assertSelection(result, invocation(), { runner, model, effort: null });
+    }
+  }
+});
+
+test("older OpenCode reports with null effort cannot silently switch to the new variants", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const previous = join(root, "previous.json");
+  const options = {
+    launcher: neutralScript,
+    env: { OPENCODE_API_KEY: "fixture" },
+    extraArgs: ["--runner", "opencode"],
+  };
+  for (const mode of ["review", "scan"]) {
+    const first = run(mode, options);
+    assertSelection(first, invocation(), modelDefaults[mode]["opencode-go"]);
+    const legacyReport = { ...JSON.parse(first.stdout), effort: null };
+    writeFileSync(previous, JSON.stringify(legacyReport));
+    const mismatch = run(mode, { ...options, previous });
+    assert.equal(mismatch.status, 3, mismatch.stderr);
+    assert.match(mismatch.stderr, /previous report used a different model or effort/);
+    assert.equal(invoked(), false);
+  }
+});
+
+test("legacy Codex review reports with xhigh effort can continue using that effort explicitly", (t) => {
+  const { run, invocation, invoked, root } = fixture(t);
+  const previous = join(root, "review.json");
+  const defaults = modelDefaults.review.openai;
+  const earlier = run("review", { extraArgs: ["--effort", "xhigh"] });
+  assertSelection(earlier, invocation(), { ...defaults, effort: "xhigh" });
+  writeFileSync(previous, earlier.stdout);
+
+  const mismatch = run("review", { previous });
+  assert.equal(mismatch.status, 3, mismatch.stderr);
+  assert.match(mismatch.stderr, /previous report used a different model or effort/);
+  assert.equal(invoked(), false);
+
+  const resumed = run("review", {
+    launcher: neutralScript,
+    previous,
+    extraArgs: ["--runner", "codex", "--effort", "xhigh"],
+  });
+  assertSelection(resumed, invocation(), { ...defaults, effort: "xhigh" });
+  assert.equal(JSON.parse(resumed.stdout).round, 2);
+});
+
 for (const provider of nativeProviders) {
   const { runner } = modelDefaults.review[provider];
   const { key, overrideModel } = runnerFixtures[runner];

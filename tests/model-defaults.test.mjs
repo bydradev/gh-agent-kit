@@ -21,6 +21,27 @@ import { modelDefaultUpdates, replaceModelDefaultBlocks } from "../scripts/sync-
 import { tempDir } from "./helpers/server.mjs";
 import { runStep, stepScript } from "./helpers/workflow.mjs";
 
+test("maintainer defaults match the provider and phase matrix", () => {
+  const selection = (phase) =>
+    Object.values(modelDefaults[phase]).map(({ model, effort }) => [model, effort]);
+  assert.equal(defaultProvider, "anthropic");
+  assert.deepEqual(selection("triage"), [
+    ["claude-sonnet-5-6", "high"],
+    ["deepseek-v4.1-flash", "high"],
+    ["gpt-6.2-sol", "medium"],
+  ]);
+  assert.deepEqual(selection("review"), [
+    ["claude-opus-5-6", "medium"],
+    ["deepseek-v4.1-flash", "high"],
+    ["gpt-6.2-sol", "high"],
+  ]);
+  assert.deepEqual(selection("scan"), [
+    ["claude-opus-5-6", "xhigh"],
+    ["deepseek-v4.1-flash", "max"],
+    ["gpt-6.2-sol", "xhigh"],
+  ]);
+});
+
 test("installed workflow and runner defaults match the maintainer source", () => {
   assert.deepEqual(
     modelDefaultUpdates().map(({ file }) => file),
@@ -247,9 +268,12 @@ for (const [phase, file, prefix] of workflows) {
       ...Object.entries(modelDefaults[phase]).flatMap(([provider, { runner, model }]) => [
         [provider, provider, {}],
         [provider, provider, { MODEL: model }],
-        [provider, provider, { RUNNER: runner, MODEL: overrideModels[provider], EFFORT: "high" }],
+        [provider, provider, { RUNNER: runner, MODEL: overrideModels[provider], EFFORT: "low" }],
       ]),
-      ["opencode-go", "opencode-go", { RUNNER: "claude-code" }],
+      ["opencode-go", "opencode-go", { MODEL: overrideModels["opencode-go"] }, ""],
+      ["opencode-go", "opencode-go", { RUNNER: "claude-code" }, ""],
+      ["opencode-go", "opencode-go", { RUNNER: "claude-code", EFFORT: "low" }],
+      ["anthropic", "anthropic", { MODEL: "claude-opus-5-5", EFFORT: "medium" }],
       [
         "anthropic",
         "anthropic",

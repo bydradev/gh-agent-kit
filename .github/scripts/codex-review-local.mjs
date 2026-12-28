@@ -11,13 +11,13 @@ import { fileURLToPath } from "node:url";
 const DEFAULT_PROVIDER = "anthropic";
 const MODEL_DEFAULTS = {
   review: {
-    anthropic: { runner: "claude-code", model: "claude-opus-5-5", effort: "medium" },
-    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: null },
-    openai: { runner: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
+    anthropic: { runner: "claude-code", model: "claude-opus-5-6", effort: "medium" },
+    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: "high" },
+    openai: { runner: "codex", model: "gpt-6.2-sol", effort: "high" },
   },
   scan: {
-    anthropic: { runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh" },
-    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: null },
+    anthropic: { runner: "claude-code", model: "claude-opus-5-6", effort: "xhigh" },
+    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: "max" },
     openai: { runner: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
   },
 };
@@ -131,10 +131,12 @@ function parseArgs(args, legacy) {
   requireCondition(Object.hasOwn(runners, runner), "invalid --runner");
   const defaults = MODEL_DEFAULTS[mode][runners[runner].provider];
   const model = result.model ?? defaults.model;
-  // Hosted Claude review lets a custom model choose its own effort.
-  // The compatibility command preserves its original explicit default.
+  // Go variants apply to the default model. Hosted Claude review also lets
+  // a custom model choose its effort; the compatibility command keeps its
+  // explicit Claude default.
   const useModelEffort =
-    !legacy && mode === "review" && runner === "claude-code" && model !== defaults.model;
+    model !== defaults.model &&
+    (runner === "opencode" || (!legacy && mode === "review" && runner === "claude-code"));
   const effort = result.effort ?? (useModelEffort ? null : defaults.effort);
   requireCondition(model.length <= 100 && modelId.test(model), "invalid --model id");
   if (runner === "claude-code") {

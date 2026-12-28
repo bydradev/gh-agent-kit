@@ -77,8 +77,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const DEFAULT_PROVIDER = "anthropic";
 const MODEL_DEFAULTS = {
   scan: {
-    anthropic: { runner: "claude-code", model: "claude-opus-5-5", effort: "xhigh" },
-    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: null },
+    anthropic: { runner: "claude-code", model: "claude-opus-5-6", effort: "xhigh" },
+    "opencode-go": { runner: "opencode", model: "deepseek-v4.1-flash", effort: "max" },
     openai: { runner: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
   },
 };
@@ -344,7 +344,9 @@ export function checkScanSettings(raw) {
         `the setting KIT_SECURITY_MODEL must be an OpenAI model id such as ${defaults.model}, not '${s.model}' (${from("KIT_SECURITY_MODEL")})`,
       );
   }
-  s.effort = effort("KIT_SECURITY_EFFORT", defaults.effort ?? "");
+  const useModelEffort =
+    provider === "opencode-go" && (s.runner !== "opencode" || s.model !== defaults.model);
+  s.effort = effort("KIT_SECURITY_EFFORT", useModelEffort ? "" : (defaults.effort ?? ""));
   // OpenAI verification needs three input reads and a final answer.
   s.maxTurns = number("KIT_SECURITY_MAX_TURNS", 80, 500, provider === "openai" ? 4 : 1);
   s.timeoutMinutes = number("KIT_SECURITY_TIMEOUT_MINUTES", 30, 360);
