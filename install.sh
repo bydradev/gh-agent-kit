@@ -318,8 +318,11 @@ install_path() {
       # Roll back only the empty parents created for a failed publication.
       for dir in "$target/.github" "$target/${review_launcher%/*}"; do
         if [ ! -d "$dir" ]; then
-          mkdir -- "$dir"
           launcher_created_parents=("$dir" "${launcher_created_parents[@]+"${launcher_created_parents[@]}"}")
+          if ! mkdir -- "$dir"; then
+            unset 'launcher_created_parents[0]'
+            exit 1
+          fi
         fi
       done
     else

@@ -56,15 +56,20 @@ function openaiDefaults() {
 export function replaceModelDefaultBlocks(text, prefix, block, expectedCount, file) {
   const opening = prefix + begin;
   const closing = prefix + end;
-  const markers = text
-    .split("\n")
-    .filter((line) =>
-      /^[ \t]*(?:#|\/\/)[ \t]*(?:BEGIN|END) GENERATED MODEL DEFAULTS\s*$/.test(line),
-    );
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.split(newline);
+  assert.ok(
+    !lines.some((line) => /[\r\n]/.test(line)),
+    file + " has mixed or unsupported line endings",
+  );
+  const markers = lines.filter((line) =>
+    /^[ \t]*(?:#|\/\/)[ \t]*(?:BEGIN|END) GENERATED MODEL DEFAULTS\s*$/.test(line),
+  );
   const expected = Array.from({ length: expectedCount }, () => [opening, closing]).flat();
   assert.deepEqual(markers, expected, file + " has malformed model defaults markers");
 
-  return text.replace(new RegExp(`^${opening}\\n[\\s\\S]*?^${closing}$`, "gm"), () => block);
+  const pattern = new RegExp(`^${opening}${newline}[\\s\\S]*?^${closing}$`, "gm");
+  return text.replace(pattern, () => block.replaceAll("\n", newline));
 }
 
 export function modelDefaultUpdates() {

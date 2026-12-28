@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
@@ -37,6 +38,45 @@ test("regeneration rejects malformed markers and preserves text outside valid bl
     replace(`before\n${old}\nhand-written code\n${old}\nafter\n`),
     `before\n${block}\nhand-written code\n${block}\nafter\n`,
   );
+  assert.equal(
+    replace(`before\n${old}\nhand-written code\n${old}\nafter\n`.replaceAll("\n", "\r\n")),
+    `before\n${block}\nhand-written code\n${block}\nafter\n`.replaceAll("\n", "\r\n"),
+  );
+  assert.throws(() => replace(`${old}\r\n${old}\n`), /mixed or unsupported line endings/);
+});
+
+test("the regeneration command writes nothing if a later file has malformed markers", (t) => {
+  const dir = tempDir(t);
+  for (const subdir of ["scripts", ".github/workflows", ".github/scripts"]) {
+    mkdirSync(path.join(dir, subdir), { recursive: true });
+  }
+  for (const name of ["model-defaults.mjs", "sync-model-defaults.mjs"]) {
+    copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(dir, "scripts", name));
+  }
+
+  const fixture = (prefix) =>
+    `${prefix}BEGIN GENERATED MODEL DEFAULTS\nstale\n${prefix}END GENERATED MODEL DEFAULTS\n`;
+  const yaml = fixture("          # ").repeat(2);
+  const js = fixture("// ");
+  const fixtures = [
+    [".github/workflows/pr-review.yml", yaml],
+    [".github/workflows/security-scan.yml", yaml],
+    [".github/workflows/issue-triage.yml", yaml],
+    [".github/scripts/codex-review-local.mjs", js],
+    [".github/scripts/security-scan-local.mjs", js],
+    [".github/scripts/openai-runner.mjs", js + "// END GENERATED MODEL DEFAULTS\n"],
+  ];
+  for (const [file, text] of fixtures) writeFileSync(path.join(dir, file), text);
+
+  const run = spawnSync(process.execPath, ["scripts/sync-model-defaults.mjs"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /openai-runner\.mjs has malformed model defaults markers/);
+  for (const [file, text] of fixtures) {
+    assert.equal(readFileSync(path.join(dir, file), "utf8"), text, file);
+  }
 });
 
 const workflows = [

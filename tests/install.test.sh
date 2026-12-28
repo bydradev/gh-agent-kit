@@ -100,14 +100,14 @@ for workflow in pr-review security-scan issue-triage; do
 done
 
 it "both installed pre-PR commands work when extracted to a trusted directory"
-mkdir "$work/launch"
+mkdir "$work/launch" "$work/empty-review-cwd"
 for entry in codex-review-local.mjs review-local.mjs; do
   file=".github/scripts/$entry"
   check cmp -s "$kit/$file" "$t/$file"
   check contains "$t/.github/gh-agent-kit.lock" "\"$file\","
   cp "$t/$file" "$work/launch/$entry"
-  # The legacy command must still run on its own, before the new file exists.
-  (cd "$t" && node "$work/launch/$entry" --help) > "$work/review-help" 2>&1
+  # An extracted command can show help without a repository in the cwd.
+  (cd "$work/empty-review-cwd" && node "$work/launch/$entry" --help) > "$work/review-help" 2>&1
   (cd "$t" && node "$file" --help) > "$work/installed-help" 2>&1
   check cmp -s "$work/review-help" "$work/installed-help"
   for word in "$entry" review scan --model --effort --runner codex claude-code opencode; do
@@ -387,6 +387,24 @@ check test "$(PATH="$work/interrupt-link:$PATH" install "$t"; echo $?)" = 143
 snapshot "$t" without-times > "$work/after"
 check cmp -s "$work/before" "$work/after"
 
+it "an interruption during launcher parent creation removes only the new directory"
+new_target
+mkdir "$work/interrupt-mkdir" "$t/.github"
+cat > "$work/interrupt-mkdir/mkdir" <<'EOF'
+#!/usr/bin/env bash
+"$RACE_REAL_MKDIR" "$@" || exit $?
+if [ "$2" = "$RACE_LAUNCHER_PARENT" ]; then
+  kill -TERM "$PPID"
+fi
+EOF
+chmod +x "$work/interrupt-mkdir/mkdir"
+race_real_mkdir=$(command -v mkdir)
+snapshot "$t" without-times > "$work/before"
+check test "$(PATH="$work/interrupt-mkdir:$PATH" RACE_REAL_MKDIR="$race_real_mkdir" \
+  RACE_LAUNCHER_PARENT="$t/.github/scripts" install "$t"; echo $?)" = 143
+snapshot "$t" without-times > "$work/after"
+check cmp -s "$work/before" "$work/after"
+
 it "a byte-identical launcher replaced with a symlink during adoption is refused"
 new_target
 mkdir -p "$t/.github/scripts" "$work/racing-cmp"
@@ -422,12 +440,13 @@ check install "$t"
 check contains "$work/out" "unchanged  $review_launcher"
 check contains "$t/.github/gh-agent-kit.lock" "\"$review_launcher\","
 
-it "a uniform CRLF review launcher is adopted without rewriting it"
-new_target
-mkdir -p "$t/.github/scripts"
 while IFS= read -r line; do
   printf '%s\r\n' "$line"
 done < "$kit/$review_launcher" > "$work/launcher-crlf"
+
+it "a uniform CRLF review launcher is adopted without rewriting it"
+new_target
+mkdir -p "$t/.github/scripts"
 cp "$work/launcher-crlf" "$t/$review_launcher"
 check test "$(check_mode "$t"; echo $?)" = 1
 check contains "$work/out" "unchanged  $review_launcher"
@@ -437,14 +456,16 @@ check cmp -s "$work/launcher-crlf" "$t/$review_launcher"
 check test "$(check_mode "$t"; echo $?)" = 0
 
 it "launcher adoption rejects CRLF edits, embedded CR, mixed endings and a missing final newline"
-for variant in edited embedded mixed unterminated; do
+crlf_without_lf=$(cat "$work/launcher-crlf")
+for variant in edited embedded mixed partial-crlf unterminated; do
   new_target
   mkdir -p "$t/.github/scripts"
   case "$variant" in
     edited) { cat "$work/launcher-crlf"; printf '// Edited.\r\n'; } ;;
     embedded) { printf '\r'; cat "$work/launcher-crlf"; } ;;
     mixed) { head -n 1 "$kit/$review_launcher"; tail -n +2 "$work/launcher-crlf"; } ;;
-    unterminated) printf '%s' "$(cat "$work/launcher-crlf")" ;;
+    partial-crlf) printf '%s' "$crlf_without_lf" ;;
+    unterminated) printf '%s' "${crlf_without_lf%$'\r'}" ;;
   esac > "$t/$review_launcher"
   snapshot "$t" > "$work/before"
   for run in check_mode install; do
