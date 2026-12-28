@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { defaultProvider, modelDefaults } from "../scripts/model-defaults.mjs";
@@ -50,7 +62,7 @@ test("regeneration rejects malformed markers and preserves text outside valid bl
   }
 });
 
-test("the regeneration command writes nothing if a later file has malformed markers", (t) => {
+function regenerationFixture(t) {
   const dir = tempDir(t);
   for (const subdir of ["scripts", ".github/workflows", ".github/scripts"]) {
     mkdirSync(path.join(dir, subdir), { recursive: true });
@@ -69,9 +81,17 @@ test("the regeneration command writes nothing if a later file has malformed mark
     [".github/workflows/issue-triage.yml", yaml],
     [".github/scripts/codex-review-local.mjs", js],
     [".github/scripts/security-scan-local.mjs", js],
-    [".github/scripts/openai-runner.mjs", js + "// END GENERATED MODEL DEFAULTS\n"],
+    [".github/scripts/openai-runner.mjs", js],
   ];
   for (const [file, text] of fixtures) writeFileSync(path.join(dir, file), text);
+  return { dir, fixtures };
+}
+
+test("the regeneration command writes nothing if a later file has malformed markers", (t) => {
+  const { dir, fixtures } = regenerationFixture(t);
+  const last = fixtures.at(-1);
+  last[1] += "// END GENERATED MODEL DEFAULTS\n";
+  writeFileSync(path.join(dir, last[0]), last[1]);
 
   const run = spawnSync(process.execPath, ["scripts/sync-model-defaults.mjs"], {
     cwd: dir,
@@ -82,6 +102,57 @@ test("the regeneration command writes nothing if a later file has malformed mark
   for (const [file, text] of fixtures) {
     assert.equal(readFileSync(path.join(dir, file), "utf8"), text, file);
   }
+});
+
+test("the regeneration command replaces files atomically and preserves permission bits", (t) => {
+  const { dir, fixtures } = regenerationFixture(t);
+  const [file, before] = fixtures[0];
+  const dest = path.join(dir, file);
+  const oldLink = path.join(dir, "old-content");
+  const entries = readdirSync(path.dirname(dest));
+  chmodSync(dest, 0o640);
+  linkSync(dest, oldLink);
+
+  const invoke = (...flags) =>
+    spawnSync(process.execPath, [...flags, "scripts/sync-model-defaults.mjs"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+
+  writeFileSync(
+    path.join(dir, "fail-write.mjs"),
+    `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, data, options) => {
+      write(file, data.slice(0, 8), options);
+      throw new Error("simulated ENOSPC after a partial write");
+    };
+    syncBuiltinESMExports();
+  `,
+  );
+  const failed = invoke("--import", "./fail-write.mjs");
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /simulated ENOSPC/);
+  assert.equal(readFileSync(dest, "utf8"), before);
+  assert.deepEqual(readdirSync(path.dirname(dest)), entries);
+
+  unlinkSync(dest);
+  symlinkSync(oldLink, dest);
+  const symlink = invoke();
+  assert.equal(symlink.status, 1, symlink.stderr);
+  assert.ok(lstatSync(dest).isSymbolicLink());
+  assert.equal(readFileSync(oldLink, "utf8"), before);
+  unlinkSync(dest);
+  linkSync(oldLink, dest);
+
+  const success = invoke();
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(readFileSync(oldLink, "utf8"), before);
+  assert.doesNotMatch(readFileSync(dest, "utf8"), /stale/);
+  assert.equal(statSync(dest).mode & 0o777, 0o640);
+  assert.deepEqual(readdirSync(path.dirname(dest)), entries);
 });
 
 const workflows = [
