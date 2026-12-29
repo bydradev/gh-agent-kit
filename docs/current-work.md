@@ -638,4 +638,4 @@ The files listed in the kit manifest retain their current versions.
 
 ## 2026-12-29 · Agent tooling follow-up
 
-Adopted [gh-repo-bootstrapper v0.31.4](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.4) for the generated delegation, pull request and review skills and the PR title check.
+Adopted [gh-repo-bootstrapper v0.31.5](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.5) for the generated delegation, pull request and review skills and the PR title check.
