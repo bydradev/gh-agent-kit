@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.13.0](https://github.com/bydradev/gh-agent-kit/compare/v0.12.9...v0.13.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* stop stalled network requests when a local scan is interrupted
+* Run sweeps on a ref with the updated workflow. Git fetches during local scans require noninteractive credentials. Set OpenAI review and triage limits to at least 17 and 10 respectively.
+
+### Features
+
+* add local Codex review and scan ([c2670e7](https://github.com/bydradev/gh-agent-kit/commit/c2670e702995a13a795d86d3a3b18a86f964058d))
+* add OpenAI to hosted review, security scanning and triage ([2057a25](https://github.com/bydradev/gh-agent-kit/commit/2057a25df63dd8c1b6003278f7a7053dbb6d224a))
+* complete local review and scan support across providers ([7f67c08](https://github.com/bydradev/gh-agent-kit/commit/7f67c088f70075451651bc9cbdb506dd1ef4bd6c))
+* unify local review and scan across providers ([69e3b7d](https://github.com/bydradev/gh-agent-kit/commit/69e3b7d4666000ae49913a0f7624713aefbae30f))
+* update provider defaults for triage, review and security scanning ([69e3b7d](https://github.com/bydradev/gh-agent-kit/commit/69e3b7d4666000ae49913a0f7624713aefbae30f))
+
+
+### Bug Fixes
+
+* **opencode:** run OpenCode on the kit's own configuration alone ([6201643](https://github.com/bydradev/gh-agent-kit/commit/6201643015825eb2d987adbae8785f3c83037510))
+* queue triage sweeps without model calls ([54366db](https://github.com/bydradev/gh-agent-kit/commit/54366db54165458cbc3d630464504ef4dbab7cca))
+* reject insufficient OpenAI turn limits before starting a run ([54366db](https://github.com/bydradev/gh-agent-kit/commit/54366db54165458cbc3d630464504ef4dbab7cca))
+* stop stalled network requests when a local scan is interrupted ([54366db](https://github.com/bydradev/gh-agent-kit/commit/54366db54165458cbc3d630464504ef4dbab7cca))
+
 ## [0.12.9](https://github.com/bydradev/gh-agent-kit/compare/v0.12.8...v0.12.9) (2026-12-16)
 
 
