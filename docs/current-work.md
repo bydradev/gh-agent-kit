@@ -631,11 +631,8 @@ notes recorded on the pull request that added the kit were taken up in one
 follow-up pull request. The kit's original repository stays private; the
 public kit is a new repository (*Public release* above).
 
-## 2026-12-29 · Repository agent guidance
+## 2026-12-29 · Agent tooling refresh
 
-This change adopts [gh-repo-bootstrapper v0.31.0](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.0) for the repository's generated agent guidance and PR title check.
+Adopt [gh-repo-bootstrapper v0.31.7](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.7) for the generated agent guidance,
+review and verification skills, branch protection runbook and PR title check.
 The files listed in the kit manifest retain their current versions.
-
-## 2026-12-29 · Agent tooling follow-up
-
-Adopted [gh-repo-bootstrapper v0.31.7](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.7) for the generated delegation, pull request, review and external verification skills and the PR title check.
