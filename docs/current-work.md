@@ -630,3 +630,9 @@ contributions). The install into the pilot repository is done. The reviewer
 notes recorded on the pull request that added the kit were taken up in one
 follow-up pull request. The kit's original repository stays private; the
 public kit is a new repository (*Public release* above).
+
+## 2026-12-29 · Agent tooling refresh
+
+Adopt [gh-repo-bootstrapper v0.31.7](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.7) for the generated agent guidance,
+review and verification skills, branch protection runbook and PR title check.
+The files listed in the kit manifest retain their current versions.
