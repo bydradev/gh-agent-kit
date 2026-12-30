@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +24,22 @@ const steps = {
 const restart =
   /^::warning::Restarting stalled security scan model pass \(restart=1, limit=60s, remaining=\d+s\)$/m;
 const structured = { files_reviewed: 2, findings: [] };
+
+function processState(pid) {
+  const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  return status.status === 0 ? status.stdout.trim() : "";
+}
+
+function processGone(pid) {
+  try {
+    process.kill(pid, 0);
+    // A dead detached server may briefly remain in the process table.
+    return processState(pid).startsWith("Z");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+    return true;
+  }
+}
 
 async function run(
   t,
@@ -80,7 +97,7 @@ printf '%s\\n' '{"data":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-fl
   fs.writeFileSync(
     executable,
     `#!${process.execPath}
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -89,6 +106,8 @@ const provider = ${JSON.stringify(provider)};
 const behavior = ${JSON.stringify(behavior)};
 const args = process.argv.slice(2);
 const json = (value) => console.log(JSON.stringify(value));
+${processState.toString()}
+${processGone.toString()}
 const tick = (seconds) => {
   const now = Number(fs.readFileSync(FIXTURE_CLOCK, "utf8"));
   fs.writeFileSync(FIXTURE_CLOCK + ".tmp", (now + seconds) + "\\n");
@@ -110,18 +129,9 @@ async function main() {
   const attempts = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8").trim().split("\\n").filter(Boolean).map(JSON.parse);
   const attempt = attempts.length;
   const previousServer = attempts.at(-1)?.modelServerPid;
-  let previousServerGone;
-  if (previousServer) {
-    try {
-      process.kill(previousServer, 0);
-      previousServerGone = false;
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-      previousServerGone = true;
-    }
-  }
+  const previousServerGone = previousServer ? processGone(previousServer) : undefined;
   let modelServerPid;
-  if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || (behavior === "restart" && attempt === 0))) {
+  if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || (["restart", "stopped"].includes(behavior) && attempt === 0))) {
     // OpenCode v2 starts its standalone server detached. This child
     // deliberately outlives ordinary CLI termination unless cleaned up.
     const server = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
@@ -136,7 +146,11 @@ async function main() {
   if (provider === "opencode") json({ type: "step_start", sessionID: "session-" + process.pid });
   if (provider === "openai" && behavior !== "legacy") finish(0);
   await delay(400);
-  if (behavior === "budget") {
+  if (behavior === "stopped" && attempt === 0) {
+    process.kill(process.pid, "SIGSTOP");
+    await delay(30000);
+    return;
+  } else if (behavior === "budget") {
     tick(250);
     await delay(30000);
     return;
@@ -213,15 +227,6 @@ main().catch(() => { process.exitCode = 1; });
   });
   const attempts = () =>
     fs.readFileSync(tracked, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
-  const processGone = (pid) => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-      return true;
-    }
-  };
   const stopIfAlive = (pid) => {
     try {
       process.kill(pid, "SIGKILL");
@@ -240,12 +245,23 @@ main().catch(() => { process.exitCode = 1; });
       stderr += chunk;
     });
     const timeout = setTimeout(() => child.kill("SIGINT"), 20000);
+    const closed = new Promise((resolve, reject) => {
+      child.once("close", resolve);
+      child.once("error", reject);
+    });
     let status;
     try {
-      status = await new Promise((resolve, reject) => {
-        child.once("close", resolve);
-        child.once("error", reject);
-      });
+      if (behavior === "stopped") {
+        let stopped = false;
+        for (let poll = 0; poll < 120 && !stopped; poll++) {
+          const model = attempts()[0]?.pid;
+          stopped = Boolean(model && processState(model).startsWith("T"));
+          if (!stopped) await delay(50);
+        }
+        assert.ok(stopped, "the fixture CLI did not stop before advancing the stall clock");
+        fs.writeFileSync(clock, "10061\n");
+      }
+      status = await closed;
     } finally {
       clearTimeout(timeout);
     }
@@ -457,4 +473,14 @@ test("a watchdog that cannot start fails before running the model", async (t) =>
   assert.match(r.stdout, /^::error::Could not start the security scan stall watchdog$/m);
   oneError(r.stdout);
   assert.equal(r.result, undefined);
+});
+
+test("OpenCode watchdog stops a suspended CLI and its detached server before restarting", async (t) => {
+  const r = await run(t, "opencode", "stopped");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 2);
+  assert.ok(r.recorded[0].modelServerPid);
+  assert.equal(r.recorded[1].previousServerGone, true);
+  assert.match(r.stdout, restart);
+  assert.deepEqual(r.result.structured_output, structured);
 });

@@ -1733,6 +1733,9 @@ follow the [installed procedure](../.github/gh-agent-kit/scan-stand-in.md),
 including its manual launch and separate `post` step. The direct
 `security-scan-local.mjs` command also supports runs without a PR number.
 
+The local command validates `KIT_SECURITY_STALL_MINUTES` along with shared
+scan settings. The stall watchdog runs in the GitHub Actions workflow.
+
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
 packages), git 2.41 or later (for `git --attr-source`, which Git 2.41.0's

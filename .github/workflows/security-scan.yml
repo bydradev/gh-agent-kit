@@ -1852,7 +1852,7 @@ jobs:
             local active pid=${model_pid:-}
             if [ -z "$pid" ] && [ -n "${model_last+set}" ] && [ "${!:-}" != "$model_last" ]; then pid=$!; fi
             [ -n "$pid" ] || return 0
-            for active in $(jobs -pr); do
+            for active in $(jobs -pr; jobs -ps); do
               if [ "$active" = "$pid" ]; then
                 model_end "$active" || true
                 wait "$active" 2>/dev/null || true

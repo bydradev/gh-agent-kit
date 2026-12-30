@@ -844,6 +844,12 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_RUNNER: claude-code\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: { KIT_SECURITY_EFFORT: "high" } },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\n", vars: {} },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 4\n", vars: {} },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 8\n", vars: { KIT_SECURITY_STALL_MINUTES: "5" } },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 6\n", vars: {} },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "0" } },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "05" } },
     { file: "KIT_SECURITY_MAX_FILES: 301\n", vars: {} },
     { file: "KIT_SECURITY_RUNNER: opencode\n", vars: {} },
     { file: "KIT_SECURITY_MODEL: gpt-5\n", vars: {} },
@@ -911,6 +917,7 @@ test("the settings come from the default branch's file and the variables, checke
         EFFORT: k("EFFORT"),
         MAX_TURNS: k("MAX_TURNS"),
         TIMEOUT: k("TIMEOUT_MINUTES"),
+        STALL: k("STALL_MINUTES"),
         MAX_FILES: k("MAX_FILES"),
         MAX_LINES: k("MAX_LINES"),
       });
@@ -925,6 +932,7 @@ test("the settings come from the default branch's file and the variables, checke
               effort: out.KIT_SECURITY_EFFORT,
               maxTurns: Number(out.KIT_SECURITY_MAX_TURNS),
               timeoutMinutes: Number(out.KIT_SECURITY_TIMEOUT_MINUTES),
+              stallMinutes: Number(out.KIT_SECURITY_STALL_MINUTES),
               maxFiles: Number(out.KIT_SECURITY_MAX_FILES),
               maxLines: Number(out.KIT_SECURITY_MAX_LINES),
               warnings: check.stdout.split("\n").filter((l) => l.startsWith("::warning::")).map((l) => l.slice(11)),
@@ -994,7 +1002,7 @@ test("OpenAI uses the live default branch runner and a fresh verification", (t) 
     verify: { output: result({ verdicts: [VERDICTS.verdicts[0]] }) },
   });
   const fx = fixture(t, {
-    settings: OPENAI_SETTINGS + "KIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\nKIT_SECURITY_MAX_TURNS: 20\nKIT_SECURITY_TIMEOUT_MINUTES: 4\n",
+    settings: OPENAI_SETTINGS + "KIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\nKIT_SECURITY_MAX_TURNS: 20\nKIT_SECURITY_TIMEOUT_MINUTES: 4\nKIT_SECURITY_STALL_MINUTES: 3\n",
     baseFiles: { [OPENAI_COMPANION]: companion.code },
     headFiles: { [OPENAI_COMPANION]: 'throw new Error("poisoned head runner");\n' },
   });
