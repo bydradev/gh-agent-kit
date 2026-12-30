@@ -330,11 +330,13 @@ jobs:
             esac
           }
           was=()
+          was_raw=()
           skill_links=()
           while IFS= read -r raw; do
             p=$(canonical_path "$raw") || continue
             has "$p" "${was[@]}" || was+=("$p")
-            if ! skip "$p"; then remember_skill "$raw"; fi
+            was_raw+=("$raw")
+            if [ "$dirty" = true ] && ! skip "$p"; then remember_skill "$raw"; fi
           done <<< "$locked_paths"
           # Locate actual uses keys in the YAML syntax tree and compare the
           # original bytes with only their SHA and version tokens masked.
@@ -412,14 +414,18 @@ jobs:
             known_ref=yes
             locked_manifest=$(manifest "$ref")
             before=()
+            prunable=()
             while IFS=$'\t' read -r line raw; do
               p=${line#seed }
               before+=("$line")
               if skip "$p"; then continue; fi
+              # Pruning uses the exact old manifest spelling in the lock.
+              # For clean installs the manifest also defines link eligibility.
+              if [ "$line" = "$p" ] && has "$raw" "${was_raw[@]}"; then prunable+=("$p"); fi
+              if [ "$dirty" != true ]; then remember_skill "$raw"; fi
               if ! has "$p" "${was[@]}"; then
                 if [ "$dirty" = true ]; then continue; fi
                 printf 'unlisted   %s (missing from the lock)\n' "$p" >> "$local_edits"
-                remember_skill "$raw"
               fi
               have=$(entry target HEAD "$p")
               if [ -z "$have" ]; then
@@ -512,10 +518,10 @@ jobs:
             done <<< "$release_manifest"
             for p in "${release_before[@]}"; do
               if ! skip "$p" && ! has "$p" "${now[@]}" && has "$p" "${before[@]}"; then
-                if has "$p" "${was[@]}"; then
+                if has "$p" "${prunable[@]}"; then
                   printf 'removed    %s\n' "$p" >> "$updates"
                 else
-                  printf 'removed    %s (absent from old lock; repair inventory or remove by hand before updating)\n' "$p" >> "$updates"
+                  printf 'removed    %s (old lock lacks the manifest spelling; repair inventory or remove by hand before updating)\n' "$p" >> "$updates"
                 fi
               fi
             done
@@ -639,7 +645,7 @@ jobs:
           if [ "$UPGRADE" = unknown ]; then
             restore="Verify the locked ref before choosing an installation commit."
           elif [ "$UPGRADE" = diverged ]; then
-            release_option=" The locked ref and $KIT_TAG (\`$KIT_REF\`) have diverged. Restoring local files leaves the release differences. Review those differences before deciding whether to migrate."
+            release_option=" The locked ref and $KIT_TAG (\`$KIT_REF\`) have diverged. Restoring local files leaves the release differences. Review those differences before deciding whether to migrate. If you migrate, review and remove dropped kit files by hand because the installer cannot prune across this history."
           elif [ "$UPGRADE" = yes ]; then
             release_option=" To update, check out $KIT_TAG (\`$KIT_REF\`) instead."
             if [ -s "$RUNNER_TEMP/kit-release.out" ]; then title="Update gh-agent-kit to $KIT_TAG"; fi
@@ -654,7 +660,7 @@ jobs:
 
           $restore$release_option Run \`./install.sh --check /path/to/this-repository\` to preview the changes before applying them with \`./install.sh /path/to/this-repository\`.
 
-          An install would replace ordinary edits to managed files. It refuses an edited \`.github/scripts/review-local.mjs\` or an obstructing symlink or directory on a managed path. Move the obstruction aside before retrying. Correct executable-bit differences that persist after installation by hand. Repair skill links marked for manual repair and any Work tracking block the installer cannot place [using the setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#updates).
+          An install would replace ordinary edits to managed files. It refuses an edited \`.github/scripts/review-local.mjs\` or an obstructing symlink or directory on a managed path. Move the obstruction aside before retrying. Correct executable-bit differences that persist after installation by hand. When removing dropped files by hand, remove their obsolete kit-owned skill links and preserve custom links. Repair skill links marked for manual repair and any Work tracking block the installer cannot place [using the setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#updates).
 
           Commit the result on a branch and open a pull request. This issue is closed once the installation is current and no differences are reported."
           if [ -n "$open" ]; then

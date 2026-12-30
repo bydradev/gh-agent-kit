@@ -2488,7 +2488,8 @@ reports missing or altered managed files and missing or unexpected entries
 in a clean lock's inventory. Inventory errors belong to the local report.
 The release comparison uses the clean lock's kit manifest for membership.
 Before updating, repair the old inventory or manually remove any dropped
-files that the notice marks as absent from the old lock.
+files whose lock paths are absent or spelled differently from the old kit
+manifest. The installer only prunes exact path spelling matches.
 For a dirty install that records extra paths, the check verifies presence
 and skill links and flags files without a locked baseline.
 The check ignores a workflow change that consists solely of SHA pin bumps
@@ -2528,6 +2529,10 @@ shell scripts executable and other newly copied files non-executable.
 For a restore, check out the locked ref in a clone of the kit. The notice
 offers the release for an update when it descends from the installed ref.
 If the two refs have diverged, compare them before choosing to migrate.
+The installer cannot prune dropped files across diverged history. If you
+migrate, review and remove dropped files by hand. When removing dropped
+files by hand, also remove their obsolete kit-owned skill links and preserve
+custom links.
 Run `install.sh --check` to preview, run `install.sh` to apply the
 changes, then open a pull request with the result. The workflow opens the
 issue with the job token, so it starts no

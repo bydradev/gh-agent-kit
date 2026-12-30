@@ -673,7 +673,7 @@ test("release changes are separate from incorrect clean lock membership", (t) =>
     "updated    run.sh",
     "added      new.txt",
     "added      s3.md",
-    "removed    gone.txt (absent from old lock; repair inventory or remove by hand before updating)",
+    "removed    gone.txt (old lock lacks the manifest spelling; repair inventory or remove by hand before updating)",
   ) + localReport(
     "unlisted   gone.txt (missing from the lock)",
     "unlisted   keep.txt (missing from the lock)",
@@ -741,8 +741,17 @@ test("dot and repeated separator aliases work across locks and manifests", (t) =
     "updated    run.sh",
     "added      new.txt",
     "added      s3.md",
-    "removed    gone.txt",
+    "removed    gone.txt (old lock lacks the manifest spelling; repair inventory or remove by hand before updating)",
   ) + localReport("changed    " + WORKFLOW));
+});
+
+test("a differently spelled clean lock entry cannot hide a missing skill link", (t) => {
+  const kit = kitFixture(t);
+  const lock = LOCK_AT(kit.second, true);
+  lock.paths = lock.paths.map((p) => p === SKILL ? "./" + p : p);
+  const r = compare(t, kit, lock);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, linksReport("missing    " + LINK + " (check installer preview)"));
 });
 
 test("dirty lock extras report missing paths and skill links without a baseline", (t) => {
@@ -784,6 +793,8 @@ test("a diverged release notice distinguishes restore from migration", (t) => {
   assert.equal(posted.status, 0, posted.stderr);
   const body = posted.writes[0].find((arg) => arg.startsWith("body="));
   assert.match(body, /have diverged. Restoring local files leaves the release differences/);
+  assert.match(body, /review and remove dropped kit files by hand/);
+  assert.match(body, /remove their obsolete kit-owned skill links and preserve custom links/);
   assert.doesNotMatch(body, /To update/);
 });
 
