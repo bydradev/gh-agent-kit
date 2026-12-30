@@ -47,18 +47,35 @@ const verifySchema = {
 
 function processState(pid) {
   const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-  return status.status === 0 ? status.stdout.trim() : "";
+  if (status.error) throw status.error;
+  if (status.status === 0) return status.stdout.trim();
+  if (status.status === 1 && !status.stdout.trim() && !status.stderr.trim()) return "";
+  throw new Error("could not read fixture process state: " + status.stderr);
 }
 
 function processGone(pid) {
   try {
     process.kill(pid, 0);
     // A dead detached server may briefly remain in the process table.
-    return processState(pid).startsWith("Z");
+    const state = processState(pid);
+    if (state) return state.startsWith("Z");
+    // The kernel may have reaped the process between the first two calls.
+    process.kill(pid, 0);
+    return false;
   } catch (error) {
     if (error.code !== "ESRCH") throw error;
     return true;
   }
+}
+
+function stepGroupOwnsScript(pid, dir) {
+  const { status, stdout } = spawnSync("ps", ["-axwwo", "pgid=,args="], { encoding: "utf8" });
+  if (status !== 0) return false;
+  const script = path.join(dir, "step.sh");
+  return stdout.split("\n").some((line) => {
+    const match = line.trim().match(/^(\d+)\s+(.+)$/);
+    return match?.[1] === String(pid) && match[2].endsWith(" " + script);
+  });
 }
 
 async function run(
@@ -274,7 +291,11 @@ main().catch(() => { process.exitCode = 1; });
   const script = stepScript(FILE, name)
     .replaceAll("/opt/agent-kit/claude", executable)
     .replaceAll("/opt/agent-kit/opencode", executable);
-  const child = spawnStep(dir, script, {
+  const fixtureScript =
+    behavior === "pipe-holder"
+      ? '(printf "fixture pipe holder %s\\n" "$BASHPID"; while :; do sleep 60; done) &\nexit 0\n'
+      : script;
+  const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
     FIXTURE_CLOCK: clock,
     FIXTURE_ATTEMPTS: tracked,
@@ -308,6 +329,7 @@ main().catch(() => { process.exitCode = 1; });
     }
   };
   let reaped = false;
+  let deadlineExpired = false;
   try {
     let stdout = "";
     let stderr = "";
@@ -321,8 +343,11 @@ main().catch(() => { process.exitCode = 1; });
     let hardTimeout;
     const expired = new Promise((_, reject) => {
       hardTimeout = setTimeout(
-        () => reject(new Error("scan fixture exceeded its hard deadline\n" + stdout + stderr)),
-        24000,
+        () => {
+          deadlineExpired = true;
+          reject(new Error("scan fixture exceeded its hard deadline\n" + stdout + stderr));
+        },
+        behavior === "pipe-holder" ? 1500 : 24000,
       );
     });
     const closed = new Promise((resolve, reject) => {
@@ -393,6 +418,7 @@ main().catch(() => { process.exitCode = 1; });
     if (printed) {
       assert.equal(printed.status, 0, printed.stdout + printed.stderr);
       assert.doesNotMatch(printed.stdout + printed.stderr, privateText);
+      assert.doesNotMatch(printed.stderr, /fixture stderr attempt|fixture-private-label/);
     }
     const resultText = fs.existsSync(result) ? fs.readFileSync(result, "utf8").trim() : "";
     return {
@@ -412,11 +438,17 @@ main().catch(() => { process.exitCode = 1; });
       }
       if (fs.existsSync(serverPid)) stopIfAlive(Number(fs.readFileSync(serverPid, "utf8")));
     }
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if (error.code !== "ESRCH") throw error;
+    try {
+      const live = child.exitCode === null && child.signalCode === null;
+      // If the leader already exited, require a member of the detached
+      // group to still carry this fixture's unique script path.
+      if (child.pid && (live || (deadlineExpired && stepGroupOwnsScript(child.pid, dir)))) {
+        stopIfAlive(-child.pid);
+      }
+    } finally {
+      if (deadlineExpired) {
+        child.stdout.destroy();
+        child.stderr.destroy();
       }
     }
   }
@@ -634,4 +666,17 @@ test("cancelling during watchdog teardown lets it reap the detached OpenCode ser
   assert.ok(r.recorded[0].modelServerPid);
   assert.match(r.stdout, /cause: runner shutdown or cancel/);
   assert.equal(r.result, undefined);
+});
+
+test("a deadline reaps the owned step group after its shell exits with a pipe holder", async (t) => {
+  let holder;
+  await assert.rejects(run(t, "claude", "pipe-holder"), (error) => {
+    assert.match(error.message, /scan fixture exceeded its hard deadline/);
+    const pid = error.message.match(/fixture pipe holder (\d+)/);
+    assert.ok(pid, error.message);
+    holder = Number(pid[1]);
+    return true;
+  });
+  for (let poll = 0; poll < 20 && !processGone(holder); poll++) await delay(50);
+  assert.ok(processGone(holder), "the owned fixture pipe holder survived");
 });

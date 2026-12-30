@@ -1698,8 +1698,11 @@ source comment says providers such as DeepSeek asked for because a model
 can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
 When an OpenCode pass is cancelled or the watchdog ends it without another
 retry, the next step prints up to 50 stderr lines from the final attempt with
-workflow commands disabled. When the base supplies a public-content
-checker, the lines must pass it before they appear. The log can show whether the request was waiting, retrying or stalled.
+workflow commands disabled. On cancellation, if no model attempt wrote
+stderr, the step can show the model-list server's setup log instead.
+When the base supplies a public-content checker, the lines must pass it
+before they appear. The log can show whether the request was waiting,
+retrying or stalled.
 
 ### The local security scan
 

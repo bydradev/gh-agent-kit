@@ -1075,19 +1075,26 @@ test("maps public workflow failure statuses and suppresses native child exceptio
 });
 
 test("scan progress does not write inside the checkout when runner temp overlaps", async (t) => {
-  const { env, workspace } = await fixture(t);
+  const { env, workspace, temp } = await fixture(t);
   const nested = path.join(workspace, "nested");
-  await fs.mkdir(nested);
+  await fs.rename(temp, nested);
   const counter = path.join(nested, "openai-completed-turns");
   await fs.writeFile(counter, "preserved\n");
+  const before = (await fs.readdir(nested)).sort();
+  let requests = 0;
   await assert.rejects(
-    runOpenAI("scan", { ...env, RUNNER_TEMP: nested, RESULT: path.join(nested, "result.json") }, {
+    runOpenAI("scan", { ...env, RUNNER_TEMP: nested, SCAN_INPUT: path.join(nested, "scan-input"), RESULT: path.join(nested, "result.json") }, {
       reportScanProgress: true,
-      fetchImpl: () => assert.fail("overlapping directories must not reach the API"),
+      fetchImpl: () => {
+        requests++;
+        return answer();
+      },
     }),
+    { message: "other" },
   );
+  assert.equal(requests, 0);
   assert.equal(await fs.readFile(counter, "utf8"), "preserved\n");
-  assert.deepEqual(await fs.readdir(nested), ["openai-completed-turns"]);
+  assert.deepEqual((await fs.readdir(nested)).sort(), before);
 });
 
 test("a pending OpenAI retry counts once after its response completes", { timeout: 5000 }, async (t) => {
@@ -1120,4 +1127,37 @@ test("a pending OpenAI retry counts once after its response completes", { timeou
   response.resolve(second);
   assert.deepEqual((await run).structured_output, scanResult);
   assert.deepEqual(turns, [1, 2, 3]);
+});
+
+test("the real scan progress publisher writes turns and bounded backoff for the watcher", async (t) => {
+  const { env, scan, temp } = await fixture(t);
+  const [first, second, final] = [...scanReads(scan), answer()];
+  const counter = path.join(temp, "openai-completed-turns");
+  const backoff = counter + ".backoff";
+  const readCounter = () => fs.readFile(counter, "utf8");
+  let calls = 0;
+  const before = Math.floor(Date.now() / 1000);
+  const result = await runOpenAI("scan", env, {
+    reportScanProgress: true,
+    wait: async (ms) => {
+      assert.equal(ms, 60_000);
+      assert.equal(await readCounter(), "1\n");
+      const value = await fs.readFile(backoff, "utf8");
+      assert.match(value, /^1 \d+ \d+\n$/);
+      const [, from, until] = value.trim().split(" ").map(Number);
+      assert.ok(from >= before && from <= Math.floor(Date.now() / 1000));
+      assert.equal(until - from, 60);
+    },
+    fetchImpl: async () => {
+      calls++;
+      assert.equal(await readCounter(), ["0\n", "1\n", "1\n", "2\n"][calls - 1]);
+      if (calls === 1) return first;
+      if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "60" } });
+      if (calls === 3) return second;
+      return final;
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(await readCounter(), "3\n");
+  assert.deepEqual(result.structured_output, scanResult);
 });
