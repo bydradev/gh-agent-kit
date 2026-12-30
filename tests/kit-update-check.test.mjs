@@ -13,7 +13,7 @@ const compareScript = stepScript("kit-update-check.yml", "Compare the lock with 
 const noticeScript = stepScript("kit-update-check.yml", "Open, update or close the notice");
 
 const SOURCE = "github.com/acme/kit";
-const WORKFLOW = ".github/workflows/example.yml";
+const WORKFLOW = ".github/workflows/example+workflow.yml";
 const SKILL = ".agents/skills/example/SKILL.md";
 const LINK = ".claude/skills/example";
 const LINK_TARGET = "../../.agents/skills/example";
@@ -27,7 +27,7 @@ const WORKFLOW_TEXT = [
   "    runs-on: ubuntu-latest",
   "    steps:",
   "      - " + PIN_LINE,
-  "      - uses: actions/another@" + SHA + " # v3.0.0",
+  "      - \"uses\": actions/another@" + SHA + " # v3.0.0",
   "      - run: |",
   "          cat <<'EOF'",
   "          " + PIN_LINE,
@@ -594,6 +594,7 @@ test("only real workflow SHA pins and their version annotations are ignored", { 
   const changed = localReport("changed    " + WORKFLOW);
   for (const [text, mode, report] of [
     [bumped, 0o644, ""],
+    [WORKFLOW_TEXT.replace("actions/another@" + SHA + " # v3", "actions/another@" + "c".repeat(40) + " # v4"), 0o644, ""],
     [WORKFLOW_TEXT.replace("v1.0.0", "v2.0.0"), 0o644, changed],
     [bumped.replace("v3.0.0", "v4.0.0"), 0o644, changed],
     [bumped, 0o755, changed],
@@ -633,6 +634,45 @@ test("the locked manifest exempts seed content and own forms from local drift", 
   });
   assert.equal(local.status, 0, local.stderr);
   assert.equal(local.report, localReport("missing    s3.md"));
+});
+
+test("clean lock inventories and seed destinations are checked", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t, { forms: true });
+  const lock = LOCK_AT(kit.third, true);
+  lock.issue_forms = "own";
+  lock.paths = lock.paths.filter((p) => p !== SKILL);
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.unlinkSync(path.join(target, "s1.md"));
+      fs.symlinkSync("s3.md", path.join(target, "s1.md"));
+      fs.unlinkSync(path.join(target, "s3.md"));
+      fs.mkdirSync(path.join(target, "s3.md"));
+      fs.writeFileSync(path.join(target, "s3.md", "entry"), "obstruction\n");
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, localReport(
+    "unlisted   " + SKILL + " (missing from the lock)",
+    "changed    s1.md (seed must be a regular file)",
+    "changed    s3.md (seed must be a regular file)",
+  ) + linksReport("missing    " + LINK + " (install can create it)"));
+});
+
+test("a diverged release notice distinguishes restore from migration", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t);
+  const other = kit.after("commit-tree", kit.first + "^{tree}", "-m", "different release lineage");
+  kit.after("tag", "v0.3.0", other);
+  const r = compare(t, kit, LOCK_AT(kit.second, true));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.outputs.upgrade, "diverged");
+  const posted = notice(t, {
+    state: r.outputs.state, upgrade: r.outputs.upgrade, lockedRef: r.outputs.locked_ref,
+    issues: [], report: r.report,
+  });
+  assert.equal(posted.status, 0, posted.stderr);
+  const body = posted.writes[0].find((arg) => arg.startsWith("body="));
+  assert.match(body, /have diverged. Restoring local files leaves the release differences/);
+  assert.doesNotMatch(body, /To update/);
 });
 
 test("missing skill links and links needing manual repair have their own section", { skip: needsBash4 }, (t) => {
@@ -693,7 +733,7 @@ test("a local-only notice uses a local-differences title", (t) => {
   assert.equal(r.writes.length, 1);
   assert.ok(r.writes[0].includes("title=Review gh-agent-kit installation"));
   assert.ok(r.writes[0].some((arg) => arg.includes(report.trimEnd())));
-  assert.ok(r.writes[0].some((arg) => arg.includes("Correct executable-bit differences on otherwise identical non-shell files by hand.")));
+  assert.ok(r.writes[0].some((arg) => arg.includes("Correct executable-bit differences that persist after installation by hand.")));
 });
 
 test("a clean real installation and an action pin bump alone both stay current", { skip: needsBash4 }, (t) => {
