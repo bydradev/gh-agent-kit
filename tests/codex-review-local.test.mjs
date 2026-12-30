@@ -1238,7 +1238,7 @@ function evidence(input) {
 }
 
 test("review and scan excerpt oversized committed context without changing the diff", (t) => {
-  const { repo, root, git, commit, run, invocation } = fixture(t);
+  const { repo, root, git, commit, run, invocation, invocations } = fixture(t);
   const filename = "support:fixture.js";
   const padding = `// ${"x".repeat(97)}\n`.repeat(2_400);
   const content = "// COMMITTED_FIRST\n// COMMITTED_SECOND\n";
@@ -1312,6 +1312,32 @@ test("review and scan excerpt oversized committed context without changing the d
   assert.equal(incomplete.status, 3);
   assert.equal(incomplete.stdout, "");
   assert.match(incomplete.stderr, /incomplete coverage.*support:fixture\.js/);
+
+  const failedScan = run("scan", {
+    ...withContext,
+    response: candidateResponse(),
+    verify: [
+      { index: 0, verdict: "incomplete", reason: "The excerpt omits required caller code." },
+    ],
+  });
+  assert.equal(failedScan.status, 3);
+  assert.equal(failedScan.stdout, "");
+  assert.match(failedScan.stderr, /scan verification lacked evidence/);
+  const calls = invocations();
+  assert.equal(calls.length, 2);
+  const [scan, verifier] = calls.map(({ input }) => evidence(input));
+  assert.deepEqual(verifier.context, scan.context);
+  assert.deepEqual(
+    verifier.context.find(({ path }) => path === filename),
+    { ...range, content },
+  );
+  assert.equal(verifier.candidates[0].title, candidate.title);
+  assert.match(
+    calls[1].input,
+    /inclusive, one-based lines\. Omitted lines are outside those bounds/,
+  );
+  assert.match(calls[1].input, /Use incomplete when omitted context/);
+  assert.doesNotMatch(calls[1].input, /OMITTED_BEFORE|OMITTED_AFTER|UNCOMMITTED_CONTEXT/);
 });
 
 test("line-range context rejects invalid selections before invoking the runner", (t) => {
@@ -2040,6 +2066,65 @@ test("partial coverage records limits naming omitted changed paths only", (t) =>
   const malformed = run("review", { revision, response: { ...response, reviewedPaths: [] } });
   assert.equal(malformed.status, 3);
   assert.equal(malformed.stdout, "");
+});
+
+test("partial review retains findings when an omitted changed path is excerpted", (t) => {
+  const { repo, root, git, commit, run, invocation } = fixture(t);
+  const filename = "large.js";
+  const content = "// supporting line\n";
+  writeFileSync(join(repo, filename), content + "// " + "a".repeat(140_000) + "\n");
+  git("add", "--", filename);
+  git("commit", "-m", "Add supporting file in base");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, filename), content + "// " + "b".repeat(140_000) + "\n");
+  git("add", "--", filename);
+  git("commit", "-m", "Replace a large line in the supporting file");
+  const revision = commit(3);
+
+  const limit = { reason: "caller", path: filename };
+  const response = { ...autoCoverage, limits: [limit], findings: [candidate] };
+  const options = { baseRef, revision, response };
+  const excerpt = { ...options, extraArgs: ["--context-lines", `${filename}:1-1`] };
+  const first = run("review", excerpt);
+  assert.equal(first.status, 4, first.stderr);
+  const report = JSON.parse(first.stdout);
+  const range = { path: filename, start: 1, end: 1, totalLines: 2 };
+  const limits = [{ ...limit, partition: 1 }];
+  assert.deepEqual(report.coverage.contextRanges, [range]);
+  assert.deepEqual(report.limits, limits);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].title, candidate.title);
+  const supplied = evidence(invocation().input);
+  assert.deepEqual(supplied.omittedChangedPaths, [filename]);
+  assert.deepEqual(supplied.context, [{ ...range, content }]);
+
+  const previous = join(root, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const id = report.findings[0].id;
+  const followUp = run("review", {
+    ...excerpt,
+    previous,
+    response: {
+      ...response,
+      findings: [{ ...candidate, previousId: id }],
+      dispositions: [{ id, status: "remaining", reason: "The fixture finding still applies." }],
+    },
+  });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  const nextReport = JSON.parse(followUp.stdout);
+  assert.equal(nextReport.round, 2);
+  assert.deepEqual(nextReport.limits, limits);
+  assert.deepEqual(nextReport.findings, report.findings);
+
+  for (const contextOptions of [
+    { context: [filename] },
+    { extraArgs: ["--context-lines", `${filename}:1-2`] },
+  ]) {
+    const completeContext = run("review", { ...options, ...contextOptions });
+    assert.equal(completeContext.status, 3);
+    assert.equal(completeContext.stdout, "");
+    assert.match(completeContext.stderr, /incomplete coverage.*large\.js/);
+  }
 });
 
 test("scoped base guidance applies when a prior finding path drops out of the diff", (t) => {

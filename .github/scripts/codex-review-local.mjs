@@ -823,6 +823,12 @@ function validContextCoverage(coverage) {
   );
 }
 
+function hasWholeContext({ contextPaths, contextRanges }, filename) {
+  if (!contextPaths.includes(filename)) return false;
+  const range = contextRanges?.find(({ path }) => path === filename);
+  return !range || (range.start === 1 && range.end === range.totalLines);
+}
+
 function validPreviousCoverage(coverage, verdict, findings) {
   const sharedFields = ["changedPaths", "reviewedPaths", "contextPaths", "reviewedCommits"];
   const legacy = hasFields(coverage, sharedFields);
@@ -1006,7 +1012,7 @@ function previousReport(filename, mode, selection) {
           entry.partition >= 1 &&
           previous.coverage.partitions[entry.partition - 1] &&
           previous.coverage.changedPaths.includes(entry.path) &&
-          !previous.coverage.contextPaths.includes(entry.path) &&
+          !hasWholeContext(previous.coverage, entry.path) &&
           !previous.coverage.partitions[entry.partition - 1].paths.includes(entry.path),
       ),
     "previous report is not a completed report for this mode",
@@ -2228,10 +2234,13 @@ async function main(args, legacy) {
   );
   const changes = committedDiff(git, base, head, mergeBase);
   const context = committedContext(git, head, contextEntries);
-  const contextPaths = context.map(({ path }) => path);
   const contextRanges = context
     .filter(({ start }) => start !== undefined)
     .map(({ path, start, end, totalLines }) => ({ path, start, end, totalLines }));
+  const contextCoverage = {
+    contextPaths: context.map(({ path }) => path),
+    ...(contextRanges.length ? { contextRanges } : {}),
+  };
   const messages = mode === "review" ? committedMessages(git, base, head) : [];
   const previousFindings = [
     ...(previous?.findings ?? []),
@@ -2332,12 +2341,11 @@ async function main(args, legacy) {
           mode,
           info.label,
           (filename) => Boolean(regularBlob(git, head, filename)),
-          // Missing lines in an explicit excerpt may lie outside the patch as well.
           (filename) =>
             partial &&
             allPaths.has(filename) &&
             !diff.ranges.has(filename) &&
-            !contextPaths.includes(filename),
+            !hasWholeContext(contextCoverage, filename),
         );
         if (mode === "scan" && result.findings.length)
           result = await verifyScan(result, prompt, run, runner, contextRanges.length > 0);
@@ -2389,8 +2397,7 @@ async function main(args, legacy) {
     coverage: {
       changedPaths,
       reviewedPaths,
-      contextPaths,
-      ...(contextRanges.length ? { contextRanges } : {}),
+      ...contextCoverage,
       reviewedCommits,
       partitions: reviewedPartitions,
       unreviewedPaths,

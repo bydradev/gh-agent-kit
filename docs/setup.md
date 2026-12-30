@@ -927,11 +927,15 @@ entire prompt still has to fit its own budget.
 The report lists all supporting files in `coverage.contextPaths`.
 When excerpts are supplied, `coverage.contextRanges` gives each
 excerpt's path, first and last line numbers and total line count.
-The reviewer treats the excerpt as partial evidence for that supporting
-file. If omitted lines contain essential evidence, the run is
-incomplete. Both options add head evidence alongside the committed
-patch. Repeat the applicable context options on follow-up runs and check
-the line numbers against the new head.
+The reviewer treats the excerpt as evidence for the selected lines.
+If omitted lines contain essential evidence, the run is incomplete
+(exit 3). In a partitioned run, an essential gap outside the current
+partition in a changed file supplied only as an excerpt is recorded as
+a limit in the partial report (exit 4) and requires supplemental review.
+A range spanning every line counts as whole-file context. Both options
+add head evidence alongside the committed patch. Repeat the applicable
+context options on follow-up runs and check the line numbers against the
+new head.
 
 Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows

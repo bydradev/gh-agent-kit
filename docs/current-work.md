@@ -14,6 +14,14 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Supporting excerpts for local review and scan (2026-12-30)
+
+The [local pre-PR commands](setup.md#local-pre-pr-review-and-scan) add
+`--context-lines` for supporting evidence that would exceed the prompt
+budget as a whole file. This supports
+[issue #256](https://github.com/bydradev/gh-agent-kit/issues/256). Reports record
+the supplied ranges and flag missing changed evidence for supplemental review.
+
 ### Installed kit differences in weekly notices (2026-12-30)
 
 [Issue #232](https://github.com/bydradev/gh-agent-kit/issues/232) adds a
