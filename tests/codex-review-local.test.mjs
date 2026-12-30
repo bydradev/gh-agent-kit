@@ -1237,6 +1237,133 @@ function evidence(input) {
   return JSON.parse(input.split("\n\n").at(-1));
 }
 
+test("review and scan excerpt oversized committed context without changing the diff", (t) => {
+  const { repo, root, git, commit, run, invocation } = fixture(t);
+  const filename = "support:fixture.js";
+  const padding = `// ${"x".repeat(97)}\n`.repeat(2_400);
+  const content = "// COMMITTED_FIRST\n// COMMITTED_SECOND\n";
+  writeFileSync(
+    join(repo, filename),
+    padding + "// OMITTED_BEFORE\n" + content + "// OMITTED_AFTER\n",
+  );
+  git("add", "--", filename);
+  git("commit", "-m", "Add oversized supporting file");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+  writeFileSync(join(repo, filename), "// UNCOMMITTED_CONTEXT\n");
+
+  const options = { baseRef, revision, launcher: neutralScript, extraArgs: ["--runner", "codex"] };
+  const fullContext = run("scan", { ...options, context: [filename] });
+  assert.equal(fullContext.status, 3);
+  assert.match(fullContext.stderr, /committed context exceed.*prompt limit/);
+  const baseline = run("review", options);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const patch = evidence(invocation().input).patch;
+  const previous = join(root, "previous.json");
+  const legacy = JSON.parse(baseline.stdout);
+  assert.equal(Object.hasOwn(legacy.coverage, "contextRanges"), false);
+  writeFileSync(previous, JSON.stringify(legacy));
+
+  const range = { path: filename, start: 2_402, end: 2_403, totalLines: 2_404 };
+  const withContext = {
+    ...options,
+    context: ["caller.js"],
+    extraArgs: [...options.extraArgs, "--context-lines", `${filename}:${range.start}-${range.end}`],
+  };
+  for (const mode of ["review", "scan"]) {
+    const result = run(mode, mode === "review" ? { ...withContext, previous } : withContext);
+    assert.equal(result.status, 0, result.stderr);
+    const { coverage, round } = JSON.parse(result.stdout);
+    assert.equal(round, mode === "review" ? 2 : 1);
+    assert.deepEqual(coverage.contextPaths, ["caller.js", filename]);
+    assert.deepEqual(coverage.contextRanges, [range]);
+    const { input } = invocation();
+    assert.doesNotMatch(input, /OMITTED_BEFORE|OMITTED_AFTER|UNCOMMITTED_CONTEXT/);
+    const supplied = evidence(input);
+    assert.equal(supplied.patch, patch);
+    assert.equal(supplied.context.length, 2);
+    assert.match(
+      supplied.context.find(({ path }) => path === "caller.js").content,
+      /COMMITTED_CALLER/,
+    );
+    assert.deepEqual(
+      supplied.context.find(({ path }) => path === filename),
+      { ...range, content },
+    );
+    if (mode === "scan") writeFileSync(previous, result.stdout);
+  }
+  const repeated = run("scan", { ...withContext, previous });
+  assert.equal(repeated.status, 0, repeated.stderr);
+  const report = JSON.parse(repeated.stdout);
+  assert.equal(report.round, 2);
+  assert.deepEqual(report.coverage.contextRanges, [range]);
+
+  report.coverage.contextRanges[0].totalLines = range.end - 1;
+  writeFileSync(previous, JSON.stringify(report));
+  const rejected = run("scan", { ...withContext, previous });
+  assert.equal(rejected.status, 3);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /previous report/);
+
+  const incomplete = run("review", {
+    ...withContext,
+    response: { ...autoCoverage, limits: [{ reason: "caller", path: filename }] },
+  });
+  assert.equal(incomplete.status, 3);
+  assert.equal(incomplete.stdout, "");
+  assert.match(incomplete.stderr, /incomplete coverage.*support:fixture\.js/);
+});
+
+test("line-range context rejects invalid selections before invoking the runner", (t) => {
+  const { repo, git, commit, run, invoked } = fixture(t);
+  const largeLine = "x".repeat(145 * 1024) + "\n";
+  for (const filename of ["first.txt", "second.txt"]) {
+    writeFileSync(join(repo, filename), largeLine + "small second line\n");
+  }
+  writeFileSync(join(repo, "huge.txt"), largeLine.repeat(2));
+  writeFileSync(join(repo, "binary.txt"), Buffer.from("text line\n\0binary line\n"));
+  symlinkSync("caller.js", join(repo, "link.txt"));
+  git("add", "--", "first.txt", "second.txt", "huge.txt", "binary.txt", "link.txt");
+  git("commit", "-m", "Add context fixtures");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+  const cases = [
+    { ranges: ["caller.js"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:0-1"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:01-1"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:2-1"], diagnostic: /ordered range of positive line numbers/ },
+    // A trailing newline does not add another line.
+    { ranges: ["caller.js:1-2"], diagnostic: /range exceeds the file's line count/ },
+    { ranges: ["caller.js:1-9007199254740992"], diagnostic: /positive line numbers/ },
+    { ranges: ["./caller.js:1-1"], diagnostic: /repository-relative file path/ },
+    { ranges: ["first.txt:1-1", "first.txt:2-2"], diagnostic: /duplicate context/ },
+    { ranges: ["caller.js:1-1"], context: ["caller.js"], diagnostic: /duplicate context/ },
+    { ranges: ["link.txt:1-1"], diagnostic: /regular file/ },
+    // Reject nontext even when it falls outside the range.
+    { ranges: ["binary.txt:1-1"], diagnostic: /plain text/ },
+    { ranges: ["huge.txt:2-2"], diagnostic: /git cat-file.*local limits/ },
+    { ranges: ["first.txt:1-1", "second.txt:1-1"], diagnostic: /context exceeds the input limit/ },
+    {
+      ranges: Array.from({ length: 32 }, (_, i) => `file-${i}:1-1`),
+      context: ["caller.js"],
+      diagnostic: /too many/i,
+    },
+  ];
+  for (const { ranges, context, diagnostic } of cases) {
+    const result = run("review", {
+      baseRef,
+      revision,
+      context,
+      extraArgs: ranges.flatMap((range) => ["--context-lines", range]),
+    });
+    const description = JSON.stringify({ ranges, context });
+    assert.equal(result.status, 3, description);
+    assert.equal(result.stdout, "", description);
+    assert.match(result.stderr, diagnostic, description);
+    assert.equal(invoked(), false, description);
+  }
+});
+
 test("large committed changes partition by complete file patch and require supplemental review", (t) => {
   const { repo, git, run, invocations } = fixture(t);
   const names = ["first.js", "second.js", "third.js"];
