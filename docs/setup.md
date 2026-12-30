@@ -1629,10 +1629,11 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   `unknown` if none was seen.
 
 The lines hold only these labels and numbers, never the prompt, the
-model's text, a tool call, or the repository's content. A last line before a
-time-out with `model_progress=no` and a `since_event` of many minutes is a
-run that stopped writing events; one with `model_progress=yes` and rising
-`turns` is a slow run still working. On OpenCode, lines that turn `unknown`
+model's text, a tool call, or the repository's content. On OpenCode, a
+growing `since_event` means the CLI has stopped writing observable
+events. On Claude Code and OpenAI it means no turn has completed, which
+can also happen while a response is streaming. Rising `turns` show the
+model is still completing steps. On OpenCode, lines that turn `unknown`
 after earlier lines had values are a third case: with `cli_state=idle` a new
 attempt has written no event yet, and with `cli_state=unknown` the event
 file could not be read.
@@ -1641,8 +1642,8 @@ file could not be read.
 pass can spend running the model without a completed step. Text, reasoning,
 tool and retry events alone do not reset the clock. A pass can run longer
 than the stall limit while its completed step count keeps advancing.
-Explicit workflow backoff waits consume the job budget and pause the
-model's stall clock.
+Explicit workflow and bounded OpenAI runner backoff waits consume the
+job budget and pause the model's stall clock.
 
 On a stall, the workflow stops and reaps the CLI process group, including
 OpenCode's standalone server, discards partial results and starts the
@@ -1696,9 +1697,9 @@ The wait between streamed chunks uses v2's 15-minute default when
 source comment says providers such as DeepSeek asked for because a model
 can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
 When an OpenCode pass is cancelled or the watchdog ends it without another
-retry, the next step checks the final attempt's last 50 stderr lines
-against the base's public-content check before printing them. The log
-can show whether the request was waiting, retrying or stalled.
+retry, the next step prints up to 50 stderr lines from the final attempt with
+workflow commands disabled. When the base supplies a public-content
+checker, the lines must pass it before they appear. The log can show whether the request was waiting, retrying or stalled.
 
 ### The local security scan
 

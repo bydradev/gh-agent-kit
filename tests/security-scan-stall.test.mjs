@@ -24,6 +24,26 @@ const steps = {
 const restart =
   /^::warning::Restarting stalled security scan model pass \(restart=1, limit=60s, remaining=\d+s\)$/m;
 const structured = { files_reviewed: 2, findings: [] };
+const verified = { verdicts: [{ id: "F1", keep: true, confidence: 9, reason: "Verified input." }] };
+const verifySchema = {
+  type: "object",
+  required: ["verdicts"],
+  properties: {
+    verdicts: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "keep", "confidence", "reason"],
+        properties: {
+          id: { type: "string" },
+          keep: { type: "boolean" },
+          confidence: { type: "integer" },
+          reason: { type: "string" },
+        },
+      },
+    },
+  },
+};
 
 function processState(pid) {
   const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
@@ -87,7 +107,12 @@ printf '%s\\n' '{"data":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-fl
     { mode: 0o755 },
   );
   const schema = path.join(temp, verification ? "verify-schema.json" : "scan-schema.json");
-  fs.writeFileSync(schema, "{}");
+  fs.writeFileSync(schema, JSON.stringify(verification ? verifySchema : {}));
+  const input = path.join(temp, "scan-input");
+  if (verification) {
+    fs.mkdirSync(input, { recursive: true });
+    fs.writeFileSync(path.join(input, "candidates.json"), '{"findings":[{"id":"F1"}]}');
+  }
   fs.writeFileSync(path.join(temp, "claude-settings.json"), "{}");
   const executable = {
     claude: path.join(bin, "claude.mjs"),
@@ -141,12 +166,24 @@ async function main() {
   fs.appendFileSync(FIXTURE_ATTEMPTS, JSON.stringify({
     pid: process.pid, args, modelServerPid, previousServerGone,
   }) + "\\n");
-  const output = ${JSON.stringify(structured)};
+  const output = ${JSON.stringify(verification ? verified : structured)};
+  if (${verification}) {
+    const candidates = JSON.parse(fs.readFileSync(path.join(process.env.SCAN_INPUT, "candidates.json"), "utf8"));
+    if (candidates.findings[0]?.id !== output.verdicts[0].id) throw new Error("wrong candidate");
+  }
   const final = { type: "result", subtype: "success", is_error: false, num_turns: 1, structured_output: output };
   if (provider === "opencode") json({ type: "step_start", sessionID: "session-" + process.pid });
   if (provider === "openai" && behavior !== "legacy") finish(0);
   await delay(400);
-  if (behavior === "stopped" && attempt === 0) {
+  if (behavior === "cancel") {
+    await delay(30000);
+    return;
+  } else if (behavior === "backoff") {
+    fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), "10040 10100\\n");
+    tick(80);
+    await delay(1500);
+    finish(1);
+  } else if (behavior === "stopped" && attempt === 0) {
     process.kill(process.pid, "SIGSTOP");
     await delay(30000);
     return;
@@ -181,7 +218,7 @@ async function main() {
     }
     if (provider === "claude") {
       json({ type: "stream_event", parent_tool_use_id: "child", event: { type: "message_stop" } });
-      json({ ...final, result: text });
+      json({ ...final, result: text, num_turns: 7, structured_output: { ...output, files_reviewed: 7 } });
     }
     if (provider === "openai") console.log(text);
     tick(61);
@@ -209,7 +246,8 @@ main().catch(() => { process.exitCode = 1; });
     FIXTURE_ATTEMPTS: tracked,
     FIXTURE_SERVER: serverPid,
     RUNNER_TEMP: temp,
-    SCAN_INPUT: path.join(temp, "scan-input"),
+    SCAN_INPUT: input,
+    CANDIDATES: verification ? "1" : "",
     RESULT: result,
     HELD: path.join(temp, "held"),
     SCHEMA: schema,
@@ -245,6 +283,13 @@ main().catch(() => { process.exitCode = 1; });
       stderr += chunk;
     });
     const timeout = setTimeout(() => child.kill("SIGINT"), 20000);
+    let hardTimeout;
+    const expired = new Promise((_, reject) => {
+      hardTimeout = setTimeout(
+        () => reject(new Error("scan fixture exceeded its hard deadline\n" + stdout + stderr)),
+        24000,
+      );
+    });
     const closed = new Promise((resolve, reject) => {
       child.once("close", resolve);
       child.once("error", reject);
@@ -261,9 +306,15 @@ main().catch(() => { process.exitCode = 1; });
         assert.ok(stopped, "the fixture CLI did not stop before advancing the stall clock");
         fs.writeFileSync(clock, "10061\n");
       }
-      status = await closed;
+      if (behavior === "cancel") {
+        for (let poll = 0; poll < 120 && attempts().length === 0; poll++) await delay(50);
+        assert.equal(attempts().length, 1, "the OpenAI fixture did not start");
+        child.kill("SIGINT");
+      }
+      status = await Promise.race([closed, expired]);
     } finally {
       clearTimeout(timeout);
+      clearTimeout(hardTimeout);
     }
     const recorded = attempts();
     for (const { pid } of recorded)
@@ -281,7 +332,7 @@ main().catch(() => { process.exitCode = 1; });
       );
     reaped = true;
     const privateText = /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/;
-    assert.doesNotMatch(stdout, privateText);
+    assert.doesNotMatch(stdout + stderr, privateText);
     assert.doesNotMatch(stdout + stderr, /fixture stderr attempt|fixture-private-label/);
     const printName = verification
       ? "Print the verification run's log"
@@ -298,7 +349,7 @@ main().catch(() => { process.exitCode = 1; });
         : undefined;
     if (printed) {
       assert.equal(printed.status, 0, printed.stdout + printed.stderr);
-      assert.doesNotMatch(printed.stdout, privateText);
+      assert.doesNotMatch(printed.stdout + printed.stderr, privateText);
     }
     return {
       log: printed?.stdout,
@@ -317,7 +368,13 @@ main().catch(() => { process.exitCode = 1; });
       }
       if (fs.existsSync(serverPid)) stopIfAlive(Number(fs.readFileSync(serverPid, "utf8")));
     }
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
   }
 }
 
@@ -372,9 +429,16 @@ for (const provider of Object.keys(steps)) {
         r.log,
         /OpenCode's log after the run was stopped by the watchdog, its last 50 lines/,
       );
-      assert.match(r.log, /^::stop-commands::[0-9a-f]{32}$/m);
-      assert.match(r.log, /^fixture stderr attempt 2 line 55$/m);
-      assert.doesNotMatch(r.log, /fixture stderr attempt 1|attempt 2 line 1$/m);
+      const tail = r.log.match(/^::stop-commands::([0-9a-f]{32})\n([\s\S]*?)^::\1::$/m);
+      assert.ok(tail, r.log);
+      assert.deepEqual(tail[2].trimEnd().split("\n").slice(1), [
+        ...Array.from({ length: 49 }, (_, i) => "fixture stderr attempt 2 line " + (i + 7)),
+        "::warning::fixture-private-label",
+      ]);
+      assert.doesNotMatch(
+        r.log.replace(tail[0], ""),
+        /fixture stderr attempt|fixture-private-label/,
+      );
       assert.equal(
         r.recorded[1].previousServerGone,
         true,
@@ -416,7 +480,7 @@ for (const provider of Object.keys(steps)) {
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.recorded.length, 1);
     assert.doesNotMatch(r.stdout, restart);
-    assert.deepEqual(r.result.structured_output, structured);
+    assert.deepEqual(r.result.structured_output, verified);
     assert.equal(r.clock, 10120);
   });
 }
@@ -483,4 +547,29 @@ test("OpenCode watchdog stops a suspended CLI and its detached server before res
   assert.equal(r.recorded[1].previousServerGone, true);
   assert.match(r.stdout, restart);
   assert.deepEqual(r.result.structured_output, structured);
+});
+
+for (const verification of [false, true]) {
+  test(`cancelling an active OpenAI ${verification ? "verification" : "scan"} reaps its process`, async (t) => {
+    const r = await run(t, "openai", "cancel", { verification });
+    assert.equal(r.status, 130, r.stdout + r.stderr);
+    assert.match(r.stdout, /cause: runner shutdown or cancel/);
+    assert.equal(r.result, undefined);
+  });
+}
+
+test("the hosted watcher allows a bounded OpenAI retry backoff", async (t) => {
+  const r = await run(t, "openai", "backoff");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 1);
+  assert.doesNotMatch(r.stdout, restart);
+  assert.deepEqual(r.result.structured_output, structured);
+});
+
+test("OpenCode verifies the original candidate after restarting a stalled pass", async (t) => {
+  const r = await run(t, "opencode", "restart", { verification: true });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 2);
+  assert.match(r.stdout, restart);
+  assert.deepEqual(r.result.structured_output, verified);
 });

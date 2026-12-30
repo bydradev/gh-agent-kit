@@ -1073,3 +1073,50 @@ test("maps public workflow failure statuses and suppresses native child exceptio
     },
   );
 });
+
+test("scan progress does not write inside the checkout when runner temp overlaps", async (t) => {
+  const { env, workspace } = await fixture(t);
+  const nested = path.join(workspace, "nested");
+  await fs.mkdir(nested);
+  const counter = path.join(nested, "openai-completed-turns");
+  await fs.writeFile(counter, "preserved\n");
+  await assert.rejects(
+    runOpenAI("scan", { ...env, RUNNER_TEMP: nested, RESULT: path.join(nested, "result.json") }, {
+      reportScanProgress: true,
+      fetchImpl: () => assert.fail("overlapping directories must not reach the API"),
+    }),
+  );
+  assert.equal(await fs.readFile(counter, "utf8"), "preserved\n");
+  assert.deepEqual(await fs.readdir(nested), ["openai-completed-turns"]);
+});
+
+test("a pending OpenAI retry counts once after its response completes", { timeout: 5000 }, async (t) => {
+  const { env, scan } = await fixture(t);
+  const [first, ...rest] = [...scanReads(scan), answer()];
+  const requested = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const turns = [];
+  const backoffs = [];
+  let calls = 0;
+  const run = runOpenAI("scan", env, {
+    onScanTurn: (turn) => turns.push(turn),
+    onScanBackoff: (ms) => backoffs.push(ms),
+    wait: async () => assert.deepEqual(turns, []),
+    fetchImpl: () => {
+      calls++;
+      if (calls === 1) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
+      if (calls === 2) {
+        requested.resolve();
+        return response.promise;
+      }
+      return rest.shift();
+    },
+  });
+  await Promise.race([requested.promise, run]);
+  assert.equal(calls, 2);
+  assert.deepEqual(backoffs, [1000]);
+  assert.deepEqual(turns, []);
+  response.resolve(first);
+  assert.deepEqual((await run).structured_output, scanResult);
+  assert.deepEqual(turns, [1, 2, 3]);
+});

@@ -1803,62 +1803,84 @@ jobs:
           watch_remaining() {
             printf '%s\n' "$((job_deadline - $(date +%s)))"
           }
-          # The step shell stays in model_wait's interruptible wait. In
-          # particular, executing a timed read there can interfere with
-          # Bash's handling of the runner's SIGINT and SIGTERM.
+          # Sample only changed streams and sample once more after the CLI
+          # has exited so its final step counts on a same-session carry-on.
+          watch_sample() {
+            local size
+            if [ "$progress_source" = openai ]; then
+              turns=$(progress_steps) || turns=""
+            else
+              size=$({ wc -c < "$progress_events"; } 2>/dev/null) || size=""
+              if [ "$size" != "$sampled_size" ]; then
+                sampled_size=$size
+                turns=$(progress_steps) || turns=""
+              fi
+            fi
+            case $turns in '' | *[!0-9]*) ;; *)
+              if [ "$turns" -gt "$seen" ]; then
+                watch_step_at=$now
+                seen=$turns
+              fi
+              ;;
+            esac
+          }
           watch_process() {
-            local pid now turns seen=0 interval=0.2
+            local pid now owner turns="" seen=0 sampled_size="" interval=0.2
+            local pause credited=false backoff_from backoff_until
             until { read -r pid < "$watch_files.pid"; } 2>/dev/null; do
-              if [ -f "$watch_files.done" ] || ! kill -0 "$$" 2>/dev/null; then return 1; fi
+              if [ -f "$watch_files.done" ]; then
+                now=$(date +%s)
+                watch_sample
+                printf 'finished %s\n' "$watch_step_at" > "$watch_files.state"
+                return 0
+              fi
+              kill -0 "$$" 2>/dev/null || return 0
               read -r -t "$interval" -u 6 _ || true
             done
             while kill -0 "$$" 2>/dev/null; do
-              turns=$(progress_steps) || turns=""
               now=$(date +%s)
-              case $turns in '' | *[!0-9]*) ;; *)
-                if [ "$turns" -gt "$seen" ]; then
-                  watch_step_at=$now
-                  seen=$turns
+              if [ -f "$watch_files.done" ] || ! kill -0 "$pid" 2>/dev/null; then
+                watch_sample
+                break
+              fi
+              if [ "$progress_source" = openai ] && [ "$credited" = false ] &&
+                { read -r backoff_from backoff_until < "$progress_events.backoff"; } 2>/dev/null &&
+                [[ $backoff_from =~ ^[0-9]{1,12}$ && $backoff_until =~ ^[0-9]{1,12}$ ]]; then
+                pause=$((backoff_until - backoff_from))
+                if [ "$pause" -gt 0 ] && [ "$pause" -le 60 ] && [ "$backoff_from" -le "$now" ]; then
+                  watch_step_at=$((watch_step_at + pause))
+                  credited=true
                 fi
-                ;;
-              esac
-              [ ! -f "$watch_files.done" ] && kill -0 "$pid" 2>/dev/null || break
+              fi
+              watch_sample
               if [ "$now" -ge "$watch_stop_at" ]; then
                 watch_outcome=budget
               elif [ "$((now - watch_step_at))" -ge "$stall_seconds" ]; then
-                # The trusted default-branch OpenAI runner may predate the
-                # counter, for example on the PR that first installs it.
+                # Older trusted OpenAI runners do not emit a counter.
                 if [ "$progress_source" != openai ] || [ -n "$turns" ]; then
                   watch_outcome=stall
                 fi
               fi
               if [ -n "$watch_outcome" ]; then
-                if [ -f "$watch_files.done" ]; then
+                # Independently stop the CLI group without interrupting the
+                # step shell's wait. Check ownership before touching a PID.
+                owner=$(ps -o ppid= -p "$pid" 2>/dev/null) || owner=""
+                if [ ! -f "$watch_files.done" ] && [ "${owner//[[:space:]]/}" = "$$" ]; then
+                  model_end "$pid" || true
+                else
                   watch_outcome=""
-                  break
+                  if [ ! -f "$watch_files.done" ] && kill -0 "$pid" 2>/dev/null; then
+                    # Report ownership lookup failures without signalling an
+                    # unknown group. The job time limit still applies.
+                    return 1
+                  fi
                 fi
-                printf '%s %s\n' "$watch_outcome" "$watch_step_at" > "$watch_files.state"
-                if kill -0 "$$" 2>/dev/null; then kill -USR1 "$$" 2>/dev/null || true; fi
-                return 0
+                break
               fi
               read -r -t "$interval" -u 6 _ || true
               interval=1
             done
             printf '%s %s\n' "${watch_outcome:-finished}" "$watch_step_at" > "$watch_files.state"
-          }
-          watch_timeout() {
-            # Only the step shell can stop the CLI, using its live job
-            # table. A completed model's PID might have been reused.
-            local active pid=${model_pid:-}
-            if [ -z "$pid" ] && [ -n "${model_last+set}" ] && [ "${!:-}" != "$model_last" ]; then pid=$!; fi
-            [ -n "$pid" ] || return 0
-            for active in $(jobs -pr; jobs -ps); do
-              if [ "$active" = "$pid" ]; then
-                model_end "$active" || true
-                wait "$active" 2>/dev/null || true
-                break
-              fi
-            done
           }
           watch_command() {
             # model_wait starts this function as the leader of the CLI's
@@ -1878,15 +1900,13 @@ jobs:
             rm -f -- "$watch_files"
             if [ "$watch_step_at" -eq 0 ]; then watch_step_at=$(date +%s); fi
             watch_outcome=""
-            trap watch_timeout USR1
             watch_process >/dev/null 2>&1 8>&- &
             watchdog=$!
             exec 6>&-
             model_wait watch_command "$@" || status=$?
             : > "$watch_files.done"
-            if ! wait "$watchdog"; then wait "$watchdog" || true; fi
+            wait "$watchdog" || true
             watchdog=""
-            trap - USR1
             if ! { read -r watch_outcome watch_step_at < "$watch_files.state"; } 2>/dev/null; then
               watch_fail "Security scan stall watchdog did not report a result"
             fi
@@ -2670,7 +2690,7 @@ jobs:
           . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=openai
           progress_events="$RUNNER_TEMP/openai-completed-turns"
-          rm -f -- "$progress_events" "$progress_events.tmp"
+          rm -f -- "$progress_events" "$progress_events.tmp" "$progress_events.backoff" "$progress_events.backoff.tmp"
           trap progress_stop EXIT
           progress_start
           export AGENT_KIT_SCAN_PROGRESS=1
@@ -2678,7 +2698,7 @@ jobs:
             status=0
             watch_run node "$RUNNER_TEMP/openai-runner.mjs" scan > "$HELD" 2>&1 || status=$?
             [ -n "$watch_outcome" ] || break
-            rm -f -- "$HELD" "$progress_events" "$progress_events.tmp"
+            rm -f -- "$HELD" "$progress_events" "$progress_events.tmp" "$progress_events.backoff" "$progress_events.backoff.tmp"
             watch_restart
           done
           progress_stop
@@ -3298,7 +3318,7 @@ jobs:
           . "$RUNNER_TEMP/progress-reporter.sh"
           progress_source=openai
           progress_events="$RUNNER_TEMP/openai-completed-turns"
-          rm -f -- "$progress_events" "$progress_events.tmp"
+          rm -f -- "$progress_events" "$progress_events.tmp" "$progress_events.backoff" "$progress_events.backoff.tmp"
           trap progress_stop EXIT
           progress_start
           export AGENT_KIT_SCAN_PROGRESS=1
@@ -3306,7 +3326,7 @@ jobs:
             status=0
             watch_run node "$RUNNER_TEMP/openai-runner.mjs" verify > "$HELD" 2>&1 || status=$?
             [ -n "$watch_outcome" ] || break
-            rm -f -- "$HELD" "$progress_events" "$progress_events.tmp"
+            rm -f -- "$HELD" "$progress_events" "$progress_events.tmp" "$progress_events.backoff" "$progress_events.backoff.tmp"
             watch_restart
           done
           progress_stop
