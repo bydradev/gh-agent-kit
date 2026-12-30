@@ -286,13 +286,14 @@ jobs:
           # locks written before the seeds field. Compare literal Git tree
           # entries without following symlinks.
           manifest() {
+            # As in install.sh, read only newline-terminated records.
             local line p
             kit cat-file blob "$1:kit-manifest.txt" | while IFS= read -r line; do
               case "$line" in '' | '#'* ) continue ;; esac
               p=$(canonical_path "${line#seed }") || continue
               case "$line" in
-                'seed '*) printf 'seed %s\n' "$p" ;;
-                *) printf '%s\n' "$p" ;;
+                'seed '*) printf 'seed %s\t%s\n' "$p" "${line#seed }" ;;
+                *) printf '%s\t%s\n' "$p" "$line" ;;
               esac
             done
           }
@@ -318,10 +319,22 @@ jobs:
           }
           locked_paths=$(jq -r '.paths[]? | select(type == "string") | select(test("[[:cntrl:]]") | not)' <<< "$lock")
           dirty=$(jq -r '.dirty // false' <<< "$lock")
+          remember_skill() {
+            local skill link
+            case "$1" in
+              .agents/skills/*/SKILL.md)
+                skill=$(basename "$(dirname "$1")")
+                link=".claude/skills/$skill"
+                has "$link" "${skill_links[@]}" || skill_links+=("$link")
+                ;;
+            esac
+          }
           was=()
-          while IFS= read -r p; do
-            p=$(canonical_path "$p") || continue
+          skill_links=()
+          while IFS= read -r raw; do
+            p=$(canonical_path "$raw") || continue
             has "$p" "${was[@]}" || was+=("$p")
+            if ! skip "$p"; then remember_skill "$raw"; fi
           done <<< "$locked_paths"
           # Locate actual uses keys in the YAML syntax tree and compare the
           # original bytes with only their SHA and version tokens masked.
@@ -367,7 +380,7 @@ jobs:
                 next unless sha
 
                 replacements << [line, column + sha.begin(2), sha[2].length, "<SHA>"]
-                annotation = /\A(['"]?[ \t]+#[ \t]+)(v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9.-]+)?)(?=[ \t\r\n]|\z)/.match(source[sha.end(2)..-1])
+                annotation = /\A(['"]?[ \t]+#[ \t]+)(v?[0-9]+(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?)(?=[ \t\r\n]|\z)/.match(source[sha.end(2)..-1])
                 version = annotation&.[](2)
                 if version
                   replacements << [line, column + sha.end(2) + annotation.begin(2), version.length, "<VERSION>"]
@@ -394,31 +407,20 @@ jobs:
           exit(same ? 0 : 1)
           RUBY
           }
-          remember_skill() {
-            local skill link
-            case "$1" in
-              .agents/skills/*/SKILL.md)
-                skill=${1%/SKILL.md}
-                link=".claude/skills/${skill##*/}"
-                has "$link" "${skill_links[@]}" || skill_links+=("$link")
-                ;;
-            esac
-          }
           known_ref=no
           if [ "$(kit cat-file -t "$ref" 2> /dev/null || true)" = commit ]; then
             known_ref=yes
             locked_manifest=$(manifest "$ref")
             before=()
-            skill_links=()
-            while IFS= read -r line; do
+            while IFS=$'\t' read -r line raw; do
               p=${line#seed }
               before+=("$line")
               if skip "$p"; then continue; fi
               if ! has "$p" "${was[@]}"; then
                 if [ "$dirty" = true ]; then continue; fi
                 printf 'unlisted   %s (missing from the lock)\n' "$p" >> "$local_edits"
+                remember_skill "$raw"
               fi
-              remember_skill "$p"
               have=$(entry target HEAD "$p")
               if [ -z "$have" ]; then
                 printf 'missing    %s\n' "$p" >> "$local_edits"
@@ -449,8 +451,8 @@ jobs:
                 printf 'unexpected %s (listed in the lock but absent from the locked kit)\n' "$p" >> "$local_edits"
               else
                 # A dirty install can record a path absent from its base
-                # manifest. Check presence and links, with no baseline.
-                remember_skill "$p"
+                # manifest. Check presence without a baseline. Skill
+                # links use the raw installed paths read from the lock.
                 have=$(entry target HEAD "$p")
                 if [ -z "$have" ]; then
                   printf 'missing    %s (absent from the locked kit)\n' "$p" >> "$local_edits"
@@ -492,7 +494,7 @@ jobs:
             release_before=("${was[@]}")
             if [ "$dirty" != true ]; then release_before=("${before[@]#seed }"); fi
             now=()
-            while IFS= read -r line; do
+            while IFS=$'\t' read -r line raw; do
               p=${line#seed }
               now+=("$p")
               if skip "$p"; then
@@ -510,7 +512,11 @@ jobs:
             done <<< "$release_manifest"
             for p in "${release_before[@]}"; do
               if ! skip "$p" && ! has "$p" "${now[@]}" && has "$p" "${before[@]}"; then
-                echo "removed    $p" >> "$updates"
+                if has "$p" "${was[@]}"; then
+                  printf 'removed    %s\n' "$p" >> "$updates"
+                else
+                  printf 'removed    %s (absent from old lock; repair inventory or remove by hand before updating)\n' "$p" >> "$updates"
+                fi
               fi
             done
           fi

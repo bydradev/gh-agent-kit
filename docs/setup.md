@@ -2487,6 +2487,8 @@ committed files and executable bits with the kit at the locked ref. It
 reports missing or altered managed files and missing or unexpected entries
 in a clean lock's inventory. Inventory errors belong to the local report.
 The release comparison uses the clean lock's kit manifest for membership.
+Before updating, repair the old inventory or manually remove any dropped
+files that the notice marks as absent from the old lock.
 For a dirty install that records extra paths, the check verifies presence
 and skill links and flags files without a locked baseline.
 The check ignores a workflow change that consists solely of SHA pin bumps

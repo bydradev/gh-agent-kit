@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { root, stubGh, tempDir } from "./helpers/server.mjs";
-import { needsBash4, runStep, stepScript } from "./helpers/workflow.mjs";
+import { runStep, stepScript } from "./helpers/workflow.mjs";
 
 const compareScript = stepScript("kit-update-check.yml", "Compare the lock with the kit");
 const noticeScript = stepScript("kit-update-check.yml", "Open, update or close the notice");
@@ -27,7 +27,7 @@ const WORKFLOW_TEXT = [
   "    runs-on: ubuntu-latest",
   "    steps:",
   "      - " + PIN_LINE,
-  "      - \"uses\": actions/another@" + SHA + " # v3.0.0",
+  "      - \"uses\": actions/another@" + SHA + " # v3.0.0-rc.1+first",
   "      - run: |",
   "          cat <<'EOF'",
   "          " + PIN_LINE,
@@ -223,7 +223,9 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   assert.equal(git("rev-parse", "HEAD"), head, "target HEAD stays the same");
   const reportFile = path.join(temp, "check.out");
   const report = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, "utf8") : "";
-  return { ...r, outputs, report };
+  const hasReleaseChanges = fs.existsSync(path.join(temp, "kit-release.out")) &&
+    fs.statSync(path.join(temp, "kit-release.out")).size > 0;
+  return { ...r, outputs, report, hasReleaseChanges };
 }
 
 const FORMS = ".github/ISSUE_TEMPLATE";
@@ -244,7 +246,7 @@ const LOCK_AT = (ref, latest = false) => ({
   paths: [WORKFLOW, SKILL, "a.txt", "run.sh", latest ? "new.txt" : "gone.txt", "keep.txt", "s1.md", latest ? "s3.md" : "s2.md"],
 });
 
-test("the compare step reports each changed, added and removed file", { skip: needsBash4 }, (t) => {
+test("the compare step reports each changed, added and removed file", (t) => {
   const kit = kitFixture(t);
   const r = compare(t, kit, LOCK_AT(kit.first));
   assert.equal(r.status, 0, r.stderr);
@@ -269,7 +271,7 @@ test("the compare step reports each changed, added and removed file", { skip: ne
   });
 });
 
-test("the compare step reports a file moving between seed and managed", { skip: needsBash4 }, (t) => {
+test("the compare step reports a file moving between seed and managed", (t) => {
   const kit = kitFixture(t, { moves: true });
   const r = compare(t, kit, {
     source: SOURCE,
@@ -290,7 +292,7 @@ test("the compare step reports a file moving between seed and managed", { skip: 
   });
 });
 
-test("the compare step leaves out the kit's issue forms when the lock keeps its own", { skip: needsBash4 }, (t) => {
+test("the compare step leaves out the kit's issue forms when the lock keeps its own", (t) => {
   const kit = kitFixture(t, { forms: true });
   // With the kit's forms, a changed, added and dropped form each count.
   const withKit = compare(t, kit, {
@@ -354,6 +356,20 @@ test("the compare step leaves out the kit's issue forms when the lock keeps its 
     upgrade: "yes",
     source: SOURCE,
   });
+  const formsDrift = compare(t, kit, { ...current, issue_forms: "own" }, undefined, {
+    edit(target) {
+      fs.appendFileSync(path.join(target, "a.txt"), "local edit\n");
+    },
+  });
+  assert.equal(formsDrift.status, 0, formsDrift.stderr);
+  assert.equal(formsDrift.report, localReport("changed    a.txt"));
+  assert.equal(formsDrift.outputs.upgrade, "yes");
+  const posted = notice(t, {
+    state: formsDrift.outputs.state, updates: formsDrift.hasReleaseChanges, issues: [],
+    upgrade: formsDrift.outputs.upgrade, lockedRef: formsDrift.outputs.locked_ref, report: formsDrift.report,
+  });
+  assert.equal(posted.status, 0, posted.stderr);
+  assert.ok(posted.writes[0].includes("title=Review gh-agent-kit installation"));
   const kitForms = compare(t, kit, {
     ...current,
     issue_forms: "kit",
@@ -364,7 +380,7 @@ test("the compare step leaves out the kit's issue forms when the lock keeps its 
   assert.equal(kitForms.outputs.state, "behind");
 });
 
-test("the compare step reports a missing or differing Work tracking block", { skip: needsBash4 }, (t) => {
+test("the compare step reports a missing or differing Work tracking block", (t) => {
   const kit = kitFixture(t, { block: true });
   const atRelease = {
     source: SOURCE,
@@ -446,7 +462,7 @@ test("the compare step reports a missing or differing Work tracking block", { sk
   assert.equal(past.outputs.state, "current");
 });
 
-test("the compare step reads no AGENTS.md through a symlink", { skip: needsBash4 }, (t) => {
+test("the compare step reads no AGENTS.md through a symlink", (t) => {
   const kit = kitFixture(t, { block: true });
   const linked = compare(t, kit, LOCK_AT(kit.second, true), undefined, {
     edit(target) {
@@ -459,7 +475,7 @@ test("the compare step reads no AGENTS.md through a symlink", { skip: needsBash4
 });
 
 // A fence inside the block is the block's: its lines are compared too.
-test("the compare step keeps a fence inside the block", { skip: needsBash4 }, (t) => {
+test("the compare step keeps a fence inside the block", (t) => {
   const block = `${START}\n\n### Work tracking\n\n\`\`\`sh\nnpm test\n\`\`\`\n\n${END}\n`;
   const kit = kitFixture(t, { block: true, blockDoc: `# The block\n\n\`\`\`\`markdown\n${block}\`\`\`\`\n` });
   const lock = { ...LOCK_AT(kit.second, true), seeds: ["s1.md", "s3.md"], paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"] };
@@ -473,7 +489,7 @@ test("the compare step keeps a fence inside the block", { skip: needsBash4 }, (t
 // What install.sh writes is what the compare step accepts: the kit's real
 // block, installed into AGENTS.md files with and without a final newline
 // and with a closed fence before the block's place, compares as current.
-test("the compare step finds the block install.sh writes current", { skip: needsBash4 }, (t) => {
+test("the compare step finds the block install.sh writes current", (t) => {
   const kit = kitFixture(t, { block: true, blockDoc: fs.readFileSync(path.join(root, "docs/agents-md-block.md"), "utf8") });
   for (const agents of [
     "# Working in this repo\n\n## Project specifics\n\n### Ours\n\nA rule.\n",
@@ -530,7 +546,7 @@ test("the compare step finds a lock at the latest release current", (t) => {
   });
 });
 
-test("the compare step ignores what the default branch has past the latest release", { skip: needsBash4 }, (t) => {
+test("the compare step ignores what the default branch has past the latest release", (t) => {
   const kit = kitFixture(t);
   const unreleased = kit.unreleased();
   // At the release, the unreleased change to a.txt is not reported.
@@ -560,7 +576,7 @@ test("the compare step ignores what the default branch has past the latest relea
   });
 });
 
-test("local edits are reported at, before and past the latest release", { skip: needsBash4 }, (t) => {
+test("local edits are reported at, before and past the latest release", (t) => {
   const kit = kitFixture(t);
   const past = kit.unreleased();
   for (const ref of [kit.first, kit.second, past]) {
@@ -594,14 +610,14 @@ test("local edits are reported at, before and past the latest release", { skip: 
   }
 });
 
-test("only real workflow SHA pins and their version annotations are ignored", { skip: needsBash4 }, (t) => {
+test("only real workflow SHA pins and their version annotations are ignored", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.second, true);
   const bumped = WORKFLOW_TEXT.replace(PIN_LINE, PIN_LINE.replace(SHA, "b".repeat(40)).replace("v1.0.0", "v2.0.0"));
   const changed = localReport("changed    " + WORKFLOW);
   for (const [text, mode, report] of [
     [bumped, 0o644, ""],
-    [WORKFLOW_TEXT.replace("actions/another@" + SHA + " # v3", "actions/another@" + "c".repeat(40) + " # v4"), 0o644, ""],
+    [WORKFLOW_TEXT.replace("actions/another@" + SHA + " # v3.0.0-rc.1+first", "actions/another@" + "c".repeat(40) + " # v4.0.0-beta.4+second"), 0o644, ""],
     [WORKFLOW_TEXT.replace("v1.0.0", "v2.0.0"), 0o644, changed],
     [bumped.replace("v3.0.0", "v4.0.0"), 0o644, changed],
     [bumped, 0o755, changed],
@@ -625,7 +641,7 @@ test("only real workflow SHA pins and their version annotations are ignored", { 
   }
 });
 
-test("a bump to the second action on a YAML flow line is ignored", { skip: needsBash4 }, (t) => {
+test("a bump to the second action on a YAML flow line is ignored", (t) => {
   const first = "actions/first@" + SHA;
   const second = "actions/second@" + SHA;
   const workflow = "jobs:\n  example:\n    runs-on: ubuntu-latest\n    steps: [{uses: " + first + "}, {uses: " + second + "}]\n";
@@ -645,10 +661,10 @@ test("a bump to the second action on a YAML flow line is ignored", { skip: needs
   }
 });
 
-test("release changes are separate from incorrect clean lock membership", { skip: needsBash4 }, (t) => {
+test("release changes are separate from incorrect clean lock membership", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.first);
-  lock.paths = lock.paths.filter((p) => p !== "keep.txt" && p !== "s1.md");
+  lock.paths = lock.paths.filter((p) => !["gone.txt", "keep.txt", "s1.md"].includes(p));
   lock.paths.push("repository.txt");
   const r = compare(t, kit, lock);
   assert.equal(r.status, 0, r.stderr);
@@ -657,15 +673,16 @@ test("release changes are separate from incorrect clean lock membership", { skip
     "updated    run.sh",
     "added      new.txt",
     "added      s3.md",
-    "removed    gone.txt",
+    "removed    gone.txt (absent from old lock; repair inventory or remove by hand before updating)",
   ) + localReport(
+    "unlisted   gone.txt (missing from the lock)",
     "unlisted   keep.txt (missing from the lock)",
     "unlisted   s1.md (missing from the lock)",
     "unexpected repository.txt (listed in the lock but absent from the locked kit)",
   ));
 });
 
-test("the locked manifest exempts seed content and own forms from local drift", { skip: needsBash4 }, (t) => {
+test("the locked manifest exempts seed content and own forms from local drift", (t) => {
   const kit = kitFixture(t, { forms: true });
   const lock = LOCK_AT(kit.third, true);
   delete lock.seeds; // Older installer locks did not have this field.
@@ -683,7 +700,7 @@ test("the locked manifest exempts seed content and own forms from local drift", 
   assert.equal(local.report, localReport("missing    s3.md"));
 });
 
-test("clean lock inventories and seed destinations are checked", { skip: needsBash4 }, (t) => {
+test("clean lock inventories and seed destinations are checked", (t) => {
   const kit = kitFixture(t, { forms: true });
   const lock = LOCK_AT(kit.third, true);
   lock.issue_forms = "own";
@@ -705,18 +722,17 @@ test("clean lock inventories and seed destinations are checked", { skip: needsBa
   ) + linksReport("missing    " + LINK + " (check installer preview)"));
 });
 
-test("dot and repeated separator aliases work across locks and manifests", { skip: needsBash4 }, (t) => {
+test("dot and repeated separator aliases work across locks and manifests", (t) => {
   const kit = kitFixture(t, { aliases: true, forms: true });
   const lock = LOCK_AT(kit.first);
   lock.issue_forms = "own";
-  lock.paths = lock.paths.map((p) => p === SKILL ? p : "././" + p);
+  lock.paths = lock.paths.map((p) => p === SKILL ? "./.agents//skills/./example/SKILL.md" : "././" + p);
   lock.paths.push(".github//ISSUE_TEMPLATE/./bug.yml");
   const r = compare(t, kit, lock, undefined, {
     edit(target) {
       fs.appendFileSync(path.join(target, WORKFLOW), "# local edit\n");
       fs.appendFileSync(path.join(target, "s1.md"), "# repository seed content\n");
       fs.appendFileSync(path.join(target, FORMS, "bug.yml"), "# repository form\n");
-      fs.unlinkSync(path.join(target, LINK));
     },
   });
   assert.equal(r.status, 0, r.stderr);
@@ -726,32 +742,35 @@ test("dot and repeated separator aliases work across locks and manifests", { ski
     "added      new.txt",
     "added      s3.md",
     "removed    gone.txt",
-  ) + localReport("changed    " + WORKFLOW) + linksReport("missing    " + LINK + " (check installer preview)"));
+  ) + localReport("changed    " + WORKFLOW));
 });
 
-test("dirty lock extras report missing paths and skill links without a baseline", { skip: needsBash4 }, (t) => {
+test("dirty lock extras report missing paths and skill links without a baseline", (t) => {
   const kit = kitFixture(t, { forms: true });
   const lock = LOCK_AT(kit.third, true);
   lock.dirty = true;
   lock.issue_forms = "own";
   lock.paths = lock.paths.filter((p) => p !== "keep.txt");
-  lock.paths.push("./extras/missing.txt", "extras/present.txt", ".agents//skills/./extra/SKILL.md", FORMS + "/extra.yml");
+  lock.paths.push("./extras/missing.txt", "extras/present.txt", ".agents/skills/extra/SKILL.md", ".agents//skills/./alias/SKILL.md", FORMS + "/extra.yml");
   const r = compare(t, kit, lock, undefined, {
     edit(target) {
       fs.unlinkSync(path.join(target, "keep.txt"));
+      fs.appendFileSync(path.join(target, "a.txt"), "local edit\n");
       fs.mkdirSync(path.join(target, "extras"));
       fs.writeFileSync(path.join(target, "extras", "present.txt"), "local file\n");
     },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.report, localReport(
+    "changed    a.txt",
     "missing    extras/missing.txt (absent from the locked kit)",
     "unchecked  extras/present.txt (absent from the locked kit)",
     "missing    .agents/skills/extra/SKILL.md (absent from the locked kit)",
+    "missing    .agents/skills/alias/SKILL.md (absent from the locked kit)",
   ) + linksReport("missing    .claude/skills/extra (check installer preview)"));
 });
 
-test("a diverged release notice distinguishes restore from migration", { skip: needsBash4 }, (t) => {
+test("a diverged release notice distinguishes restore from migration", (t) => {
   const kit = kitFixture(t);
   const other = kit.after("commit-tree", kit.first + "^{tree}", "-m", "different release lineage");
   kit.after("tag", "v0.3.0", other);
@@ -768,7 +787,7 @@ test("a diverged release notice distinguishes restore from migration", { skip: n
   assert.doesNotMatch(body, /To update/);
 });
 
-test("missing skill links and links needing manual repair have their own section", { skip: needsBash4 }, (t) => {
+test("missing skill links and links needing manual repair have their own section", (t) => {
   const kit = kitFixture(t);
   for (const [replacement, expected] of [
     [null, "missing    " + LINK + " (check installer preview)"],
@@ -796,7 +815,7 @@ test("missing skill links and links needing manual repair have their own section
   }
 });
 
-test("the notice includes every section when the release changes fill its list", { skip: needsBash4 }, (t) => {
+test("the notice includes every section when the release changes fill its list", (t) => {
   const kit = kitFixture(t, { many: true });
   const r = compare(t, kit, LOCK_AT(kit.first), undefined, {
     edit(target) {
@@ -829,7 +848,7 @@ test("a local-only notice uses a local-differences title", (t) => {
   assert.ok(r.writes[0].some((arg) => arg.includes("Correct executable-bit differences that persist after installation by hand.")));
 });
 
-test("a clean real installation and an action pin bump alone both stay current", { skip: needsBash4 }, (t) => {
+test("a clean real installation and an action pin bump alone both stay current", (t) => {
   const dir = tempDir(t);
   const clone = path.join(dir, "kit");
   const config = path.join(dir, "gitconfig");
@@ -857,9 +876,31 @@ test("a clean real installation and an action pin bump alone both stay current",
     assert.equal(r.report, "");
     assert.equal(r.outputs.state, "current");
   }
+
+  // A fresh install neither links this alias nor reads the final line.
+  const manifest = path.join(clone, "kit-manifest.txt");
+  const skill = ".agents/skills/github-pr-review/SKILL.md";
+  const aliasedManifest = fs.readFileSync(manifest, "utf8").trimEnd()
+    .replace(skill, "./.agents//skills/./github-pr-review/SKILL.md");
+  fs.writeFileSync(manifest, aliasedManifest + "\nREADME.md");
+  git("-C", clone, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "commit", "-qam", "installer manifest edge cases");
+  git("-C", clone, "tag", "v999.0.1");
+  const fresh = compare(t, { config }, null, agentsWith(""), {
+    install(target) {
+      install(target);
+      assert.ok(fs.existsSync(path.join(target, skill)));
+      assert.ok(!fs.existsSync(path.join(target, ".claude/skills/github-pr-review")));
+      assert.ok(!fs.existsSync(path.join(target, "README.md")));
+    },
+  });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.report, "");
+  assert.equal(fresh.outputs.state, "current");
+
 });
 
-test("the compare step takes the highest vX.Y.Z tag as the latest release", { skip: needsBash4 }, (t) => {
+test("the compare step takes the highest vX.Y.Z tag as the latest release", (t) => {
   const kit = kitFixture(t);
   const unreleased = kit.unreleased();
   // Neither a pre-release, a tag of another form nor one that sorts
