@@ -29,12 +29,11 @@ const SELF = ".github/scripts/security-scan-local.mjs";
 const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // A sleep for a step's PATH: it records the seconds asked for in slept,
-// beside its bin directory, and sleeps a twentieth of a second, but for the
-// one-second polls for OpenCode's model-list server, which it sleeps whole. The real
-// sleep is /bin/sleep, as on macOS and Ubuntu. A constant: no value is
-// written into the script.
+// beside its bin directory, and sleeps a twentieth of a second. The
+// one-second model-list polls and 0.1-second process cleanup polls run
+// unmodified and do not count as provider retry waits.
 const SLEEP_STUB = `#!/bin/bash
-if [ "$1" = 1 ]; then exec /bin/sleep 1; fi
+case "$1" in 1|0.1) exec /bin/sleep "$1" ;; esac
 echo "$1" >> "\${BASH_SOURCE%/*}/../slept"
 exec /bin/sleep 0.05
 `;
@@ -265,6 +264,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
     KIT_SECURITY_EFFORT: effort,
     KIT_SECURITY_MAX_TURNS: maxTurns,
     KIT_SECURITY_TIMEOUT_MINUTES: timeout,
+    KIT_SECURITY_STALL_MINUTES: String(Math.min(10, Number(timeout))),
   };
   const step = (name, env = {}) => {
     const script = stepScript(FILE, name)
@@ -297,6 +297,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
   };
   const run = () => {
     for (const name of [
+      "Record the scan job's start",
       "Remove executable Claude configuration from the checkout",
       "Use the base branch's scan rules",
       "Find the base's public-content check",
@@ -308,8 +309,8 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
       const failed = step(name, { GH_TOKEN: "x" });
       if (failed) return failed;
     }
-    const scanResult = { RESULT: path.join(temp, "scan-result.json"), HELD: path.join(temp, "scan-log") };
-    const verifyResult = { RESULT: path.join(temp, "verify-result.json"), HELD: path.join(temp, "verify-log") };
+    const scanResult = { RESULT: path.join(temp, "scan-result.json"), HELD: path.join(temp, "scan-log"), PROGRESS_PHASE: "scan" };
+    const verifyResult = { RESULT: path.join(temp, "verify-result.json"), HELD: path.join(temp, "verify-log"), PROGRESS_PHASE: "verification" };
     if (runner === "opencode") {
       for (const name of ["Remove the checkout's OpenCode configuration", "Move .git out of the checkout for OpenCode"]) {
         const failed = step(name);
