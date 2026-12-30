@@ -368,7 +368,7 @@ main().catch(() => { process.exitCode = 1; });
   const observedBackoff = behavior === "backoff-unrelated" ? 2 : 1;
   const observeBackoff = `read() {
     # This read sleeps only after the watchdog has decided to keep running.
-    if [ "$1 $2" = "-r -t" ] && [ "$turns" = 1 ]; then
+    if [ "$1 $2" = "-r -t" ] && [ "$4 $5" = "-u 6" ] && [ "$turns" = 1 ]; then
       case "$now" in
         10040) : > "$FIXTURE_STALE_SAMPLE.ready" ;;
         10105) : > "$FIXTURE_STALE_SAMPLE.decision" ;;
@@ -507,7 +507,7 @@ main().catch(() => { process.exitCode = 1; });
     reaped = true;
     const privateText = /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/;
     assert.doesNotMatch(stdout + stderr, privateText);
-    assert.doesNotMatch(stdout + stderr, /fixture stderr attempt|fixture-private-label/);
+    assert.doesNotMatch(stdout + stderr, /fixture stderr attempt|fixture-(private|public)-label/);
     const printName = verification
       ? "Print the verification run's log"
       : "Print the scan run's log";
@@ -531,7 +531,7 @@ main().catch(() => { process.exitCode = 1; });
         );
       }
       assert.doesNotMatch(printed.stdout + printed.stderr, privateText);
-      assert.doesNotMatch(printed.stderr, /fixture stderr attempt|fixture-private-label/);
+      assert.doesNotMatch(printed.stderr, /fixture stderr attempt|fixture-(private|public)-label/);
     }
     const resultText = fs.existsSync(result) ? fs.readFileSync(result, "utf8").trim() : "";
     return {
