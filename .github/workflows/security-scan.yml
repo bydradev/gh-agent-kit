@@ -1952,7 +1952,7 @@ jobs:
             if [ "$progress_phase" = scan ]; then allowance=191; fi
             required=$((stall_seconds + allowance + reserve))
             if [ "$remaining" -lt "$required" ]; then
-              watch_fail "Security scan model pass stalled with too little time to restart (limit=${stall_seconds}s, remaining=${remaining}s, required=${required}s)"
+              watch_fail "Security scan model pass stalled with too little time to restart (limit=${stall_seconds}s, remaining=${remaining}s, required=${required}s); cause: time budget"
             fi
             watch_restarts=$((watch_restarts + 1))
             if [ "$progress_source" = opencode ]; then : > "$RUNNER_TEMP/opencode-stderr"; fi

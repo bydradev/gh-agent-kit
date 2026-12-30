@@ -1661,11 +1661,14 @@ stall windows. The 10-minute default follows the
 eight attempts hit the job limit during the first pass, successful scan jobs
 took less than 20 minutes and four of five rerun scans finished in 90–378 seconds.
 
-A second stall or insufficient time for the restart ends the job with a
-cause in the log and the usual incomplete-scan notice. The job budget
-also stops a pass before the runner cancels it, leaving one fifth of the
-configured time, up to one minute, to handle the incomplete scan. This
-budget applies even if the stall limit is as long as the job limit.
+A second stall ends the scan with the usual incomplete-scan notice. When
+time remains in the job, a second stall alone does not qualify for the
+[hosted scan stand-in](../.github/gh-agent-kit/scan-stand-in.md).
+The workflow reports `cause: time budget` when there is too little time
+to restart or when the reporting margin ends an active pass. The margin
+leaves one fifth of the configured time, up to one minute, to handle the
+incomplete scan. It applies even if the stall limit is as long as the job
+limit.
 A successful restart produces the usual scan record. This applies to Claude Code,
 OpenCode and OpenAI hosted scans. During adoption, an older trusted
 default-branch OpenAI runner reports no turns, so its job time limit

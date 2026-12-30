@@ -581,6 +581,7 @@ for (const provider of Object.keys(steps)) {
       );
     }
     assert.match(r.stdout, restart);
+    assert.doesNotMatch(r.stdout, /; cause: time budget/);
     assert.match(
       r.stdout,
       /^::error::Security scan model pass stalled again \(limit=60s, restarts=1\)$/m,
@@ -600,7 +601,7 @@ for (const provider of Object.keys(steps)) {
     assert.doesNotMatch(r.stdout, restart);
     assert.match(
       r.stdout,
-      /^::error::Security scan model pass stalled with too little time to restart \(limit=60s, remaining=550s, required=551s\)$/m,
+      /^::error::Security scan model pass stalled with too little time to restart \(limit=60s, remaining=550s, required=551s\); cause: time budget$/m,
     );
     oneError(r.stdout);
     assert.equal(r.result, undefined);
