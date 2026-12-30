@@ -91,6 +91,7 @@ test("the settings step applies the defaults and refuses values out of range", (
     KIT_SECURITY_EFFORT: "xhigh",
     KIT_SECURITY_MAX_TURNS: "80",
     KIT_SECURITY_TIMEOUT_MINUTES: "30",
+    KIT_SECURITY_STALL_MINUTES: "10",
     KIT_SECURITY_MAX_FILES: "300",
     KIT_SECURITY_MAX_LINES: "20000",
   });
@@ -98,6 +99,9 @@ test("the settings step applies the defaults and refuses values out of range", (
     [{ MODEL: "gpt-5" }, /KIT_SECURITY_MODEL must be a Claude model name/],
     [{ EFFORT: "extreme" }, /KIT_SECURITY_EFFORT must be low, medium, high, xhigh or max/],
     [{ TIMEOUT: "361" }, /KIT_SECURITY_TIMEOUT_MINUTES must be a whole number from 1 to 360/],
+    [{ STALL: "0" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/],
+    [{ STALL: "07" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/],
+    [{ TIMEOUT: "9", STALL: "10" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 9/],
     [{ MAX_FILES: "301" }, /KIT_SECURITY_MAX_FILES must be a whole number from 1 to 300/],
     [{ MAX_TURNS: "0" }, /KIT_SECURITY_MAX_TURNS must be a whole number from 1 to 500/],
     // Past what bash's test compares, which would otherwise let it through.
@@ -106,6 +110,20 @@ test("the settings step applies the defaults and refuses values out of range", (
     const bad = runner(t).run(settingsScript, env);
     assert.equal(bad.status, 1);
     assert.match(bad.stdout, message);
+  }
+});
+
+test("the stall setting clamps only its default to the job limit", (t) => {
+  for (const [env, expected] of [
+    [{ TIMEOUT: "9" }, "9"],
+    [{ TIMEOUT: "9", STALL: "9" }, "9"],
+    [{ STALL: "1" }, "1"],
+    [{ TIMEOUT: "20", STALL: "4" }, "4"],
+    [{ TIMEOUT: "60", STALL: "31" }, "31"],
+  ]) {
+    const run = runner(t).run(settingsScript, env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.env.KIT_SECURITY_STALL_MINUTES, expected);
   }
 });
 
@@ -1240,6 +1258,68 @@ test("the notice counts the findings in the singular and plural, and says what w
 const CLAUDE_PROGRESS =
   /^progress: phase=(scan|verification) source=claude-code wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=\d+ retry_wait=\d+s cli_state=unknown cli_attempt=unknown cli_attempt_max=unknown$/;
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
+
+for (const source of ["claude-code", "openai"]) {
+  for (const phase of ["scan", "verification"]) {
+    test(`${source} ${phase}: progress waits for a completed model turn`, (t) => {
+      const r = runner(t);
+      progressReporter(r.temp);
+      const eventFile = path.join(r.temp, "model-events");
+      fs.writeFileSync(eventFile, source === "openai" ? "0\n" : '{"type":"result","num_turns":2}\n');
+      const result = r.run(`
+printf '10000\\n' > "$RUNNER_TEMP/clock"
+date() { cat "$RUNNER_TEMP/clock"; }
+. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source="$FIXTURE_SOURCE"
+trap progress_stop EXIT
+progress_start > "$RUNNER_TEMP/observed"
+for _ in {1..100}; do
+  [ ! -s "$RUNNER_TEMP/observed" ] || break
+  sleep 0.05
+done
+[ -s "$RUNNER_TEMP/observed" ]
+printf '%s\\n' "$NONCOMPLETING_EVENT" > "$progress_events.tmp"
+mv -- "$progress_events.tmp" "$progress_events"
+printf '10001\\n' > "$RUNNER_TEMP/clock.tmp"
+mv -- "$RUNNER_TEMP/clock.tmp" "$RUNNER_TEMP/clock"
+# The new clock value is visible only once the non-completing event is in place.
+for _ in {1..100}; do
+  if grep -q ' elapsed=1s ' "$RUNNER_TEMP/observed"; then break; fi
+  sleep 0.05
+done
+grep -q ' elapsed=1s ' "$RUNNER_TEMP/observed"
+printf '%s\\n' "$COMPLETED_EVENT" > "$progress_events.tmp"
+mv -- "$progress_events.tmp" "$progress_events"
+for _ in {1..100}; do
+  if grep -q 'turns=1 since_event=0s model_progress=yes' "$RUNNER_TEMP/observed"; then break; fi
+  sleep 0.05
+done
+progress_stop
+cat "$RUNNER_TEMP/observed"
+`, {
+        PROGRESS_PHASE: phase,
+        FIXTURE_SOURCE: source,
+        progress_events: eventFile,
+        AGENT_KIT_PROGRESS_INTERVAL: "1",
+        NONCOMPLETING_EVENT: source === "openai" ? "0" : '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta"}}',
+        COMPLETED_EVENT: source === "openai" ? "1" : '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}',
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const fields = result.stdout.trim().split("\n").filter((line) => line.startsWith("progress: ")).map(fieldsOf);
+      assert.ok(fields.length >= 3, result.stdout);
+      const afterUpdate = fields.find((line) => line.elapsed === "1s");
+      assert.ok(afterUpdate, result.stdout);
+      for (const line of [fields[0], afterUpdate]) {
+        assert.equal(line.phase, phase);
+        assert.equal(line.source, source);
+        assert.equal(line.turns, source === "openai" ? "0" : "unknown");
+        assert.equal(line.since_event, "unknown");
+        assert.equal(line.model_progress, "unknown");
+      }
+      assert.ok(fields.some((line) => line.turns === "1" && line.since_event === "0s" && line.model_progress === "yes"), result.stdout);
+    });
+  }
+}
 
 // A Claude Code run step with the CLI a stub that answers each call in
 // turn, `delay` seconds late, and the step's sleep a stub that waits each

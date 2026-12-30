@@ -791,7 +791,7 @@ test("security-scan.yml, Run the scan on OpenCode: a run Go turns away as at cap
     /^::warning::OpenCode Go turned a request away as at capacity, so the run carries on in the same session in 60 s \(refusal 1 in a row\)$/m,
   );
   assert.match(r.stdout, /^errors: $/m);
-  assert.match(r.githubEnv, /^AGENT_KIT_STARTED=\d+$/m);
+  assert.equal(r.githubEnv, "", "the model step does not replace the job start");
   const verify = scan(t, {
     step: "Verify the candidate findings on OpenCode",
     candidates: "1",

@@ -643,3 +643,11 @@ public kit is a new repository (*Public release* above).
 Adopt [gh-repo-bootstrapper v0.31.7](https://github.com/bydradev/gh-repo-bootstrapper/releases/tag/v0.31.7) for the generated agent guidance,
 review and verification skills, branch protection runbook and PR title check.
 The files listed in the kit manifest retain their current versions.
+
+## Hosted security scan stall recovery (2026-12-30)
+
+- [#135](https://github.com/bydradev/gh-agent-kit/issues/135) adds a
+  watchdog to hosted scan and verification passes that stop completing model
+  steps. The scan reserves time for verification and reporting before starting
+  a fresh session. Read the [setup guide](setup.md#the-security-scan)
+  for provider coverage and restart conditions.

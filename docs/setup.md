@@ -229,6 +229,7 @@ case: an `OFF` switch skips the workflow rather than failing.)
 | `KIT_SECURITY_EFFORT` | `xhigh` on Anthropic, `max` on Go, `xhigh` on OpenAI | `low`, `medium`, `high`, `xhigh` or `max` | Choose a supported level for the model. OpenCode checks the model's variants. |
 | `KIT_SECURITY_MAX_TURNS` | `80` | 4 to 500 on OpenAI, 1 to 500 on Anthropic and OpenCode Go | The turn limit for each scan and verification run. |
 | `KIT_SECURITY_TIMEOUT_MINUTES` | `30` | 1 to 360 | The scan job's time limit, both runs included; a scan that reaches it fails the run; set as a repository variable, it lets the scan job read the settings itself, without the settings job |
+| `KIT_SECURITY_STALL_MINUTES` | `10`, clamped to the job limit | 1 to the scan job limit in minutes | Restarts a stalled hosted scan or verification pass once if time allows |
 | `KIT_SECURITY_MAX_FILES` | `300` | 1 to 300 | A larger pull request is refused, not scanned |
 | `KIT_SECURITY_MAX_LINES` | `20000` | 1 to 20,000 | The same for changed lines |
 | `KIT_TRIAGE_PROVIDER` | `anthropic` | `anthropic`, `opencode-go`, `openai` | Provider for individual triage runs |
@@ -1285,10 +1286,12 @@ date is given):
   they are more, an hour at most). A refusal after
   a step was served starts the row again, so a long run that makes
   progress between refusals is not ended by them. The run carries on
-  while the wait fits in the job's time limit, counted from the start the
-  workflow records (the review's first step; triage's and the scan's
-  first OpenCode step), less five minutes for the steps after the model
-  step; past that, the refusal fails the step with a warning that says so.
+  while the wait fits in the job's time budget. The scan counts from its
+  job's first step. The review counts from after settings and before
+  checkout and CLI installation. Triage counts from inside the OpenCode
+  model step. Each workflow sets aside five minutes for the steps after
+  the model step. If the wait does not fit, a warning explains why the
+  step fails.
   The refused step is left out of what the model is sent next, and the
   steps before it stay.
   - All three carry on in a new CLI process with `--session <id>`, with the
@@ -1303,8 +1306,8 @@ date is given):
     minutes to a step when each came as fast as those did. The time
     limit the carry-on keeps to is the job's (`KIT_REVIEW_TIMEOUT_MINUTES`,
     `KIT_SECURITY_TIMEOUT_MINUTES`, `KIT_TRIAGE_TIMEOUT_MINUTES`); the
-    scan's job shares it between the scan and the verification, both
-    counted from the scan's start. Raise it to let a run outlast a longer
+    scan and verification share one budget, including setup, from the
+    scan job's first step. Raise it to let a run outlast a longer
     spell: at the defaults, refusals that each take about 85 s are
     outlasted for about seven minutes in a triage (15 minutes) and about
     twenty in a review or a scan (30 minutes). A run's own work can still
@@ -1593,19 +1596,20 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
 ```
 
 - `phase` is `scan` or `verification`; `elapsed` counts from the start of
-  that step's run and `total` from the start of the job's first model run.
+  that step's run and `total` from the job's first step, before setup and CLI installation.
   Between the two, *Collect the scan's candidate findings* prints
   `progress: phase=verification transition=from-scan candidates=<n>
   total=<n>s|unknown`, or `phase=complete` when there is nothing to verify.
 - `wrapper` is `running` while the model runs and `waiting` while the
   workflow waits to retry; a line at all says the step is still running.
-- `turns` is the steps the model has finished (`step_finish` events),
+- On OpenCode, `turns` counts completed model steps (`step_finish` events),
   `since_event` the seconds since the run's event file last changed, and
   `model_progress` whether it changed since the line before. The event
-  stream writes `step_start`, `step_finish`, text, tool and retry events;
-  so one long block of text or reasoning, a trickle of tokens and a
-  stream that hangs all show `model_progress=no` and a growing
-  `since_event`: a gap shorter than one event is not a stall.
+  stream writes `step_start`, `step_finish`, text, tool and retry events.
+  Text events can show `model_progress=yes` and reset `since_event` while
+  `turns` stays flat. A long block with no event or a hung stream shows
+  `model_progress=no` and a growing `since_event`. The watchdog uses
+  completed steps, so it can restart a pass while text events still arrive.
 - `retries` and `retry_wait` are the workflow's own retries and their
   waits in all (a carry-on on OpenCode, the rerun on Claude Code).
 - `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
@@ -1616,28 +1620,78 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   `cli_attempt_max` is the highest attempt seen at a progress line, so a
   retry that was followed by another event before the line was sampled is
   not seen.
-- On OpenAI, the runner handles retries internally. The reporter shows
-  the phase, source and elapsed times. Retry counts, wait time, wrapper
-  state and model activity are `unknown`.
-- On Claude Code, which shows nothing until its run is over, `turns`,
-  `since_event`, `model_progress` and the three `cli_` fields are
-  `unknown`. On OpenCode before the event file holds an event, `turns`,
-  `since_event` and `model_progress` are `unknown` and `cli_state` is
-  `idle`.
+- Hosted Claude Code streams held output for the watchdog, counting
+  completed top-level API messages (`message_stop`). The local Claude Code
+  command still reads one final JSON result. OpenAI counts completed
+  Responses API turns. Before the first completion, `turns` is `unknown`
+  on Claude Code and `0` once OpenAI publishes its counter. For both,
+  `since_event` and `model_progress` stay `unknown` until a completion
+  and then follow the count. The three `cli_` fields are `unknown`.
+  On OpenAI, wrapper state, retries and wait time are `unknown` because
+  the runner handles provider retries internally.
 - When the event file cannot be read, `turns`, `since_event`,
   `model_progress`, `cli_state` and `cli_attempt` read `unknown`;
   `cli_attempt_max` keeps the highest attempt seen at an earlier line, or
   `unknown` if none was seen.
 
 The lines hold only these labels and numbers, never the prompt, the
-model's text, a tool call, or the repository's content. A last line before a
-time-out with `model_progress=no` and a `since_event` of many minutes is a
-run that stopped writing events; one with `model_progress=yes` and rising
-`turns` is a slow run still working. On OpenCode, lines that turn `unknown`
+model's text, a tool call, or the repository's content. On OpenCode, a
+growing `since_event` means the CLI has stopped writing observable
+events. On Claude Code and OpenAI it means no turn has completed, which
+can also happen while a response is streaming. Rising `turns` show the
+model is still completing steps. On OpenCode, lines that turn `unknown`
 after earlier lines had values are a third case: with `cli_state=idle` a new
 attempt has written no event yet, and with `cli_state=unknown` the event
-file could not be read. The kit sets no limit on any of these: what to do about a run that
-stalls, such as a shorter time limit, is the operator's decision.
+file could not be read.
+
+`KIT_SECURITY_STALL_MINUTES` bounds how long a hosted scan or verification
+pass can spend running the model without a completed step. Text, reasoning,
+tool and retry events alone do not reset the clock. A pass can run longer
+than the stall limit while its completed step count keeps advancing.
+Explicit workflow and bounded OpenAI runner backoff waits consume the
+job budget and pause the model's stall clock.
+
+On a stall, the workflow stops and reaps the CLI process group, including
+OpenCode's standalone server, discards partial results and starts the
+pass again with a fresh session. That starts the turn count over. The
+restart needs time for one stall window and the existing 300-second
+reserve. A scan restart also sets aside 191 seconds for candidate
+verification, the median from seven successful OpenCode verification
+steps in the [2026-10-21 to 2026-12-04 outcome baseline](current-work.md#outcome-baseline-2026-10-21-to-2026-12-04-2026-12-07).
+The longest observed step took 356 seconds. The median provides a common
+scheduling allowance across the hosted runners and leaves 109 seconds
+for setup and restart overhead in a 30-minute job with two 10-minute
+stall windows. The 10-minute default follows the
+[#135 measurements](https://github.com/bydradev/gh-agent-kit/issues/135):
+eight attempts hit the job limit during the first pass, successful scan jobs
+took less than 20 minutes and four of five rerun scans finished in 90–378 seconds.
+
+A second stall ends the scan with the usual incomplete-scan notice. When
+time remains in the job, a second stall alone does not qualify for the
+[hosted scan stand-in](../.github/gh-agent-kit/scan-stand-in.md).
+The workflow reports `cause: time budget` when there is too little time
+to restart or when the reporting margin ends an active pass. The margin
+leaves one fifth of the configured time, up to one minute, to handle the
+incomplete scan. It applies even if the stall limit is as long as the job
+limit.
+A successful restart produces the usual scan record. This applies to Claude Code,
+OpenCode and OpenAI hosted scans. During adoption, an older trusted
+default-branch OpenAI runner reports no turns, so its job time limit
+continues to apply until the default branch has the new runner.
+
+The scan's OpenCode rules default to deny and make only explicit
+read-only exceptions. At the pinned v2.5.1, the
+[permission evaluator](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission/policy.ts#L105-L135)
+uses the last matching rule and falls back to asking only when none
+matches. The [non-interactive CLI](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/run/noninteractive.ts#L94-L112)
+also rejects permission requests unless started with its auto-approval
+option, which the scan omits. Claude Code uses
+[`--permission-prompts none`](https://code.claude.com/docs/en/cli-reference),
+which denies prompts in unattended use. The configured CLIs therefore
+settle tool permissions without waiting for someone to answer. These
+sources were checked on 2026-12-30. The OpenCode model-list request has a
+10-second HTTP timeout. The model pass runs in the standalone CLI under
+the watchdog.
 
 On OpenCode, the review, triage and scan runs give OpenCode Go 10 minutes
 to send a model request's response headers (`headerTimeout: 600000`), not
@@ -1651,10 +1705,17 @@ The wait between streamed chunks uses v2's 15-minute default when
 `packages/core/src/provider.ts` at v2.5.1, read 2026-12-24), which v2's
 source comment says providers such as DeepSeek asked for because a model
 can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
-When the scan or its verification is cancelled, its time limit included,
-the step after it prints the last 50 lines of OpenCode's log (its
-stderr), held to the base's public-content check as on an error, so a
-cancelled run shows whether the request was waiting, retrying or stalled.
+These are transport timeouts. The hosted scan watchdog can stop a pass
+sooner if it has gone too long without completing a model step, even
+if headers arrived on time or chunks are still arriving.
+When an OpenCode pass is cancelled or the watchdog ends it without another
+retry, the next step can print up to 50 stderr lines from the final
+attempt with workflow commands disabled. On cancellation, if no model
+attempt wrote stderr, the step can show the model-list server's setup
+log instead. A watchdog failure requires a usable public-content checker.
+When the base supplies a checker, the lines must pass it before they
+appear. The log can show whether the request was waiting, retrying or
+stalled.
 
 ### The local security scan
 
@@ -1688,6 +1749,9 @@ Use plain `scan` for private pre-PR reports without `gh`. For a stand-in,
 follow the [installed procedure](../.github/gh-agent-kit/scan-stand-in.md),
 including its manual launch and separate `post` step. The direct
 `security-scan-local.mjs` command also supports runs without a PR number.
+
+The local command validates `KIT_SECURITY_STALL_MINUTES` along with shared
+scan settings. The stall watchdog runs in the GitHub Actions workflow.
 
 `.github/scripts/security-scan-local.mjs` runs the same scan from a local
 checkout, outside GitHub Actions, on macOS or Linux. It needs Node (no
@@ -1856,11 +1920,10 @@ resolved and, on a disk that folds case (macOS), in the case the disk
 keeps, so another spelling of the repository's path is the repository.
 The model's `PATH` is filtered by directory, not by file: a directory
 outside the repository that holds links to programs inside it stays on
-the model's `PATH`. On OpenCode the requests to its
-model-list server have no time limit, as the workflow's `curl` has none
-(Node's `fetch` would give up after 300 s without an answer); a
-fresh verification run follows when the scan has candidates, and the answers
-are checked and applied as the workflow applies them. OpenAI uses the
+the model's `PATH`. The local OpenCode client sets no per-request timeout
+on its model-list request. A fresh verification run follows when the scan
+has candidates, and the answers are checked and applied as the workflow
+applies them. OpenAI uses the
 same scan prompts, schemas and restricted file tools through the Responses
 runner. Verification starts a new conversation. The key goes to the
 Responses runner only. A model run that fails reports a failure class after

@@ -29,12 +29,11 @@ const SELF = ".github/scripts/security-scan-local.mjs";
 const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // A sleep for a step's PATH: it records the seconds asked for in slept,
-// beside its bin directory, and sleeps a twentieth of a second, but for the
-// one-second polls for OpenCode's model-list server, which it sleeps whole. The real
-// sleep is /bin/sleep, as on macOS and Ubuntu. A constant: no value is
-// written into the script.
+// beside its bin directory, and sleeps a twentieth of a second. The
+// one-second model-list polls and 0.1-second process cleanup polls run
+// unmodified and do not count as provider retry waits.
 const SLEEP_STUB = `#!/bin/bash
-if [ "$1" = 1 ]; then exec /bin/sleep 1; fi
+case "$1" in 1|0.1) exec /bin/sleep "$1" ;; esac
 echo "$1" >> "\${BASH_SOURCE%/*}/../slept"
 exec /bin/sleep 0.05
 `;
@@ -265,6 +264,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
     KIT_SECURITY_EFFORT: effort,
     KIT_SECURITY_MAX_TURNS: maxTurns,
     KIT_SECURITY_TIMEOUT_MINUTES: timeout,
+    KIT_SECURITY_STALL_MINUTES: String(Math.min(10, Number(timeout))),
   };
   const step = (name, env = {}) => {
     const script = stepScript(FILE, name)
@@ -297,6 +297,7 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
   };
   const run = () => {
     for (const name of [
+      "Record the scan job's start",
       "Remove executable Claude configuration from the checkout",
       "Use the base branch's scan rules",
       "Find the base's public-content check",
@@ -308,8 +309,8 @@ function hosted(t, fx, { runner = "claude-code", provider = "anthropic", model =
       const failed = step(name, { GH_TOKEN: "x" });
       if (failed) return failed;
     }
-    const scanResult = { RESULT: path.join(temp, "scan-result.json"), HELD: path.join(temp, "scan-log") };
-    const verifyResult = { RESULT: path.join(temp, "verify-result.json"), HELD: path.join(temp, "verify-log") };
+    const scanResult = { RESULT: path.join(temp, "scan-result.json"), HELD: path.join(temp, "scan-log"), PROGRESS_PHASE: "scan" };
+    const verifyResult = { RESULT: path.join(temp, "verify-result.json"), HELD: path.join(temp, "verify-log"), PROGRESS_PHASE: "verification" };
     if (runner === "opencode") {
       for (const name of ["Remove the checkout's OpenCode configuration", "Move .git out of the checkout for OpenCode"]) {
         const failed = step(name);
@@ -491,9 +492,25 @@ test("on Claude Code the command gives the model what the workflow gives it, and
   assert.equal(localCalls.length, 2);
   for (const [i, run] of ["scan", "verification"].entries()) {
     const [hc, lc] = [hostedCalls[i], localCalls[i]];
-    // The prompt, the schema, the model, effort and turns, the tools and
-    // the flags, argument for argument.
-    assert.deepEqual(normalArgs(lc), normalArgs(hc), run);
+    // Hosted logs need completed-message events for the watchdog. The
+    // local command reads the final JSON result directly.
+    const localArgs = normalArgs(lc);
+    const hostedArgs = normalArgs(hc);
+    const outputIndex = localArgs.indexOf("--output-format");
+    assert.ok(outputIndex >= 0, run);
+    assert.deepEqual(localArgs.slice(outputIndex, outputIndex + 2), ["--output-format", "json"], run);
+    assert.deepEqual(
+      hostedArgs.slice(outputIndex, outputIndex + 4),
+      ["--output-format", "stream-json", "--verbose", "--include-partial-messages"],
+      run,
+    );
+    // Check every other argument, including the prompt, schema, model,
+    // effort, turn limit and tool permissions.
+    assert.deepEqual(
+      [...localArgs.slice(0, outputIndex), ...localArgs.slice(outputIndex + 2)],
+      [...hostedArgs.slice(0, outputIndex), ...hostedArgs.slice(outputIndex + 4)],
+      run,
+    );
     assert.deepEqual(normalSettings(lc.settings), normalSettings(hc.settings), run);
     // The input files: the same diff and file list, byte for byte, and the
     // same candidates.
@@ -828,6 +845,12 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_RUNNER: claude-code\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: { KIT_SECURITY_EFFORT: "high" } },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\n", vars: {}, stallMinutes: 5 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 4\n", vars: {}, stallMinutes: 4 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 8\n", vars: { KIT_SECURITY_STALL_MINUTES: "5" }, stallMinutes: 5 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 6\n", vars: {}, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 5/ },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "0" }, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/ },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "05" }, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/ },
     { file: "KIT_SECURITY_MAX_FILES: 301\n", vars: {} },
     { file: "KIT_SECURITY_RUNNER: opencode\n", vars: {} },
     { file: "KIT_SECURITY_MODEL: gpt-5\n", vars: {} },
@@ -862,7 +885,7 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "", vars: { KIT_SECURITY_RUNNER: "unknown" } },
     { file: "", vars: { KIT_SECURITY_PROVIDER: "unknown" } },
   ];
-  for (const { file, vars } of cases) {
+  for (const { file, vars, stallMinutes, stallError } of cases) {
     const dir = tempDir(t);
     const gh = stubGh(dir, [
       file
@@ -895,6 +918,7 @@ test("the settings come from the default branch's file and the variables, checke
         EFFORT: k("EFFORT"),
         MAX_TURNS: k("MAX_TURNS"),
         TIMEOUT: k("TIMEOUT_MINUTES"),
+        STALL: k("STALL_MINUTES"),
         MAX_FILES: k("MAX_FILES"),
         MAX_LINES: k("MAX_LINES"),
       });
@@ -909,6 +933,7 @@ test("the settings come from the default branch's file and the variables, checke
               effort: out.KIT_SECURITY_EFFORT,
               maxTurns: Number(out.KIT_SECURITY_MAX_TURNS),
               timeoutMinutes: Number(out.KIT_SECURITY_TIMEOUT_MINUTES),
+              stallMinutes: Number(out.KIT_SECURITY_STALL_MINUTES),
               maxFiles: Number(out.KIT_SECURITY_MAX_FILES),
               maxLines: Number(out.KIT_SECURITY_MAX_LINES),
               warnings: check.stdout.split("\n").filter((l) => l.startsWith("::warning::")).map((l) => l.slice(11)),
@@ -924,6 +949,8 @@ test("the settings come from the default branch's file and the variables, checke
       localOut = { error: e.message };
     }
     assert.deepEqual(localOut, hostedOut, JSON.stringify({ file, vars }));
+    if (stallMinutes !== undefined) assert.equal(hostedOut.stallMinutes, stallMinutes);
+    if (stallError) assert.match(hostedOut.error, stallError);
   }
 });
 
@@ -978,7 +1005,7 @@ test("OpenAI uses the live default branch runner and a fresh verification", (t) 
     verify: { output: result({ verdicts: [VERDICTS.verdicts[0]] }) },
   });
   const fx = fixture(t, {
-    settings: OPENAI_SETTINGS + "KIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\nKIT_SECURITY_MAX_TURNS: 20\nKIT_SECURITY_TIMEOUT_MINUTES: 4\n",
+    settings: OPENAI_SETTINGS + "KIT_SECURITY_MODEL: fixture-gpt.2_sol\nKIT_SECURITY_EFFORT: high\nKIT_SECURITY_MAX_TURNS: 20\nKIT_SECURITY_TIMEOUT_MINUTES: 4\nKIT_SECURITY_STALL_MINUTES: 3\n",
     baseFiles: { [OPENAI_COMPANION]: companion.code },
     headFiles: { [OPENAI_COMPANION]: 'throw new Error("poisoned head runner");\n' },
   });

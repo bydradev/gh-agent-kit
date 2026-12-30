@@ -32,7 +32,18 @@ jobs:
       - name: Test the MCP server and the workflow steps
         run: |
           node --version
-          node --test tests/*.test.mjs
+          # Start the longest file first and cap both groups at three workers in all.
+          long_test=tests/security-scan-local.test.mjs
+          other_tests=()
+          for test_file in tests/*.test.mjs; do
+            if [ "$test_file" != "$long_test" ]; then other_tests+=("$test_file"); fi
+          done
+          node --test --test-concurrency=1 "$long_test" &
+          long_pid=$!
+          status=0
+          node --test --test-concurrency=2 "${other_tests[@]}" || status=$?
+          wait "$long_pid" || status=$?
+          exit "$status"
       - name: Test the installer
         run: bash tests/install.test.sh
       # Targets run Prettier over the files the kit installs into them, with

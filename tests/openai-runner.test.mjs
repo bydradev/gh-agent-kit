@@ -4,9 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
 import { ghCalls, gitRepo, root, stubGh } from "./helpers/server.mjs";
+import { modelErrorGuard, progressReporter, runStep, stepScript } from "./helpers/workflow.mjs";
 
 const reviewNames =
   "inline_comment pr conversation inline reviews checks issue issue_comments comment_body files diff show log range_diff file_issue post_report".split(
@@ -196,6 +197,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
     answer(),
   ];
   const recorded = [];
+  const turns = [];
   const result = await runOpenAI(
     "scan",
     {
@@ -228,6 +230,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
         return replies.shift();
       },
       spawnImpl: () => assert.fail("scan must not start MCP"),
+      onScanTurn: (turn) => turns.push(turn),
     },
   );
   assert.deepEqual(recorded[1].input.slice(1, 3), [reason, calls[0]]);
@@ -240,6 +243,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
   assert.deepEqual(toolOutput(recorded[9]).matches, ["files.txt", "diff.patch"]);
   assert.equal(recorded.at(-1).tool_choice, "none");
   assert.deepEqual(result.structured_output, scanResult);
+  assert.deepEqual(turns, recorded.map((_, index) => index + 1));
   assert.deepEqual(JSON.parse(await fs.readFile(env.RESULT, "utf8")), result);
   assert.equal((await fs.stat(env.RESULT)).mode & 0o777, 0o600);
 });
@@ -1070,3 +1074,215 @@ test("maps public workflow failure statuses and suppresses native child exceptio
     },
   );
 });
+
+for (const aliasOf of ["neither", "runner temp", "checkout"]) {
+  for (const existing of [false, true]) {
+    const files = existing ? "existing progress files" : "fresh progress files";
+    test(`scan progress rejects overlapping runner temp (${aliasOf} aliased, ${files})`, async (t) => {
+      const { env, workspace, temp } = await fixture(t);
+      const nested = path.join(workspace, "nested");
+      await fs.rename(temp, nested);
+      const alias = path.join(path.dirname(workspace), "alias");
+      let checkout = workspace;
+      let runnerTemp = nested;
+      if (aliasOf === "runner temp") {
+        await fs.symlink(workspace, alias, "dir");
+        runnerTemp = path.join(alias, "nested");
+      } else if (aliasOf === "checkout") {
+        await fs.symlink(path.dirname(workspace), alias, "dir");
+        checkout = path.join(alias, path.basename(workspace));
+      }
+      const progress = [
+        [path.join(nested, "openai-completed-turns"), "preserved counter\n"],
+        [path.join(nested, "openai-completed-turns.backoff"), "preserved backoff\n"],
+      ];
+      if (existing) {
+        for (const [file, contents] of progress) await fs.writeFile(file, contents);
+      }
+      const before = (await fs.readdir(nested)).sort();
+      let requests = 0;
+      await assert.rejects(
+        runOpenAI("scan", {
+          ...env,
+          GITHUB_WORKSPACE: checkout,
+          RUNNER_TEMP: runnerTemp,
+          SCAN_INPUT: path.join(runnerTemp, "scan-input"),
+          RESULT: path.join(runnerTemp, "result.json"),
+        }, {
+          reportScanProgress: true,
+          fetchImpl: () => {
+            requests++;
+            return answer();
+          },
+        }),
+        { message: "other" },
+      );
+      assert.equal(requests, 0);
+      for (const [file, contents] of progress) {
+        if (existing) assert.equal(await fs.readFile(file, "utf8"), contents);
+        else await assert.rejects(fs.stat(file), { code: "ENOENT" });
+      }
+      assert.deepEqual((await fs.readdir(nested)).sort(), before);
+    });
+  }
+}
+
+test("a pending OpenAI retry counts once after its response body completes", { timeout: 5000 }, async (t) => {
+  const { env, scan } = await fixture(t);
+  const [first, second, ...rest] = [...scanReads(scan), answer()];
+  const readingBody = Promise.withResolvers();
+  const releaseFirstChunk = Promise.withResolvers();
+  const readingRemainder = Promise.withResolvers();
+  const releaseBody = Promise.withResolvers();
+  const payload = new Uint8Array(await second.arrayBuffer());
+  const midpoint = Math.floor(payload.length / 2);
+  const turns = [];
+  const backoffs = [];
+  let calls = 0;
+  const run = runOpenAI("scan", env, {
+    onScanTurn: (turn) => turns.push(turn),
+    onScanBackoff: (ms, completedTurns) => backoffs.push([ms, completedTurns]),
+    wait: async () => assert.deepEqual(turns, [1]),
+    fetchImpl: () => {
+      calls++;
+      if (calls === 1) return first;
+      if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
+      if (calls === 3) {
+        let firstChunk = true;
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            if (firstChunk) {
+              firstChunk = false;
+              readingBody.resolve();
+              await releaseFirstChunk.promise;
+              controller.enqueue(payload.slice(0, midpoint));
+              return;
+            }
+            readingRemainder.resolve();
+            await releaseBody.promise;
+            controller.enqueue(payload.slice(midpoint));
+            controller.close();
+          },
+        }, { highWaterMark: 0 }), { status: second.status, headers: second.headers });
+      }
+      return rest.shift();
+    },
+  });
+  try {
+    await Promise.race([readingBody.promise, run]);
+    assert.equal(calls, 3);
+    assert.deepEqual(backoffs, [[1000, 1]]);
+    assert.deepEqual(turns, [1]);
+    releaseFirstChunk.resolve();
+    await Promise.race([readingRemainder.promise, run]);
+    assert.deepEqual(turns, [1]);
+  } finally {
+    releaseFirstChunk.resolve();
+    releaseBody.resolve();
+  }
+  assert.deepEqual((await run).structured_output, scanResult);
+  assert.deepEqual(turns, [1, 2, 3]);
+});
+
+test("the real scan progress publisher writes turns and bounded backoff for the watcher", async (t) => {
+  const { env, scan, temp } = await fixture(t);
+  const [first, second, final] = [...scanReads(scan), answer()];
+  const counter = path.join(temp, "openai-completed-turns");
+  const backoff = counter + ".backoff";
+  const readCounter = () => fs.readFile(counter, "utf8");
+  let calls = 0;
+  let validatedWaits = 0;
+  const before = Math.floor(Date.now() / 1000);
+  const result = await runOpenAI("scan", env, {
+    reportScanProgress: true,
+    wait: async (ms) => {
+      assert.equal(calls, 2);
+      assert.equal(ms, 60_000);
+      assert.equal(await readCounter(), "1\n");
+      const value = await fs.readFile(backoff, "utf8");
+      assert.match(value, /^1 \d+ \d+\n$/);
+      const [, from, until] = value.trim().split(" ").map(Number);
+      assert.ok(from >= before && from <= Math.floor(Date.now() / 1000));
+      assert.equal(until - from, 60);
+      validatedWaits++;
+    },
+    fetchImpl: async () => {
+      calls++;
+      assert.equal(await readCounter(), ["0\n", "1\n", "1\n", "2\n"][calls - 1]);
+      if (calls === 1) return first;
+      if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "60" } });
+      if (calls === 3) {
+        assert.equal(validatedWaits, 1);
+        return second;
+      }
+      return final;
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(validatedWaits, 1);
+  assert.equal(await readCounter(), "3\n");
+  assert.deepEqual(result.structured_output, scanResult);
+});
+
+for (const mode of ["scan", "verify"]) {
+  test("the hosted OpenAI " + mode + " step enables the real turn counter", async (t) => {
+    const { env, temp: fixtureTemp } = await fixture(t);
+    const temp = await fs.realpath(fixtureTemp);
+    const scan = path.join(temp, "scan-input");
+    const resultPath = path.join(temp, "result.json");
+    const file = "security-scan.yml";
+    const name = mode === "scan" ? "Run the scan on OpenAI" : "Verify the candidate findings on OpenAI";
+    const result = mode === "scan" ? scanResult : {
+      verdicts: [
+        { id: "F1", keep: true, confidence: 9 },
+        { id: "F2", keep: false, confidence: 8 },
+      ],
+    };
+    const replies = await Promise.all([...scanReads(scan, mode), answer(result)].map((r) => r.text()));
+    const counter = path.join(temp, "openai-completed-turns");
+    const transport = path.join(temp, "responses-stub.mjs");
+    const held = path.join(temp, "held");
+    const source = new URL("../.github/scripts/openai-runner.mjs", import.meta.url);
+    await fs.copyFile(source, path.join(temp, "openai-runner.mjs"));
+    await fs.writeFile(transport, `
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import https from "node:https";
+import { Readable } from "node:stream";
+const replies = ${JSON.stringify(replies)};
+let turn = 0;
+https.request = (url, options, respond) => {
+  assert.equal(String(url), "https://api.openai.com/v1/responses");
+  assert.equal(options.method, "POST");
+  assert.equal(fs.readFileSync(${JSON.stringify(counter)}, "utf8").trim(), String(turn));
+  const request = new EventEmitter();
+  request.end = (body) => {
+    assert.equal(JSON.parse(body).text.format.name, ${JSON.stringify(mode)});
+    const reply = replies[turn++];
+    assert.ok(reply, "unexpected Responses request");
+    const response = Readable.from([Buffer.from(reply)]);
+    response.statusCode = 200;
+    response.headers = { "content-type": "application/json" };
+    respond(response);
+  };
+  return request;
+};
+`);
+    modelErrorGuard(temp, file);
+    progressReporter(temp);
+    const completed = runStep(path.dirname(temp), stepScript(file, name), {
+      ...env,
+      RUNNER_TEMP: temp,
+      SCAN_INPUT: scan,
+      RESULT: resultPath,
+      HELD: held,
+      CANDIDATES: mode === "verify" ? "2" : "",
+      PROGRESS_PHASE: mode === "verify" ? "verification" : "scan",
+      NODE_OPTIONS: "--import=" + pathToFileURL(transport).href,
+    });
+    assert.equal(completed.status, 0, completed.stdout + completed.stderr + (await fs.readFile(held, "utf8").catch(() => "")));
+    assert.equal((await fs.readFile(counter, "utf8")).trim(), String(replies.length));
+    assert.deepEqual(JSON.parse(await fs.readFile(resultPath, "utf8")).structured_output, result);
+  });
+}
