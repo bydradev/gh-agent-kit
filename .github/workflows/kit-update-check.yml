@@ -285,21 +285,42 @@ jobs:
           # Use the manifest at the locked ref for seed ownership, including
           # locks written before the seeds field. Compare literal Git tree
           # entries without following symlinks.
-          manifest() { kit cat-file blob "$1:kit-manifest.txt" | sed '/^#/d; /^$/d'; }
+          manifest() {
+            local line p
+            kit cat-file blob "$1:kit-manifest.txt" | while IFS= read -r line; do
+              case "$line" in '' | '#'* ) continue ;; esac
+              p=$(canonical_path "${line#seed }") || continue
+              case "$line" in
+                'seed '*) printf 'seed %s\n' "$p" ;;
+                *) printf '%s\n' "$p" ;;
+              esac
+            done
+          }
           has() { local x; for x in "${@:2}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
           own_forms=$(jq -r '.issue_forms // "kit"' <<< "$lock")
           skip() { [ "$own_forms" = own ] && [[ "$1" == .github/ISSUE_TEMPLATE/* ]]; }
-          # Match paths the installer accepts, while keeping control
-          # characters out of line-oriented input and reports.
-          safe_path() {
-            case "$1" in '' | /* | *..* | *' '* | */ | *//* | ./* | */./*) return 1 ;; esac
-            [[ "$1" != *[[:cntrl:]]* ]]
+          # The installer accepts redundant separators and dot components.
+          # Resolve those aliases, still refusing absolute paths, parent
+          # traversal and control characters in line-oriented reports.
+          canonical_path() {
+            local p
+            case "$1" in '' | /* | *..* | *' '*) return 1 ;; esac
+            [[ "$1" != *[[:cntrl:]]* ]] || return 1
+            p="/$1/"
+            while [[ "$p" == *//* || "$p" == */./* ]]; do
+              p=${p//\/\//\/}
+              p=${p//\/.\//\/}
+            done
+            p=${p#/}
+            p=${p%/}
+            [ -n "$p" ] || return 1
+            printf '%s\n' "$p"
           }
           locked_paths=$(jq -r '.paths[]? | select(type == "string") | select(test("[[:cntrl:]]") | not)' <<< "$lock")
           dirty=$(jq -r '.dirty // false' <<< "$lock")
           was=()
           while IFS= read -r p; do
-            safe_path "$p" || continue
+            p=$(canonical_path "$p") || continue
             has "$p" "${was[@]}" || was+=("$p")
           done <<< "$locked_paths"
           # Locate actual uses keys in the YAML syntax tree and compare the
@@ -373,6 +394,16 @@ jobs:
           exit(same ? 0 : 1)
           RUBY
           }
+          remember_skill() {
+            local skill link
+            case "$1" in
+              .agents/skills/*/SKILL.md)
+                skill=${1%/SKILL.md}
+                link=".claude/skills/${skill##*/}"
+                has "$link" "${skill_links[@]}" || skill_links+=("$link")
+                ;;
+            esac
+          }
           known_ref=no
           if [ "$(kit cat-file -t "$ref" 2> /dev/null || true)" = commit ]; then
             known_ref=yes
@@ -381,20 +412,13 @@ jobs:
             skill_links=()
             while IFS= read -r line; do
               p=${line#seed }
-              safe_path "$p" || continue
               before+=("$line")
               if skip "$p"; then continue; fi
               if ! has "$p" "${was[@]}"; then
                 if [ "$dirty" = true ]; then continue; fi
                 printf 'unlisted   %s (missing from the lock)\n' "$p" >> "$local_edits"
               fi
-              case "$p" in
-                .agents/skills/*/SKILL.md)
-                  skill=${p%/SKILL.md}
-                  link=".claude/skills/${skill##*/}"
-                  has "$link" "${skill_links[@]}" || skill_links+=("$link")
-                  ;;
-              esac
+              remember_skill "$p"
               have=$(entry target HEAD "$p")
               if [ -z "$have" ]; then
                 printf 'missing    %s\n' "$p" >> "$local_edits"
@@ -417,13 +441,24 @@ jobs:
                 fi
               fi
             done <<< "$locked_manifest"
-            if [ "$dirty" != true ]; then
-              for p in "${was[@]}"; do
-                if ! skip "$p" && ! has "$p" "${before[@]}" && ! has "seed $p" "${before[@]}"; then
-                  printf 'unexpected %s (listed in the lock but absent from the locked kit)\n' "$p" >> "$local_edits"
+            for p in "${was[@]}"; do
+              if skip "$p" || has "$p" "${before[@]}" || has "seed $p" "${before[@]}"; then
+                continue
+              fi
+              if [ "$dirty" != true ]; then
+                printf 'unexpected %s (listed in the lock but absent from the locked kit)\n' "$p" >> "$local_edits"
+              else
+                # A dirty install can record a path absent from its base
+                # manifest. Check presence and links, with no baseline.
+                remember_skill "$p"
+                have=$(entry target HEAD "$p")
+                if [ -z "$have" ]; then
+                  printf 'missing    %s (absent from the locked kit)\n' "$p" >> "$local_edits"
+                else
+                  printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
                 fi
-              done
-            fi
+              fi
+            done
             # The installer preserves occupied paths and will only create
             # links under real directories belonging to the target.
             blocked=no
@@ -438,7 +473,7 @@ jobs:
               if [ "$blocked" = yes ]; then
                 printf 'blocked    %s (repair parent by hand)\n' "$link" >> "$links"
               elif [ -z "$have" ]; then
-                printf 'missing    %s (install can create it)\n' "$link" >> "$links"
+                printf 'missing    %s (check installer preview)\n' "$link" >> "$links"
               elif [[ "$have" != 120000\ blob\ * ]] ||
                 ! printf '%s' "../../.agents/skills/${link##*/}" | cmp -s - <(target cat-file blob "${have##* }"); then
                 printf 'changed    %s (repair by hand)\n' "$link" >> "$links"
@@ -459,7 +494,6 @@ jobs:
             now=()
             while IFS= read -r line; do
               p=${line#seed }
-              safe_path "$p" || continue
               now+=("$p")
               if skip "$p"; then
                 continue
@@ -475,7 +509,7 @@ jobs:
               fi
             done <<< "$release_manifest"
             for p in "${release_before[@]}"; do
-              if ! skip "$p" && ! has "$p" "${now[@]}" && ! has "seed $p" "${before[@]}"; then
+              if ! skip "$p" && ! has "$p" "${now[@]}" && has "$p" "${before[@]}"; then
                 echo "removed    $p" >> "$updates"
               fi
             done

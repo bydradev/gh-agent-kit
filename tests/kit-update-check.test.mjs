@@ -46,7 +46,7 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
@@ -64,6 +64,13 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
       },
     }).trim();
   const write = (file, content, mode = 0o644) => {
+    if (aliases && file === "kit-manifest.txt") {
+      content = content
+        .replace(WORKFLOW, "./.github//workflows/./example+workflow.yml")
+        .replace(SKILL, "./.agents//skills/./example/SKILL.md")
+        .replaceAll(FORMS, "./.github//ISSUE_TEMPLATE/.")
+        .replace("seed s1.md", "seed ././s1.md");
+    }
     fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true });
     fs.writeFileSync(path.join(work, file), content);
     fs.chmodSync(path.join(work, file), mode);
@@ -695,7 +702,53 @@ test("clean lock inventories and seed destinations are checked", { skip: needsBa
     "unlisted   " + SKILL + " (missing from the lock)",
     "changed    s1.md (seed must be a regular file)",
     "changed    s3.md (seed must be a regular file)",
-  ) + linksReport("missing    " + LINK + " (install can create it)"));
+  ) + linksReport("missing    " + LINK + " (check installer preview)"));
+});
+
+test("dot and repeated separator aliases work across locks and manifests", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t, { aliases: true, forms: true });
+  const lock = LOCK_AT(kit.first);
+  lock.issue_forms = "own";
+  lock.paths = lock.paths.map((p) => p === SKILL ? p : "././" + p);
+  lock.paths.push(".github//ISSUE_TEMPLATE/./bug.yml");
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.appendFileSync(path.join(target, WORKFLOW), "# local edit\n");
+      fs.appendFileSync(path.join(target, "s1.md"), "# repository seed content\n");
+      fs.appendFileSync(path.join(target, FORMS, "bug.yml"), "# repository form\n");
+      fs.unlinkSync(path.join(target, LINK));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, releaseReport(
+    "updated    a.txt",
+    "updated    run.sh",
+    "added      new.txt",
+    "added      s3.md",
+    "removed    gone.txt",
+  ) + localReport("changed    " + WORKFLOW) + linksReport("missing    " + LINK + " (check installer preview)"));
+});
+
+test("dirty lock extras report missing paths and skill links without a baseline", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t, { forms: true });
+  const lock = LOCK_AT(kit.third, true);
+  lock.dirty = true;
+  lock.issue_forms = "own";
+  lock.paths = lock.paths.filter((p) => p !== "keep.txt");
+  lock.paths.push("./extras/missing.txt", "extras/present.txt", ".agents//skills/./extra/SKILL.md", FORMS + "/extra.yml");
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.unlinkSync(path.join(target, "keep.txt"));
+      fs.mkdirSync(path.join(target, "extras"));
+      fs.writeFileSync(path.join(target, "extras", "present.txt"), "local file\n");
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, localReport(
+    "missing    extras/missing.txt (absent from the locked kit)",
+    "unchecked  extras/present.txt (absent from the locked kit)",
+    "missing    .agents/skills/extra/SKILL.md (absent from the locked kit)",
+  ) + linksReport("missing    .claude/skills/extra (check installer preview)"));
 });
 
 test("a diverged release notice distinguishes restore from migration", { skip: needsBash4 }, (t) => {
@@ -718,7 +771,7 @@ test("a diverged release notice distinguishes restore from migration", { skip: n
 test("missing skill links and links needing manual repair have their own section", { skip: needsBash4 }, (t) => {
   const kit = kitFixture(t);
   for (const [replacement, expected] of [
-    [null, "missing    " + LINK + " (install can create it)"],
+    [null, "missing    " + LINK + " (check installer preview)"],
     ["another-link", "changed    " + LINK + " (repair by hand)"],
     [LINK_TARGET + "\n", "changed    " + LINK + " (repair by hand)"],
     ["directory", "blocked    " + LINK + " (repair parent by hand)"],
@@ -755,7 +808,7 @@ test("the notice includes every section when the release changes fill its list",
   assert.match(r.stdout, /added {6}new-64\.txt/);
   assert.doesNotMatch(r.report, /new-64\.txt/);
   assert.match(r.report, /See the run log for the remaining entries/);
-  assert.ok(r.report.endsWith(localReport("missing    a.txt") + linksReport("missing    " + LINK + " (install can create it)")));
+  assert.ok(r.report.endsWith(localReport("missing    a.txt") + linksReport("missing    " + LINK + " (check installer preview)")));
   const updated = notice(t, {
     state: r.outputs.state,
     report: r.report,
