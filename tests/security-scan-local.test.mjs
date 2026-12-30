@@ -845,12 +845,12 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_RUNNER: claude-code\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: {} },
     { file: "KIT_SECURITY_PROVIDER: opencode-go\nKIT_SECURITY_MODEL: glm-5.3-flash\n", vars: { KIT_SECURITY_EFFORT: "high" } },
-    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\n", vars: {} },
-    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 4\n", vars: {} },
-    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 8\n", vars: { KIT_SECURITY_STALL_MINUTES: "5" } },
-    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 6\n", vars: {} },
-    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "0" } },
-    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "05" } },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\n", vars: {}, stallMinutes: 5 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 4\n", vars: {}, stallMinutes: 4 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 8\n", vars: { KIT_SECURITY_STALL_MINUTES: "5" }, stallMinutes: 5 },
+    { file: "KIT_SECURITY_TIMEOUT_MINUTES: 5\nKIT_SECURITY_STALL_MINUTES: 6\n", vars: {}, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 5/ },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "0" }, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/ },
+    { file: "", vars: { KIT_SECURITY_STALL_MINUTES: "05" }, stallError: /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/ },
     { file: "KIT_SECURITY_MAX_FILES: 301\n", vars: {} },
     { file: "KIT_SECURITY_RUNNER: opencode\n", vars: {} },
     { file: "KIT_SECURITY_MODEL: gpt-5\n", vars: {} },
@@ -885,7 +885,7 @@ test("the settings come from the default branch's file and the variables, checke
     { file: "", vars: { KIT_SECURITY_RUNNER: "unknown" } },
     { file: "", vars: { KIT_SECURITY_PROVIDER: "unknown" } },
   ];
-  for (const { file, vars } of cases) {
+  for (const { file, vars, stallMinutes, stallError } of cases) {
     const dir = tempDir(t);
     const gh = stubGh(dir, [
       file
@@ -949,6 +949,8 @@ test("the settings come from the default branch's file and the variables, checke
       localOut = { error: e.message };
     }
     assert.deepEqual(localOut, hostedOut, JSON.stringify({ file, vars }));
+    if (stallMinutes !== undefined) assert.equal(hostedOut.stallMinutes, stallMinutes);
+    if (stallError) assert.match(hostedOut.error, stallError);
   }
 });
 

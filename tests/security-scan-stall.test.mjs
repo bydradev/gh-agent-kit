@@ -318,9 +318,9 @@ async function main() {
     return;
   } else if (behavior === "slow") {
     for (let turn = 1; turn <= 3; turn++) {
-      finish(turn);
       tick(40);
-      await delay(1050);
+      finish(turn);
+      await waitForMarker(FIXTURE_STALE_SAMPLE + ".turn-" + turn);
     }
   } else if (behavior === "legacy") {
     tick(61);
@@ -368,11 +368,16 @@ main().catch(() => { process.exitCode = 1; });
   const observedBackoff = behavior === "backoff-unrelated" ? 2 : 1;
   const observeBackoff = `read() {
     # This read sleeps only after the watchdog has decided to keep running.
-    if [ "$1 $2" = "-r -t" ] && [ "$4 $5" = "-u 6" ] && [ "$turns" = 1 ]; then
-      case "$now" in
-        10040) : > "$FIXTURE_STALE_SAMPLE.ready" ;;
-        10105) : > "$FIXTURE_STALE_SAMPLE.decision" ;;
+    if [ "$1 $2" = "-r -t" ] && [ "$4 $5" = "-u 6" ]; then
+      case "$now:$turns" in
+        10040:1) : > "$FIXTURE_STALE_SAMPLE.ready" ;;
+        10105:1) : > "$FIXTURE_STALE_SAMPLE.decision" ;;
       esac
+      if [ "${behavior}" = slow ]; then
+        case "$now:$turns" in
+          10040:1|10080:2|10120:3) : > "$FIXTURE_STALE_SAMPLE.turn-$turns" ;;
+        esac
+      fi
     fi
     builtin read "$@" || return
     if [ "$*" = "-r count" ] && [ "$count" = ${observedTurn} ] &&
@@ -384,7 +389,7 @@ main().catch(() => { process.exitCode = 1; });
   const fixtureScript = anchor + (
     behavior === "pipe-holder"
       ? '/bin/sleep 60 &\nprintf "fixture pipe holder %s\\n" "$!"\nprintf \'{"pid":\' > "$FIXTURE_ATTEMPTS"\nexit 0\n'
-      : (behavior.startsWith("backoff") ? observeBackoff : "") + script
+      : (behavior.startsWith("backoff") || behavior === "slow" ? observeBackoff : "") + script
   );
   const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
@@ -466,7 +471,8 @@ main().catch(() => { process.exitCode = 1; });
           if (!stopped) await delay(50);
         }
         assert.ok(stopped, "the fixture CLI did not stop before advancing the stall clock");
-        fs.writeFileSync(clock, "10061\n");
+        fs.writeFileSync(clock + ".tmp", "10061\n");
+        fs.renameSync(clock + ".tmp", clock);
       }
       if (behavior === "cancel-cleanup") {
         for (let poll = 0; poll < 180 && !fs.existsSync(cleanupReady); poll++) await delay(50);
@@ -616,13 +622,10 @@ for (const provider of Object.keys(steps)) {
     assert.equal(r.recorded.length, 2);
     if (provider === "opencode") {
       assert.ok(r.recorded.every(({ modelServerPid }) => modelServerPid));
-      assert.match(
-        r.log,
-        /OpenCode's log after the run was stopped by the watchdog, its last 50 lines/,
-      );
       const tail = r.log.match(/^::stop-commands::([0-9a-f]{32})\n([\s\S]*?)^::\1::$/m);
       assert.ok(tail, r.log);
-      assert.deepEqual(tail[2].trimEnd().split("\n").slice(1), [
+      assert.deepEqual(tail[2].trimEnd().split("\n"), [
+        "OpenCode's log after the run was stopped by the watchdog, its last 50 lines:",
         ...Array.from({ length: 49 }, (_, i) => "fixture stderr attempt 2 line " + (i + 7)),
         "::warning::fixture-public-label",
       ]);

@@ -1102,11 +1102,12 @@ for (const existing of [false, true]) {
   });
 }
 
-test("a pending OpenAI retry counts once after its response completes", { timeout: 5000 }, async (t) => {
+test("a pending OpenAI retry counts once after its response body completes", { timeout: 5000 }, async (t) => {
   const { env, scan } = await fixture(t);
   const [first, second, ...rest] = [...scanReads(scan), answer()];
-  const requested = Promise.withResolvers();
-  const response = Promise.withResolvers();
+  const readingBody = Promise.withResolvers();
+  const releaseBody = Promise.withResolvers();
+  const payload = new Uint8Array(await second.arrayBuffer());
   const turns = [];
   const backoffs = [];
   let calls = 0;
@@ -1119,17 +1120,26 @@ test("a pending OpenAI retry counts once after its response completes", { timeou
       if (calls === 1) return first;
       if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
       if (calls === 3) {
-        requested.resolve();
-        return response.promise;
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            readingBody.resolve();
+            await releaseBody.promise;
+            controller.enqueue(payload);
+            controller.close();
+          },
+        }, { highWaterMark: 0 }), { status: second.status, headers: second.headers });
       }
       return rest.shift();
     },
   });
-  await Promise.race([requested.promise, run]);
-  assert.equal(calls, 3);
-  assert.deepEqual(backoffs, [[1000, 1]]);
-  assert.deepEqual(turns, [1]);
-  response.resolve(second);
+  try {
+    await Promise.race([readingBody.promise, run]);
+    assert.equal(calls, 3);
+    assert.deepEqual(backoffs, [[1000, 1]]);
+    assert.deepEqual(turns, [1]);
+  } finally {
+    releaseBody.resolve();
+  }
   assert.deepEqual((await run).structured_output, scanResult);
   assert.deepEqual(turns, [1, 2, 3]);
 });

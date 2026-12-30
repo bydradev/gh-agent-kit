@@ -118,6 +118,7 @@ test("the stall setting clamps only its default to the job limit", (t) => {
     [{ TIMEOUT: "9" }, "9"],
     [{ TIMEOUT: "9", STALL: "9" }, "9"],
     [{ TIMEOUT: "20", STALL: "4" }, "4"],
+    [{ TIMEOUT: "60", STALL: "31" }, "31"],
   ]) {
     const run = runner(t).run(settingsScript, env);
     assert.equal(run.status, 0, run.stdout + run.stderr);
