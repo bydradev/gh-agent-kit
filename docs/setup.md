@@ -1286,10 +1286,12 @@ date is given):
   they are more, an hour at most). A refusal after
   a step was served starts the row again, so a long run that makes
   progress between refusals is not ended by them. The run carries on
-  while the wait fits in the job's time limit, counted from the start the
-  workflow records (the review's first step; triage's and the scan's
-  first OpenCode step), less five minutes for the steps after the model
-  step; past that, the refusal fails the step with a warning that says so.
+  while the wait fits in the job's time budget. The scan counts from its
+  job's first step. The review counts from after settings and before
+  checkout and CLI installation. Triage counts from inside the OpenCode
+  model step. Each workflow sets aside five minutes for the steps after
+  the model step. If the wait does not fit, a warning explains why the
+  step fails.
   The refused step is left out of what the model is sent next, and the
   steps before it stay.
   - All three carry on in a new CLI process with `--session <id>`, with the
@@ -1304,8 +1306,8 @@ date is given):
     minutes to a step when each came as fast as those did. The time
     limit the carry-on keeps to is the job's (`KIT_REVIEW_TIMEOUT_MINUTES`,
     `KIT_SECURITY_TIMEOUT_MINUTES`, `KIT_TRIAGE_TIMEOUT_MINUTES`); the
-    scan's job shares it between the scan and the verification, both
-    counted from the scan's start. Raise it to let a run outlast a longer
+    scan and verification share one budget, including setup, from the
+    scan job's first step. Raise it to let a run outlast a longer
     spell: at the defaults, refusals that each take about 85 s are
     outlasted for about seven minutes in a triage (15 minutes) and about
     twenty in a review or a scan (30 minutes). A run's own work can still
