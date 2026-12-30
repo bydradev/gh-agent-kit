@@ -1617,8 +1617,9 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   `cli_attempt_max` is the highest attempt seen at a progress line, so a
   retry that was followed by another event before the line was sampled is
   not seen.
-- Claude Code counts completed top-level API messages (`message_stop`) in
-  its held stream. OpenAI counts completed Responses API turns. For both,
+- Hosted Claude Code streams held output for the watchdog, counting
+  completed top-level API messages (`message_stop`). The local Claude Code
+  command still reads one final JSON result. OpenAI counts completed Responses API turns. For both,
   `since_event` and `model_progress` follow that count and the three `cli_`
   fields are `unknown`. On OpenAI, wrapper state, retries and wait time are
   `unknown` because the runner handles provider retries internally.
@@ -1653,8 +1654,8 @@ steps in the [2026-10-21 to 2026-12-04 outcome baseline](current-work.md#outcome
 The longest observed step took 356 seconds. The median provides a common
 scheduling allowance across the hosted runners and leaves 109 seconds
 for setup and restart overhead in a 30-minute job with two 10-minute
-stall windows. The choice of a
-10-minute default follows the [#135 measurements](https://github.com/bydradev/gh-agent-kit/issues/135):
+stall windows. The 10-minute default follows the
+[#135 measurements](https://github.com/bydradev/gh-agent-kit/issues/135):
 eight attempts hit the job limit during the first pass, successful scan jobs
 took less than 20 minutes and four of five rerun scans finished in 90–378 seconds.
 
@@ -1663,8 +1664,7 @@ cause in the log and the usual incomplete-scan notice. The job budget
 also stops a pass before the runner cancels it, leaving one fifth of the
 configured time, up to one minute, to handle the incomplete scan. This
 budget applies even if the stall limit is as long as the job limit.
-A successful
-restart produces the usual scan record. This applies to Claude Code,
+A successful restart produces the usual scan record. This applies to Claude Code,
 OpenCode and OpenAI hosted scans. During adoption, an older trusted
 default-branch OpenAI runner reports no turns, so its job time limit
 continues to apply until the default branch has the new runner.
@@ -1695,10 +1695,10 @@ The wait between streamed chunks uses v2's 15-minute default when
 `packages/core/src/provider.ts` at v2.5.1, read 2026-12-24), which v2's
 source comment says providers such as DeepSeek asked for because a model
 can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
-When the scan or its verification is cancelled, its time limit included,
-the step after it prints the last 50 lines of OpenCode's log (its
-stderr), held to the base's public-content check as on an error, so a
-cancelled run shows whether the request was waiting, retrying or stalled.
+When an OpenCode pass is cancelled or the watchdog ends it without another
+retry, the next step checks the final attempt's last 50 stderr lines
+against the base's public-content check before printing them. The log
+can show whether the request was waiting, retrying or stalled.
 
 ### The local security scan
 
@@ -1900,11 +1900,10 @@ resolved and, on a disk that folds case (macOS), in the case the disk
 keeps, so another spelling of the repository's path is the repository.
 The model's `PATH` is filtered by directory, not by file: a directory
 outside the repository that holds links to programs inside it stays on
-the model's `PATH`. On OpenCode the requests to its
-model-list server have no time limit, as the workflow's `curl` has none
-(Node's `fetch` would give up after 300 s without an answer); a
-fresh verification run follows when the scan has candidates, and the answers
-are checked and applied as the workflow applies them. OpenAI uses the
+the model's `PATH`. The local OpenCode client sets no per-request timeout
+on its model-list request. A fresh verification run follows when the scan
+has candidates, and the answers are checked and applied as the workflow
+applies them. OpenAI uses the
 same scan prompts, schemas and restricted file tools through the Responses
 runner. Verification starts a new conversation. The key goes to the
 Responses runner only. A model run that fails reports a failure class after

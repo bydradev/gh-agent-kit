@@ -491,9 +491,25 @@ test("on Claude Code the command gives the model what the workflow gives it, and
   assert.equal(localCalls.length, 2);
   for (const [i, run] of ["scan", "verification"].entries()) {
     const [hc, lc] = [hostedCalls[i], localCalls[i]];
-    // The prompt, the schema, the model, effort and turns, the tools and
-    // the flags, argument for argument.
-    assert.deepEqual(normalArgs(lc), normalArgs(hc), run);
+    // Hosted logs need completed-message events for the watchdog. The
+    // local command reads the final JSON result directly.
+    const localArgs = normalArgs(lc);
+    const hostedArgs = normalArgs(hc);
+    const outputIndex = localArgs.indexOf("--output-format");
+    assert.ok(outputIndex >= 0, run);
+    assert.deepEqual(localArgs.slice(outputIndex, outputIndex + 2), ["--output-format", "json"], run);
+    assert.deepEqual(
+      hostedArgs.slice(outputIndex, outputIndex + 4),
+      ["--output-format", "stream-json", "--verbose", "--include-partial-messages"],
+      run,
+    );
+    // Check every other argument, including the prompt, schema, model,
+    // effort, turn limit and tool permissions.
+    assert.deepEqual(
+      [...localArgs.slice(0, outputIndex), ...localArgs.slice(outputIndex + 2)],
+      [...hostedArgs.slice(0, outputIndex), ...hostedArgs.slice(outputIndex + 4)],
+      run,
+    );
     assert.deepEqual(normalSettings(lc.settings), normalSettings(hc.settings), run);
     // The input files: the same diff and file list, byte for byte, and the
     // same candidates.

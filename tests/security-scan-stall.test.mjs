@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { root, tempDir } from "./helpers/server.mjs";
 import {
   modelErrorGuard,
@@ -27,7 +28,13 @@ async function run(
   t,
   provider,
   behavior,
-  { verification = false, started = 10000, timeoutMinutes = "30", stallMinutes = "1" } = {},
+  {
+    verification = false,
+    started = 10000,
+    timeoutMinutes = "30",
+    stallMinutes = "1",
+    checkLog = false,
+  } = {},
 ) {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
@@ -37,9 +44,15 @@ async function run(
   const serverPid = path.join(dir, "server-pid");
   const result = path.join(temp, "result.json");
   fs.mkdirSync(bin);
-  publicContentGuard(t, temp);
+  const check = path.join(root, "tests/fixtures/name-list-check.mjs");
+  publicContentGuard(
+    t,
+    temp,
+    checkLog ? { ".github/scripts/public-content.mjs": fs.readFileSync(check, "utf8") } : {},
+  );
   modelErrorGuard(temp, FILE);
   progressReporter(temp);
+  if (behavior === "watchdog-setup-error") fs.mkdirSync(path.join(temp, "progress-scan-watch"));
   fs.writeFileSync(clock, "10000\n");
   fs.writeFileSync(tracked, "");
   fs.writeFileSync(path.join(bin, "date"), '#!/bin/bash\nexec cat "$FIXTURE_CLOCK"\n', {
@@ -67,6 +80,7 @@ printf '%s\\n' '{"data":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-fl
   fs.writeFileSync(
     executable,
     `#!${process.execPath}
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -93,8 +107,30 @@ async function main() {
     await delay(30000);
     return;
   }
-  const attempt = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8").trim().split("\\n").filter(Boolean).length;
-  fs.appendFileSync(FIXTURE_ATTEMPTS, JSON.stringify({ pid: process.pid, args }) + "\\n");
+  const attempts = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8").trim().split("\\n").filter(Boolean).map(JSON.parse);
+  const attempt = attempts.length;
+  const previousServer = attempts.at(-1)?.modelServerPid;
+  let previousServerGone;
+  if (previousServer) {
+    try {
+      process.kill(previousServer, 0);
+      previousServerGone = false;
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      previousServerGone = true;
+    }
+  }
+  let modelServerPid;
+  if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || (behavior === "restart" && attempt === 0))) {
+    // OpenCode v2 starts its standalone server detached. This child
+    // deliberately outlives ordinary CLI termination unless cleaned up.
+    const server = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
+    server.unref();
+    modelServerPid = server.pid;
+  }
+  fs.appendFileSync(FIXTURE_ATTEMPTS, JSON.stringify({
+    pid: process.pid, args, modelServerPid, previousServerGone,
+  }) + "\\n");
   const output = ${JSON.stringify(structured)};
   const final = { type: "result", subtype: "success", is_error: false, num_turns: 1, structured_output: output };
   if (provider === "opencode") json({ type: "step_start", sessionID: "session-" + process.pid });
@@ -122,7 +158,13 @@ async function main() {
     // The first session can emit text or a misleading result as it stalls.
     // None can restart the inactivity clock or become the scan result.
     const text = "fixture untrusted stream text";
-    if (provider === "opencode") json({ type: "text", part: { text } });
+    if (provider === "opencode") {
+      json({ type: "text", part: { text } });
+      for (let line = 1; line <= 55; line++) {
+        console.error("fixture stderr attempt " + (attempt + 1) + " line " + line);
+      }
+      console.error("::warning::fixture-private-label");
+    }
     if (provider === "claude") {
       json({ type: "stream_event", parent_tool_use_id: "child", event: { type: "message_stop" } });
       json({ ...final, result: text });
@@ -171,6 +213,15 @@ main().catch(() => { process.exitCode = 1; });
   });
   const attempts = () =>
     fs.readFileSync(tracked, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const processGone = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+      return true;
+    }
+  };
   const stopIfAlive = (pid) => {
     try {
       process.kill(pid, "SIGKILL");
@@ -201,6 +252,11 @@ main().catch(() => { process.exitCode = 1; });
     const recorded = attempts();
     for (const { pid } of recorded)
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "the model process survived");
+    const modelServers = recorded.map(({ modelServerPid }) => modelServerPid).filter(Boolean);
+    // A detached child can briefly be a zombie before its new parent reaps it.
+    for (let poll = 0; poll < 20 && modelServers.some((pid) => !processGone(pid)); poll++)
+      await delay(50);
+    assert.ok(modelServers.every(processGone), "an OpenCode model server survived");
     if (fs.existsSync(serverPid))
       assert.throws(
         () => process.kill(Number(fs.readFileSync(serverPid, "utf8")), 0),
@@ -208,11 +264,28 @@ main().catch(() => { process.exitCode = 1; });
         "the model-list server survived",
       );
     reaped = true;
-    assert.doesNotMatch(
-      stdout,
-      /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/,
-    );
+    const privateText = /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/;
+    assert.doesNotMatch(stdout, privateText);
+    assert.doesNotMatch(stdout + stderr, /fixture stderr attempt|fixture-private-label/);
+    const printName = verification
+      ? "Print the verification run's log"
+      : "Print the scan run's log";
+    const printed =
+      provider === "opencode"
+        ? runStep(dir, stepScript(FILE, printName), {
+            RUNNER_TEMP: temp,
+            HELD: path.join(temp, "held"),
+            RUN_OUTCOME: status === 0 ? "success" : "failure",
+            PROGRESS_PHASE: verification ? "verification" : "scan",
+            PRIVATE_REPO_NAMES: "fixture-private-label",
+          })
+        : undefined;
+    if (printed) {
+      assert.equal(printed.status, 0, printed.stdout + printed.stderr);
+      assert.doesNotMatch(printed.stdout, privateText);
+    }
     return {
+      log: printed?.stdout,
       status,
       stdout,
       stderr,
@@ -222,7 +295,10 @@ main().catch(() => { process.exitCode = 1; });
     };
   } finally {
     if (!reaped) {
-      for (const { pid } of attempts()) stopIfAlive(pid);
+      for (const { pid, modelServerPid } of attempts()) {
+        if (modelServerPid) stopIfAlive(modelServerPid);
+        stopIfAlive(pid);
+      }
       if (fs.existsSync(serverPid)) stopIfAlive(Number(fs.readFileSync(serverPid, "utf8")));
     }
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -251,6 +327,15 @@ for (const provider of Object.keys(steps)) {
     assert.match(r.stdout, restart);
     assert.deepEqual(r.result.structured_output, structured);
     assert.equal(r.result.num_turns, 1);
+    if (provider === "opencode") {
+      assert.ok(r.recorded[0].modelServerPid);
+      assert.doesNotMatch(r.log, /fixture stderr attempt|fixture-private-label/);
+      assert.equal(
+        r.recorded[1].previousServerGone,
+        true,
+        "the previous server survived into the retry",
+      );
+    }
     for (const { args } of r.recorded) {
       assert.ok(!args.includes("--session") && !args.includes("--resume"));
       if (provider === "claude") {
@@ -265,6 +350,21 @@ for (const provider of Object.keys(steps)) {
     const r = await run(t, provider, "repeat", { verification: true });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(r.recorded.length, 2);
+    if (provider === "opencode") {
+      assert.ok(r.recorded.every(({ modelServerPid }) => modelServerPid));
+      assert.match(
+        r.log,
+        /OpenCode's log after the run was stopped by the watchdog, its last 50 lines/,
+      );
+      assert.match(r.log, /^::stop-commands::[0-9a-f]{32}$/m);
+      assert.match(r.log, /^fixture stderr attempt 2 line 55$/m);
+      assert.doesNotMatch(r.log, /fixture stderr attempt 1|attempt 2 line 1$/m);
+      assert.equal(
+        r.recorded[1].previousServerGone,
+        true,
+        "the previous server survived into the retry",
+      );
+    }
     assert.match(r.stdout, restart);
     assert.match(
       r.stdout,
@@ -276,7 +376,10 @@ for (const provider of Object.keys(steps)) {
 
   test(`${provider} does not restart when the job needs its verification and record time`, async (t) => {
     // A start of 8811 leaves 550 s after the fixture advances 61 s.
-    const r = await run(t, provider, "restart", { started: 8811 });
+    const r = await run(t, provider, "restart", {
+      started: 8811,
+      checkLog: provider === "opencode",
+    });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(r.recorded.length, 1);
     assert.doesNotMatch(r.stdout, restart);
@@ -286,6 +389,10 @@ for (const provider of Object.keys(steps)) {
     );
     oneError(r.stdout);
     assert.equal(r.result, undefined);
+    if (provider === "opencode") {
+      assert.match(r.log, /^the run's log text is withheld:/m);
+      assert.doesNotMatch(r.log, /fixture stderr attempt|fixture-private-label/);
+    }
   });
 
   test(`${provider} allows a long verification that keeps completing steps`, async (t) => {
@@ -341,4 +448,13 @@ test("the exact remaining stall, verification and reporting budget admits a rest
   assert.equal(r.recorded.length, 2);
   assert.match(r.stdout, /remaining=551s\)$/m);
   assert.deepEqual(r.result.structured_output, structured);
+});
+
+test("a watchdog that cannot start fails before running the model", async (t) => {
+  const r = await run(t, "claude", "watchdog-setup-error");
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 0);
+  assert.match(r.stdout, /^::error::Could not start the security scan stall watchdog$/m);
+  oneError(r.stdout);
+  assert.equal(r.result, undefined);
 });
