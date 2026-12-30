@@ -319,6 +319,30 @@ jobs:
           }
           locked_paths=$(jq -r '.paths[]? | select(type == "string") | select(test("[[:cntrl:]]") | not)' <<< "$lock")
           dirty=$(jq -r '.dirty // false' <<< "$lock")
+          # A dirty install can change seed markers. Its recorded seed
+          # ownership controls local checks only, never release or pruning.
+          dirty_seeds_known=no
+          dirty_seeds=()
+          if [ "$dirty" = true ] && jq -e '.seeds | type == "array"' <<< "$lock" > /dev/null; then
+            dirty_seeds_known=yes
+            seed_paths=$(jq -r '.seeds[] | select(type == "string") | select(test("[[:cntrl:]]") | not)' <<< "$lock")
+            while IFS= read -r raw; do
+              p=$(canonical_path "$raw") || continue
+              dirty_seeds+=("$p")
+            done <<< "$seed_paths"
+          fi
+          local_seed() {
+            if [ "$dirty_seeds_known" = yes ]; then
+              has "$1" "${dirty_seeds[@]}"
+            else
+              [[ "$2" == "seed "* ]]
+            fi
+          }
+          check_seed() {
+            if [[ "$2" != 100???\ blob\ * ]]; then
+              printf 'changed    %s (seed must be a regular file)\n' "$1" >> "$local_edits"
+            fi
+          }
           remember_skill() {
             local skill link
             case "$1" in
@@ -378,7 +402,7 @@ jobs:
                 line = pin.start_line
                 column = pin.start_column
                 source = lines.fetch(line)[column..-1]
-                sha = /\A(['"]?[^@ \t]+@)([0-9a-fA-F]{40})(?=['" \t\r\n,}]|\z)/.match(source)
+                sha = /\A(['"]?[^@ \t]+@)([0-9a-fA-F]{40})(?=['" \t\r\n,}\]]|\z)/.match(source)
                 next unless sha
 
                 replacements << [line, column + sha.begin(2), sha[2].length, "<SHA>"]
@@ -410,12 +434,21 @@ jobs:
           RUBY
           }
           known_ref=no
+          manifest_known=no
           if [ "$(kit cat-file -t "$ref" 2> /dev/null || true)" = commit ]; then
             known_ref=yes
-            locked_manifest=$(manifest "$ref")
+            if locked_manifest=$(manifest "$ref" 2> /dev/null); then
+              manifest_known=yes
+            elif [ "$dirty" = true ]; then
+              printf 'No committed kit manifest was available at the locked ref. File baselines and release changes could not be checked.\n' >> "$local_edits"
+            else
+              echo "::error::could not read the kit manifest at the locked ref"
+              exit 1
+            fi
             before=()
             prunable=()
             while IFS=$'\t' read -r line raw; do
+              [ -n "$line" ] || continue
               p=${line#seed }
               before+=("$line")
               if skip "$p"; then continue; fi
@@ -430,10 +463,8 @@ jobs:
               have=$(entry target HEAD "$p")
               if [ -z "$have" ]; then
                 printf 'missing    %s\n' "$p" >> "$local_edits"
-              elif [ "$line" != "$p" ]; then
-                if [[ "$have" != 100???\ blob\ * ]]; then
-                  printf 'changed    %s (seed must be a regular file)\n' "$p" >> "$local_edits"
-                fi
+              elif local_seed "$p" "$line"; then
+                check_seed "$p" "$have"
               else
                 want=$(entry kit "$ref" "$p")
                 if [ "$want" != "$have" ]; then
@@ -460,7 +491,13 @@ jobs:
                 # manifest. Check presence without a baseline. Skill
                 # links use the raw installed paths read from the lock.
                 have=$(entry target HEAD "$p")
-                if [ -z "$have" ]; then
+                if local_seed "$p" ""; then
+                  if [ -z "$have" ]; then
+                    printf 'missing    %s (seed; absent from the locked kit)\n' "$p" >> "$local_edits"
+                  else
+                    check_seed "$p" "$have"
+                  fi
+                elif [ -z "$have" ]; then
                   printf 'missing    %s (absent from the locked kit)\n' "$p" >> "$local_edits"
                 else
                   printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
@@ -491,7 +528,7 @@ jobs:
             printf "The lock's ref %s is not in the kit's history, so local differences could not be checked.\n" "$ref" >> "$local_edits"
             printf "The kit's latest release is %s. Release changes could not be listed without the locked ref.\n" "$tag" >> "$updates"
           fi
-          if [ "$known_ref" = yes ] && ! kit merge-base --is-ancestor "$release" "$ref"; then
+          if [ "$manifest_known" = yes ] && ! kit merge-base --is-ancestor "$release" "$ref"; then
             # A new seed counts, a dropped seed stays, and moves between
             # seed and managed change what install.sh would overwrite.
             release_manifest=$(manifest "$release")
@@ -501,6 +538,7 @@ jobs:
             if [ "$dirty" != true ]; then release_before=("${before[@]#seed }"); fi
             now=()
             while IFS=$'\t' read -r line raw; do
+              [ -n "$line" ] || continue
               p=${line#seed }
               now+=("$p")
               if skip "$p"; then
@@ -582,10 +620,25 @@ jobs:
             cat "$file"
             {
               printf '%s\n' "$title"
-              head -n 60 "$file"
-              if [ "$(wc -l < "$file")" -gt 60 ]; then
-                printf 'See the run log for the remaining entries in this section.\n'
-              fi
+              ruby - "$file" <<'RUBY'
+          budget = 16_000
+          omitted = false
+          File.foreach(ARGV.fetch(0), encoding: Encoding::UTF_8).with_index do |line, index|
+            line = line.scrub.chomp.gsub("~~~", "~ ~ ~")
+            if index == 60 || budget < 4
+              omitted = true
+              break
+            end
+            if line.bytesize + 1 > budget
+              puts line.byteslice(0, budget - 4).scrub("") + "\u2026"
+              omitted = true
+              break
+            end
+            puts line
+            budget -= line.bytesize + 1
+          end
+          puts "See the run log for the remaining entries in this section." if omitted
+          RUBY
               printf '\n'
             } >> "$report"
           }
@@ -594,7 +647,7 @@ jobs:
           section "Claude Code skill links" "$links"
           if [ -s "$report" ]; then state=behind; else state=current; fi
           upgrade=no
-          if [ "$known_ref" = no ]; then
+          if [ "$manifest_known" = no ]; then
             upgrade=unknown
           elif [ "$ref" != "$release" ] && kit merge-base --is-ancestor "$ref" "$release"; then
             upgrade=yes
@@ -627,11 +680,22 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           marker='<!-- kit-update-check -->'
-          open=$(gh api --method GET "repos/$REPO/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 --paginate \
-            --jq ".[] | select(.pull_request == null and .user.login == \"github-actions[bot]\") | select(.body != null and (.body | startswith(\"$marker\"))) | .number")
-          open=${open%%$'\n'*}
+          notices=$(gh api --method GET "repos/$REPO/issues" -f state=open -f creator='github-actions[bot]' -f per_page=100 --paginate \
+            --jq ".[] | select(.pull_request == null and .user.login == \"github-actions[bot]\") | select(.body != null and (.body | startswith(\"$marker\"))) | [.number, any(.labels[]?; .name == \"in-progress\")] | @tsv")
+          IFS=$'\t' read -r open claimed <<< "${notices%%$'\n'*}"
           if [ "$STATE" = current ]; then
             if [ -n "$open" ]; then
+              if [ "$claimed" = true ]; then
+                # Remove just the claim before closing, so a failed removal
+                # leaves the notice open for retry. GitHub's Remove a label
+                # endpoint returns the remaining labels (checked 2026-12-30).
+                remaining=$(gh api --method DELETE "repos/$REPO/issues/$open/labels/in-progress" \
+                  --jq '[.[] | select(.name == "in-progress")] | length')
+                if [ "$remaining" != 0 ]; then
+                  echo "::error::the notice still has its in-progress label"
+                  exit 1
+                fi
+              fi
               gh api --method POST "repos/$REPO/issues/$open/comments" \
                 -f body="The check found no differences requiring a notice for $KIT_SOURCE at \`$LOCKED_REF\` ([run]($RUN_URL)). Closing." > /dev/null
               gh api --method PATCH "repos/$REPO/issues/$open" -f state=closed -f state_reason=completed > /dev/null
@@ -650,7 +714,7 @@ jobs:
             release_option=" To update, check out $KIT_TAG (\`$KIT_REF\`) instead."
             if [ -s "$RUNNER_TEMP/kit-release.out" ]; then title="Update gh-agent-kit to $KIT_TAG"; fi
           fi
-          out=$(sed 's/~~~/~ ~ ~/g' "$RUNNER_TEMP/check.out")
+          out=$(cat "$RUNNER_TEMP/check.out")
           body="$marker
           Checked $KIT_SOURCE at the locked ref \`$LOCKED_REF\` on $(date -u +%Y-%m-%d) ([run]($RUN_URL)).
 
@@ -660,7 +724,7 @@ jobs:
 
           $restore$release_option Run \`./install.sh --check /path/to/this-repository\` to preview the changes before applying them with \`./install.sh /path/to/this-repository\`.
 
-          An install would replace ordinary edits to managed files. It refuses an edited \`.github/scripts/review-local.mjs\` or an obstructing symlink or directory on a managed path. Move the obstruction aside before retrying. Correct executable-bit differences that persist after installation by hand. When removing dropped files by hand, remove their obsolete kit-owned skill links and preserve custom links. Repair skill links marked for manual repair and any Work tracking block the installer cannot place [using the setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#updates).
+          An install would replace ordinary edits to managed files. It refuses an edited \`.github/scripts/review-local.mjs\` or an obstructing symlink or directory on a managed path. Move the obstruction aside before retrying. Correct executable-bit differences that persist after installation by hand. Review the installer preview and remove obsolete kit files it leaves behind by hand. Remove their obsolete kit-owned skill links and preserve custom links. Repair skill links marked for manual repair and any Work tracking block the installer cannot place [using the setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#updates).
 
           Commit the result on a branch and open a pull request. This issue is closed once the installation is current and no differences are reported."
           if [ -n "$open" ]; then

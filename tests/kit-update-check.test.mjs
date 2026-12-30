@@ -46,7 +46,7 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false, emptyLatest = false } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
@@ -101,7 +101,8 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   git("tag", "v0.1.0");
   // A changed file, a lost executable bit, a new file, a new seed, a changed
   // seed (not reported), a dropped file and a dropped seed (not reported).
-  const newPaths = many ? Array.from({ length: 65 }, (_, i) => "new-" + i + ".txt") : [];
+  const longPath = ("界".repeat(24) + "/").repeat(6);
+  const newPaths = many ? Array.from({ length: 65 }, (_, i) => longPath + "new-" + i + ".txt") : [];
   for (const file of newPaths) write(file, "new\n");
   write(
     "kit-manifest.txt",
@@ -120,6 +121,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   write("s3.md", "seed three\n");
   if (block) write("docs/agents-md-block.md", blockDoc);
   git("rm", "-q", "gone.txt", "s2.md");
+  if (emptyLatest) write("kit-manifest.txt", "");
   git("add", "-A");
   git("commit", "-q", "-m", "second");
   const second = git("rev-parse", "HEAD");
@@ -581,6 +583,7 @@ test("local edits are reported at, before and past the latest release", (t) => {
   const past = kit.unreleased();
   for (const ref of [kit.first, kit.second, past]) {
     const latest = ref !== kit.first;
+    let workingFile;
     const r = compare(t, kit, LOCK_AT(ref, latest), undefined, {
       edit(target) {
         fs.appendFileSync(path.join(target, "a.txt"), "local edit\n");
@@ -590,10 +593,12 @@ test("local edits are reported at, before and past the latest release", (t) => {
       dirty(target) {
         // An uncommitted repair and new edit must not affect the report.
         fs.writeFileSync(path.join(target, "keep.txt"), "keep\n");
-        fs.appendFileSync(path.join(target, "s1.md"), "working tree edit\n");
+        workingFile = path.join(target, latest ? "new.txt" : "gone.txt");
+        fs.writeFileSync(workingFile, "working tree edit\n");
       },
     });
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(workingFile, "utf8"), "working tree edit\n");
     assert.equal(r.outputs.state, "behind");
     assert.ok(r.report.endsWith(localReport("changed    a.txt", "changed    run.sh", "missing    keep.txt")), r.report);
     assert.equal(r.report.startsWith("Release changes and Work tracking"), !latest);
@@ -659,6 +664,18 @@ test("a bump to the second action on a YAML flow line is ignored", (t) => {
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.report, expected);
   }
+});
+
+test("a pin bump before an implicit flow sequence closes is ignored", (t) => {
+  const workflow = "jobs:\n  example:\n    runs-on: ubuntu-latest\n    steps: [uses: actions/example@" + SHA + "]\n";
+  const kit = kitFixture(t, { workflow });
+  const r = compare(t, kit, LOCK_AT(kit.second, true), undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, WORKFLOW), workflow.replace(SHA, "c".repeat(40)));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, "");
 });
 
 test("release changes are separate from incorrect clean lock membership", (t) => {
@@ -779,6 +796,88 @@ test("dirty lock extras report missing paths and skill links without a baseline"
   ) + linksReport("missing    .claude/skills/extra (check installer preview)"));
 });
 
+test("dirty seed markers control local checks without changing release ownership", (t) => {
+  const kit = kitFixture(t);
+  const lock = LOCK_AT(kit.first);
+  lock.dirty = true;
+  lock.seeds = ["./a.txt", "extras/present.md", "extras/missing.md", "extras/obstructed.md"];
+  lock.paths.push(...lock.seeds.slice(1));
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.appendFileSync(path.join(target, "a.txt"), "new seed content\n");
+      fs.appendFileSync(path.join(target, "s1.md"), "edited managed content\n");
+      fs.mkdirSync(path.join(target, "extras"));
+      fs.writeFileSync(path.join(target, "extras/present.md"), "local seed\n", { mode: 0o755 });
+      fs.symlinkSync("present.md", path.join(target, "extras/obstructed.md"));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, releaseReport(
+    "updated    a.txt",
+    "updated    run.sh",
+    "added      new.txt",
+    "added      s3.md",
+    "removed    gone.txt",
+  ) + localReport(
+    "changed    s1.md",
+    "missing    extras/missing.md (seed; absent from the locked kit)",
+    "changed    extras/obstructed.md (seed must be a regular file)",
+  ));
+});
+
+test("an explicit empty dirty seed list differs from a legacy lock without seeds", (t) => {
+  const kit = kitFixture(t);
+  const lock = LOCK_AT(kit.second, true);
+  lock.dirty = true;
+  lock.seeds = [];
+  const options = {
+    edit(target) {
+      fs.appendFileSync(path.join(target, "s1.md"), "local edit\n");
+    },
+  };
+  const empty = compare(t, kit, lock, undefined, options);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.equal(empty.report, localReport("changed    s1.md"));
+
+  delete lock.seeds;
+  const legacy = compare(t, kit, lock, undefined, options);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(legacy.report, "");
+});
+
+test("a dirty install without a committed manifest still checks its recorded paths and links", (t) => {
+  const kit = kitFixture(t);
+  const tree = kit.after("hash-object", "-t", "tree", "-w", "/dev/null");
+  const ref = kit.after("commit-tree", tree, "-m", "no tracked kit files");
+  kit.after("update-ref", "refs/heads/no-manifest", ref);
+  const lock = { source: SOURCE, ref, dirty: true, paths: ["missing.txt", SKILL] };
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.unlinkSync(path.join(target, LINK));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, localReport(
+    "No committed kit manifest was available at the locked ref. File baselines and release changes could not be checked.",
+    "missing    missing.txt (absent from the locked kit)",
+    "missing    " + SKILL + " (absent from the locked kit)",
+  ) + linksReport("missing    " + LINK + " (check installer preview)"));
+});
+
+test("an empty release manifest produces only actual managed removals", (t) => {
+  const kit = kitFixture(t, { emptyLatest: true });
+  const r = compare(t, kit, LOCK_AT(kit.first));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, releaseReport(
+    "removed    " + WORKFLOW,
+    "removed    " + SKILL,
+    "removed    a.txt",
+    "removed    run.sh",
+    "removed    gone.txt",
+    "removed    keep.txt",
+  ));
+});
+
 test("a diverged release notice distinguishes restore from migration", (t) => {
   const kit = kitFixture(t);
   const other = kit.after("commit-tree", kit.first + "^{tree}", "-m", "different release lineage");
@@ -835,9 +934,11 @@ test("the notice includes every section when the release changes fill its list",
     },
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /added {6}new-64\.txt/);
+  assert.match(r.stdout, /new-64\.txt/);
   assert.doesNotMatch(r.report, /new-64\.txt/);
-  assert.match(r.report, /See the run log for the remaining entries/);
+  assert.match(r.report, /…\nSee the run log for the remaining entries/);
+  assert.doesNotMatch(r.report, /\uFFFD/);
+  assert.ok(Buffer.byteLength(r.report) < 17_000);
   assert.ok(r.report.endsWith(localReport("missing    a.txt") + linksReport("missing    " + LINK + " (check installer preview)")));
   const updated = notice(t, {
     state: r.outputs.state,
@@ -847,6 +948,8 @@ test("the notice includes every section when the release changes fill its list",
   assert.equal(updated.status, 0, updated.stderr);
   assert.equal(updated.writes.length, 1);
   assert.ok(updated.writes[0].some((arg) => arg.includes(r.report.trimEnd())));
+  const body = updated.writes[0].find((arg) => arg.startsWith("body="));
+  assert.ok(Buffer.byteLength(body) < 65_536);
 });
 
 test("a local-only notice uses a local-differences title", (t) => {
@@ -870,9 +973,9 @@ test("a clean real installation and an action pin bump alone both stay current",
   git("clone", "--quiet", "--", root, clone);
   git("-C", clone, "tag", "v999.0.0");
   fs.writeFileSync(config, '[url "file://' + clone + '"]\n\tinsteadOf = https://github.com/bydradev/gh-agent-kit.git\n');
-  const install = (target) => {
+  const install = (target, allowDirty = false) => {
     execFileSync("bash", [path.join(clone, "install.sh"), target], {
-      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", KIT_ALLOW_DIRTY: "0" },
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", KIT_ALLOW_DIRTY: allowDirty ? "1" : "0" },
     });
   };
   for (const edit of [undefined, (target) => {
@@ -908,6 +1011,23 @@ test("a clean real installation and an action pin bump alone both stay current",
   assert.equal(fresh.status, 0, fresh.stderr);
   assert.equal(fresh.report, "");
   assert.equal(fresh.outputs.state, "current");
+
+  // Swap real seed markers without changing the committed baseline.
+  const promoted = ".github/security-review-instructions.md";
+  const seeded = ".github/scripts/sync-labels.sh";
+  const beforeDirty = fs.readFileSync(manifest, "utf8");
+  fs.writeFileSync(manifest, beforeDirty.replace("seed " + promoted, promoted).replace("\n" + seeded, "\nseed " + seeded));
+  const dirty = compare(t, { config }, null, agentsWith(""), {
+    install(target) {
+      fs.mkdirSync(path.join(target, ".github/scripts"), { recursive: true });
+      fs.writeFileSync(path.join(target, seeded), "# repository seed\n");
+      install(target, true);
+      assert.equal(fs.readFileSync(path.join(target, seeded), "utf8"), "# repository seed\n");
+      fs.appendFileSync(path.join(target, promoted), "\nCommitted local edit.\n");
+    },
+  });
+  assert.equal(dirty.status, 0, dirty.stderr);
+  assert.equal(dirty.report, localReport("changed    " + promoted));
 
 });
 
@@ -1018,6 +1138,7 @@ function notice(t, {
   upgrade = updates ? "yes" : "no",
   lockedRef = "e".repeat(40),
   report = releaseReport("updated    a.txt", "added      new.txt"),
+  remainingLabels = [{ name: "needs-operator" }],
 }) {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
@@ -1026,6 +1147,7 @@ function notice(t, {
   if (updates) fs.writeFileSync(path.join(temp, "kit-release.out"), "updated    a.txt\n");
   const stub = stubGh(dir, [
     { match: ISSUES, json: issues },
+    { match: "^api --method DELETE .*?/labels/in-progress", json: remainingLabels },
     { match: "^api --method (POST|PATCH) ", stdout: "" },
   ]);
   const r = runStep(dir, noticeScript, {
@@ -1047,7 +1169,7 @@ function notice(t, {
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l).args);
-  return { ...r, writes: calls.filter((a) => /^(POST|PATCH)$/.test(a[2])) };
+  return { ...r, writes: calls.filter((a) => /^(POST|PATCH|DELETE)$/.test(a[2])) };
 }
 
 test("the notice step opens one issue when behind and none is open", (t) => {
@@ -1064,6 +1186,7 @@ test("the notice step opens one issue when behind and none is open", (t) => {
   assert.ok(args.includes("title=Update gh-agent-kit to v1.2.3"));
   const body = args.find((a) => a.startsWith(`body=${MARKER}\n`));
   assert.ok(body, "the body starts with the marker");
+  assert.match(body, /Review the installer preview and remove obsolete kit files it leaves behind by hand/);
   assert.match(body, /An install would replace ordinary edits to managed files/);
   assert.match(body, /refuses an edited `\.github\/scripts\/review-local\.mjs` or an obstructing symlink or directory/);
   assert.match(body, /Work tracking block the installer cannot place/);
@@ -1103,6 +1226,24 @@ test("the notice step closes the open notice once current", (t) => {
   assert.ok(r.writes[0].some((a) => a.includes("no differences requiring a notice for github.com/acme/kit")));
   assert.ok(r.writes[1].includes("state=closed"));
   assert.ok(r.writes[1].includes("state_reason=completed"));
+});
+
+test("the notice closes a claimed issue only after removing its in-progress label", (t) => {
+  const issues = [{ number: 12, user: bot, body: MARKER, labels: [{ name: "needs-operator" }, { name: "in-progress" }] }];
+  const r = notice(t, { state: "current", issues });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(
+    r.writes.map((a) => a.slice(0, 4).join(" ")),
+    [
+      "api --method DELETE repos/acme/widgets/issues/12/labels/in-progress",
+      "api --method POST repos/acme/widgets/issues/12/comments",
+      "api --method PATCH repos/acme/widgets/issues/12",
+    ],
+  );
+  const stale = notice(t, { state: "current", issues, remainingLabels: [{ name: "in-progress" }] });
+  assert.equal(stale.status, 1);
+  assert.equal(stale.writes.length, 1);
+  assert.match(stale.stdout, /the notice still has its in-progress label/);
 });
 
 test("the notice step leaves a look-alike alone and writes nothing when current", (t) => {

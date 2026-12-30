@@ -2491,7 +2491,11 @@ Before updating, repair the old inventory or manually remove any dropped
 files whose lock paths are absent or spelled differently from the old kit
 manifest. The installer only prunes exact path spelling matches.
 For a dirty install that records extra paths, the check verifies presence
-and skill links and flags files without a locked baseline.
+and skill links and flags managed files without a locked baseline. Local
+checks use the dirty install's recorded seeds when available. The release
+comparison and pruning guidance use seed ownership from the locked manifest.
+If a dirty install has no committed manifest, the check reports the missing
+baseline and still checks the recorded paths and skill links.
 The check ignores a workflow change that consists solely of SHA pin bumps
 and accompanying version annotation changes on the same lines in action or
 reusable workflow references. It reports missing seeds or seed paths that
