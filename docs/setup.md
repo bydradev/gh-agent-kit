@@ -2567,8 +2567,9 @@ access adds `needs-triage` to vouch for its current text, as for
 The update check opens the notice with `needs-operator` because
 installing an update is the operator's job.
 
-Closing the issue by hand while the release is still ahead only lasts until
-the next run, which opens a new one; unset `KIT_UPDATE_CHECK` instead.
+After you close a notice by hand, the next successful comparison opens a
+new one if the check is still enabled and any reportable differences remain,
+including intentional custom skill links the installer preserves.
 Without a lock (the kit's own repository, for one), the run notes that
 there is nothing to check and stops.
 
