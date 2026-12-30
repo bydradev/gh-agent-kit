@@ -2528,10 +2528,11 @@ no differences. Where an install cannot place the block (no `AGENTS.md`,
 or a hand-pasted section, as [The Work tracking
 block](#the-work-tracking-block) lists), edit the file by hand first. An
 install would replace ordinary edits to managed files. It refuses an edited
-`.github/scripts/review-local.mjs` or a symlink or directory that obstructs
-an included managed file or seed. Move the obstruction aside before
-retrying and preserve any custom seed contents. Correct executable-bit
-differences that persist after installation by hand.
+`.github/scripts/review-local.mjs`, a symlink along an included managed file
+or seed path, a nondirectory parent, or an existing nonregular destination.
+Move the obstruction aside before retrying and preserve any custom seed
+contents. Correct executable-bit differences that persist after
+installation by hand.
 The check expects the bit recorded at the locked ref. The installer makes
 shell scripts executable and other newly copied files non-executable.
 For a restore, check out the locked ref in a clone of the kit. The notice
@@ -2540,15 +2541,16 @@ If the two refs have diverged, compare them before choosing to migrate.
 The installer cannot prune dropped files across diverged history and
 requires exact path spelling matches when it does prune.
 
-Before restoring or updating a dirty installation, save and review the old
-lock's inventory against the files in the repository. Files added only by
-the dirty installation can remain even if they appear in neither the
-installer preview nor the new lock. From the chosen kit clone, run
-`./install.sh --check /path/to/target-repository` to preview the changes.
+Before restoring or updating, save the old lock and review its inventory
+against the files in the repository, whether the lock is clean or dirty.
+Files added only by a dirty install can remain even if they appear in
+neither the preview nor the new lock. From the chosen kit clone, run
+`./install.sh --check /path/to/target-repository` and confirm the expected
+removals appear. If a removal is missing, repair the inventory and preview
+again, or review the file the installer will leave behind.
 Save copies of any custom seeds and local edits before applying previewed
 replacements or removals. The selected kit may manage a path previously
-installed as a seed. If the old inventory is incomplete, repair it before
-updating or review the files the installer will leave behind.
+installed as a seed.
 
 Remove files by hand only after verifying the kit formerly managed them
 and the chosen installation no longer needs them. Remove their obsolete
