@@ -196,6 +196,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
     answer(),
   ];
   const recorded = [];
+  const turns = [];
   const result = await runOpenAI(
     "scan",
     {
@@ -228,6 +229,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
         return replies.shift();
       },
       spawnImpl: () => assert.fail("scan must not start MCP"),
+      onScanTurn: (turn) => turns.push(turn),
     },
   );
   assert.deepEqual(recorded[1].input.slice(1, 3), [reason, calls[0]]);
@@ -240,6 +242,7 @@ test("requests only the direct endpoint, retains stateless reasoning and confine
   assert.deepEqual(toolOutput(recorded[9]).matches, ["files.txt", "diff.patch"]);
   assert.equal(recorded.at(-1).tool_choice, "none");
   assert.deepEqual(result.structured_output, scanResult);
+  assert.deepEqual(turns, recorded.map((_, index) => index + 1));
   assert.deepEqual(JSON.parse(await fs.readFile(env.RESULT, "utf8")), result);
   assert.equal((await fs.stat(env.RESULT)).mode & 0o777, 0o600);
 });

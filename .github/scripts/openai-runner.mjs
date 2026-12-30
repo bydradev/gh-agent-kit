@@ -898,7 +898,7 @@ function instructions(mode, model, skill) {
 export async function runOpenAI(
   mode,
   env,
-  { signal: outerSignal, fetchImpl = directPost, spawnImpl = spawn, wait = delay } = {},
+  { signal: outerSignal, fetchImpl = directPost, spawnImpl = spawn, wait = delay, onScanTurn } = {},
 ) {
   const { model, effort, scanning, mcp, maxTurns, timeoutMs } = settings(mode, env);
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -999,6 +999,7 @@ export async function runOpenAI(
       if (!response.payload) throw new RunnerError(response.cause, response.hint);
       const output = response.payload.output;
       const { call, answer } = inspectOutput(output);
+      if (scanning && onScanTurn) await onScanTurn(turn);
       if (call) {
         requireCondition(!last, "turn limit");
         requireCondition(
@@ -1115,7 +1116,20 @@ async function main() {
   process.once("SIGTERM", interrupt);
   try {
     requireCondition(process.argv.length === 3);
-    await runOpenAI(process.argv[2], process.env, { signal: controller.signal });
+    const mode = process.argv[2];
+    let onScanTurn;
+    if ((mode === "scan" || mode === "verify") && process.env.AGENT_KIT_SCAN_PROGRESS === "1") {
+      const temp = await rootDirectory(process.env.RUNNER_TEMP);
+      const counter = path.join(temp.real, "openai-completed-turns");
+      // Publish only completed turn counts. Rename so the workflow never
+      // reads a partial count. Zero also identifies a runner with this signal.
+      onScanTurn = async (turn) => {
+        await fs.writeFile(counter + ".tmp", String(turn) + "\n", { mode: 0o600, flag: "wx" });
+        await fs.rename(counter + ".tmp", counter);
+      };
+      await onScanTurn(0);
+    }
+    await runOpenAI(mode, process.env, { signal: controller.signal, onScanTurn });
   } catch (error) {
     const { diagnostic, status } = openAIFailure(process.argv[2], error);
     if (diagnostic) process.stderr.write(diagnostic + "\n");

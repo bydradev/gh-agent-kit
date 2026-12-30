@@ -91,6 +91,7 @@ test("the settings step applies the defaults and refuses values out of range", (
     KIT_SECURITY_EFFORT: "xhigh",
     KIT_SECURITY_MAX_TURNS: "80",
     KIT_SECURITY_TIMEOUT_MINUTES: "30",
+    KIT_SECURITY_STALL_MINUTES: "10",
     KIT_SECURITY_MAX_FILES: "300",
     KIT_SECURITY_MAX_LINES: "20000",
   });
@@ -98,6 +99,9 @@ test("the settings step applies the defaults and refuses values out of range", (
     [{ MODEL: "gpt-5" }, /KIT_SECURITY_MODEL must be a Claude model name/],
     [{ EFFORT: "extreme" }, /KIT_SECURITY_EFFORT must be low, medium, high, xhigh or max/],
     [{ TIMEOUT: "361" }, /KIT_SECURITY_TIMEOUT_MINUTES must be a whole number from 1 to 360/],
+    [{ STALL: "0" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/],
+    [{ STALL: "07" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 30/],
+    [{ TIMEOUT: "9", STALL: "10" }, /KIT_SECURITY_STALL_MINUTES must be a whole number from 1 to 9/],
     [{ MAX_FILES: "301" }, /KIT_SECURITY_MAX_FILES must be a whole number from 1 to 300/],
     [{ MAX_TURNS: "0" }, /KIT_SECURITY_MAX_TURNS must be a whole number from 1 to 500/],
     // Past what bash's test compares, which would otherwise let it through.
@@ -106,6 +110,18 @@ test("the settings step applies the defaults and refuses values out of range", (
     const bad = runner(t).run(settingsScript, env);
     assert.equal(bad.status, 1);
     assert.match(bad.stdout, message);
+  }
+});
+
+test("the stall setting clamps only its default to the job limit", (t) => {
+  for (const [env, expected] of [
+    [{ TIMEOUT: "9" }, "9"],
+    [{ TIMEOUT: "9", STALL: "9" }, "9"],
+    [{ TIMEOUT: "20", STALL: "4" }, "4"],
+  ]) {
+    const run = runner(t).run(settingsScript, env);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.env.KIT_SECURITY_STALL_MINUTES, expected);
   }
 });
 

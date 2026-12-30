@@ -1,0 +1,344 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { root, tempDir } from "./helpers/server.mjs";
+import {
+  modelErrorGuard,
+  oneError,
+  progressReporter,
+  publicContentGuard,
+  runStep,
+  spawnStep,
+  stepScript,
+} from "./helpers/workflow.mjs";
+
+const FILE = "security-scan.yml";
+const steps = {
+  claude: ["Run the scan", "Verify the candidate findings"],
+  opencode: ["Run the scan on OpenCode", "Verify the candidate findings on OpenCode"],
+  openai: ["Run the scan on OpenAI", "Verify the candidate findings on OpenAI"],
+};
+const restart =
+  /^::warning::Restarting stalled security scan model pass \(restart=1, limit=60s, remaining=\d+s\)$/m;
+const structured = { files_reviewed: 2, findings: [] };
+
+async function run(
+  t,
+  provider,
+  behavior,
+  { verification = false, started = 10000, timeoutMinutes = "30", stallMinutes = "1" } = {},
+) {
+  const dir = tempDir(t);
+  const temp = path.join(dir, "runner-temp");
+  const bin = path.join(dir, "bin");
+  const clock = path.join(dir, "clock");
+  const tracked = path.join(dir, "attempts");
+  const serverPid = path.join(dir, "server-pid");
+  const result = path.join(temp, "result.json");
+  fs.mkdirSync(bin);
+  publicContentGuard(t, temp);
+  modelErrorGuard(temp, FILE);
+  progressReporter(temp);
+  fs.writeFileSync(clock, "10000\n");
+  fs.writeFileSync(tracked, "");
+  fs.writeFileSync(path.join(bin, "date"), '#!/bin/bash\nexec cat "$FIXTURE_CLOCK"\n', {
+    mode: 0o755,
+  });
+  fs.writeFileSync(
+    path.join(bin, "curl"),
+    `#!/bin/bash
+case " $* " in
+  *" --connect-timeout 5 --max-time 10 "*) ;;
+  *) exit 90 ;;
+esac
+printf '%s\\n' '{"data":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-flash"}]}'
+`,
+    { mode: 0o755 },
+  );
+  const schema = path.join(temp, verification ? "verify-schema.json" : "scan-schema.json");
+  fs.writeFileSync(schema, "{}");
+  fs.writeFileSync(path.join(temp, "claude-settings.json"), "{}");
+  const executable = {
+    claude: path.join(bin, "claude.mjs"),
+    opencode: path.join(bin, "opencode.mjs"),
+    openai: path.join(temp, "openai-runner.mjs"),
+  }[provider];
+  fs.writeFileSync(
+    executable,
+    `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const { FIXTURE_CLOCK, FIXTURE_ATTEMPTS, FIXTURE_SERVER, RUNNER_TEMP, RESULT } = process.env;
+const provider = ${JSON.stringify(provider)};
+const behavior = ${JSON.stringify(behavior)};
+const args = process.argv.slice(2);
+const json = (value) => console.log(JSON.stringify(value));
+const tick = (seconds) => {
+  const now = Number(fs.readFileSync(FIXTURE_CLOCK, "utf8"));
+  fs.writeFileSync(FIXTURE_CLOCK + ".tmp", (now + seconds) + "\\n");
+  fs.renameSync(FIXTURE_CLOCK + ".tmp", FIXTURE_CLOCK);
+};
+const finish = (turn) => {
+  if (provider === "opencode") json({ type: "step_finish", sessionID: "session-" + process.pid, part: {} });
+  if (provider === "claude") json({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_stop" } });
+  if (provider === "openai")
+    fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns"), turn + "\\n");
+};
+async function main() {
+  if (args[0] === "serve") {
+    fs.writeFileSync(FIXTURE_SERVER, String(process.pid));
+    console.log("http://127.0.0.1:12345");
+    await delay(30000);
+    return;
+  }
+  const attempt = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8").trim().split("\\n").filter(Boolean).length;
+  fs.appendFileSync(FIXTURE_ATTEMPTS, JSON.stringify({ pid: process.pid, args }) + "\\n");
+  const output = ${JSON.stringify(structured)};
+  const final = { type: "result", subtype: "success", is_error: false, num_turns: 1, structured_output: output };
+  if (provider === "opencode") json({ type: "step_start", sessionID: "session-" + process.pid });
+  if (provider === "openai" && behavior !== "legacy") finish(0);
+  await delay(400);
+  if (behavior === "budget") {
+    tick(250);
+    await delay(30000);
+    return;
+  } else if (behavior === "provider-error") {
+    tick(30);
+    json({ ...final, subtype: "error", is_error: true, errors: ["API error 503"] });
+    process.exitCode = 1;
+    return;
+  } else if (behavior === "slow") {
+    for (let turn = 1; turn <= 3; turn++) {
+      finish(turn);
+      tick(40);
+      await delay(1050);
+    }
+  } else if (behavior === "legacy") {
+    tick(61);
+    await delay(1200);
+  } else if (behavior === "repeat" || attempt === 0) {
+    // The first session can emit text or a misleading result as it stalls.
+    // None can restart the inactivity clock or become the scan result.
+    const text = "fixture untrusted stream text";
+    if (provider === "opencode") json({ type: "text", part: { text } });
+    if (provider === "claude") {
+      json({ type: "stream_event", parent_tool_use_id: "child", event: { type: "message_stop" } });
+      json({ ...final, result: text });
+    }
+    if (provider === "openai") console.log(text);
+    tick(61);
+    await delay(30000);
+    return;
+  }
+  if (provider === "opencode") {
+    json({ type: "text", part: { text: JSON.stringify(output) } });
+    finish(1);
+  }
+  if (provider === "claude") json(final);
+  if (provider === "openai") fs.writeFileSync(RESULT, JSON.stringify(final), { flag: "wx" });
+}
+main().catch(() => { process.exitCode = 1; });
+`,
+    { mode: 0o755 },
+  );
+  const name = steps[provider][Number(verification)];
+  const script = stepScript(FILE, name)
+    .replaceAll("/opt/agent-kit/claude", executable)
+    .replaceAll("/opt/agent-kit/opencode", executable);
+  const child = spawnStep(dir, script, {
+    PATH: bin + path.delimiter + process.env.PATH,
+    FIXTURE_CLOCK: clock,
+    FIXTURE_ATTEMPTS: tracked,
+    FIXTURE_SERVER: serverPid,
+    RUNNER_TEMP: temp,
+    SCAN_INPUT: path.join(temp, "scan-input"),
+    RESULT: result,
+    HELD: path.join(temp, "held"),
+    SCHEMA: schema,
+    KIT_SECURITY_MODEL: "deepseek-v4.1-flash",
+    KIT_SECURITY_MAX_TURNS: "80",
+    KIT_SECURITY_PROVIDER: "anthropic",
+    KIT_SECURITY_TIMEOUT_MINUTES: timeoutMinutes,
+    KIT_SECURITY_STALL_MINUTES: stallMinutes,
+    AGENT_KIT_STARTED: String(started),
+    AGENT_KIT_PROGRESS_INTERVAL: "1",
+    AGENT_KIT_OPENCODE_API_KEY: "fixture-opencode-key",
+    ANTHROPIC_API_KEY: "fixture-anthropic-key",
+    OPENAI_API_KEY: "fixture-openai-key",
+    PROGRESS_PHASE: verification ? "verification" : "scan",
+  });
+  const attempts = () =>
+    fs.readFileSync(tracked, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
+  const stopIfAlive = (pid) => {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  };
+  let reaped = false;
+  try {
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timeout = setTimeout(() => child.kill("SIGINT"), 20000);
+    let status;
+    try {
+      status = await new Promise((resolve, reject) => {
+        child.once("close", resolve);
+        child.once("error", reject);
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const recorded = attempts();
+    for (const { pid } of recorded)
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "the model process survived");
+    if (fs.existsSync(serverPid))
+      assert.throws(
+        () => process.kill(Number(fs.readFileSync(serverPid, "utf8")), 0),
+        { code: "ESRCH" },
+        "the model-list server survived",
+      );
+    reaped = true;
+    assert.doesNotMatch(
+      stdout,
+      /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/,
+    );
+    return {
+      status,
+      stdout,
+      stderr,
+      recorded,
+      clock: Number(fs.readFileSync(clock, "utf8")),
+      result: fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, "utf8")) : undefined,
+    };
+  } finally {
+    if (!reaped) {
+      for (const { pid } of attempts()) stopIfAlive(pid);
+      if (fs.existsSync(serverPid)) stopIfAlive(Number(fs.readFileSync(serverPid, "utf8")));
+    }
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}
+
+test("the scan job records its start before taking settings or installing a runner", (t) => {
+  const dir = tempDir(t);
+  const githubEnv = path.join(dir, "github-env");
+  const start = "Record the scan job's start";
+  const workflow = fs.readFileSync(path.join(root, ".github/workflows", FILE), "utf8");
+  assert.match(
+    workflow.slice(workflow.indexOf("\n  security:")),
+    /\n    steps:\n      - name: Record the scan job's start\n/,
+  );
+  const run = runStep(dir, stepScript(FILE, start), { GITHUB_ENV: githubEnv });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(fs.readFileSync(githubEnv, "utf8"), /^AGENT_KIT_STARTED=\d+\n$/);
+});
+
+for (const provider of Object.keys(steps)) {
+  test(`${provider} restarts a stalled scan in a fresh session`, async (t) => {
+    const r = await run(t, provider, "restart");
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 2);
+    assert.match(r.stdout, restart);
+    assert.deepEqual(r.result.structured_output, structured);
+    assert.equal(r.result.num_turns, 1);
+    for (const { args } of r.recorded) {
+      assert.ok(!args.includes("--session") && !args.includes("--resume"));
+      if (provider === "claude") {
+        assert.ok(args.includes("--no-session-persistence"));
+        assert.ok(args.includes("--include-partial-messages"));
+      }
+      if (provider === "opencode") assert.ok(args.includes("--standalone"));
+    }
+  });
+
+  test(`${provider} ends verification after the second stall with no completed result`, async (t) => {
+    const r = await run(t, provider, "repeat", { verification: true });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 2);
+    assert.match(r.stdout, restart);
+    assert.match(
+      r.stdout,
+      /^::error::Security scan model pass stalled again \(limit=60s, restarts=1\)$/m,
+    );
+    oneError(r.stdout);
+    assert.equal(r.result, undefined);
+  });
+
+  test(`${provider} does not restart when the job needs its verification and record time`, async (t) => {
+    // A start of 8811 leaves 550 s after the fixture advances 61 s.
+    const r = await run(t, provider, "restart", { started: 8811 });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.doesNotMatch(r.stdout, restart);
+    assert.match(
+      r.stdout,
+      /^::error::Security scan model pass stalled with too little time to restart \(limit=60s, remaining=550s, required=551s\)$/m,
+    );
+    oneError(r.stdout);
+    assert.equal(r.result, undefined);
+  });
+
+  test(`${provider} allows a long verification that keeps completing steps`, async (t) => {
+    const r = await run(t, provider, "slow", { verification: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.doesNotMatch(r.stdout, restart);
+    assert.deepEqual(r.result.structured_output, structured);
+    assert.equal(r.clock, 10120);
+  });
+}
+
+test("an older trusted OpenAI runner can complete without a turn counter", async (t) => {
+  const r = await run(t, "openai", "legacy");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 1);
+  assert.doesNotMatch(r.stdout, restart);
+  assert.match(r.stdout, /elapsed=61s.*turns=unknown/);
+  assert.deepEqual(r.result.structured_output, structured);
+});
+
+test("the job budget stops a short scan before its equally long stall limit", async (t) => {
+  const r = await run(t, "opencode", "budget", { timeoutMinutes: "5", stallMinutes: "5" });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 1);
+  assert.doesNotMatch(r.stdout, restart);
+  assert.match(
+    r.stdout,
+    /^::error::Security scan model pass cannot continue within the job time budget \(remaining=50s, report_margin=60s\)$/m,
+  );
+  oneError(r.stdout);
+  assert.equal(r.result, undefined);
+});
+
+for (const verification of [false, true]) {
+  test(`Claude Code refuses a provider-error wait near the job deadline (${verification ? "verification" : "scan"})`, async (t) => {
+    const r = await run(t, "claude", "provider-error", { started: 8330, verification });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.doesNotMatch(r.stdout, /runs once more/);
+    assert.match(
+      r.stdout,
+      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=100s, report_margin=60s\)$/m,
+    );
+    oneError(r.stdout);
+    assert.equal(r.result, undefined);
+  });
+}
+
+test("the exact remaining stall, verification and reporting budget admits a restart", async (t) => {
+  const r = await run(t, "claude", "restart", { started: 8812 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 2);
+  assert.match(r.stdout, /remaining=551s\)$/m);
+  assert.deepEqual(r.result.structured_output, structured);
+});
