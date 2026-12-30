@@ -1232,7 +1232,12 @@ progress_cli() {
   local n
   n=$(cat served 2>/dev/null || echo 0)
   [ ! -f "state-$n" ] || cp "state-$n" "$progress_events"
-  echo $((n + 1)) > served
+  {
+    # Keep the sixth write open long enough for the poll to read the old count.
+    if [ "$n" -eq 5 ]; then sleep 0.35; fi
+    echo $((n + 1))
+  } > served.new
+  mv -f served.new served
   real_progress_cli
 }
 progress_start
