@@ -316,6 +316,15 @@ async function main() {
     json({ ...final, subtype: "error", is_error: true, errors: ["API error 503"] });
     process.exitCode = 1;
     return;
+  } else if (behavior === "restart-progress") {
+    finish(1);
+    await waitForMarker(FIXTURE_STALE_SAMPLE + ".reported-" + attempt);
+    if (attempt === 0) {
+      await waitForMarker(FIXTURE_STALE_SAMPLE + ".watched");
+      tick(61);
+      await delay(30000);
+      return;
+    }
   } else if (behavior === "slow") {
     for (let turn = 1; turn <= 3; turn++) {
       tick(40);
@@ -373,6 +382,9 @@ main().catch(() => { process.exitCode = 1; });
         10040:1) : > "$FIXTURE_STALE_SAMPLE.ready" ;;
         10105:1) : > "$FIXTURE_STALE_SAMPLE.decision" ;;
       esac
+      if [ "${behavior}" = restart-progress ] && [ "$now:$turns" = 10000:1 ]; then
+        : > "$FIXTURE_STALE_SAMPLE.watched"
+      fi
       if [ "${behavior}" = slow ]; then
         case "$now:$turns" in
           10040:1|10080:2|10120:3) : > "$FIXTURE_STALE_SAMPLE.turn-$turns" ;;
@@ -389,7 +401,7 @@ main().catch(() => { process.exitCode = 1; });
   const fixtureScript = anchor + (
     behavior === "pipe-holder"
       ? '/bin/sleep 60 &\nprintf "fixture pipe holder %s\\n" "$!"\nprintf \'{"pid":\' > "$FIXTURE_ATTEMPTS"\nexit 0\n'
-      : (behavior.startsWith("backoff") || behavior === "slow" ? observeBackoff : "") + script
+      : (behavior.startsWith("backoff") || behavior === "slow" || behavior === "restart-progress" ? observeBackoff : "") + script
   );
   const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
@@ -438,6 +450,13 @@ main().catch(() => { process.exitCode = 1; });
     let stderr = "";
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
+      if (behavior === "restart-progress") {
+        const restartAt = stdout.search(restart);
+        const attempt = restartAt === -1 ? 0 : 1;
+        if (/^progress: .* turns=1 /m.test(stdout.slice(Math.max(restartAt, 0)))) {
+          fs.writeFileSync(staleSample + ".reported-" + attempt, "");
+        }
+      }
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
@@ -677,6 +696,22 @@ for (const provider of Object.keys(steps)) {
     assert.doesNotMatch(r.stdout, restart);
     assert.deepEqual(r.result.structured_output, verified);
     assert.equal(r.clock, 10120);
+  });
+}
+
+for (const provider of ["claude", "openai"]) {
+  test(`${provider} reports the first turn again after a fresh watchdog session`, async (t) => {
+    const r = await run(t, provider, "restart-progress", { verification: provider === "openai" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 2);
+    assert.match(r.stdout, restart);
+    const restartAt = r.stdout.search(restart);
+    const firstTurn = /^progress: .* turns=1 since_event=0s model_progress=yes /m;
+    assert.match(r.stdout.slice(0, restartAt), firstTurn);
+    assert.match(
+      r.stdout.slice(restartAt),
+      /^progress: .* elapsed=61s total=61s turns=1 since_event=0s model_progress=yes /m,
+    );
   });
 }
 

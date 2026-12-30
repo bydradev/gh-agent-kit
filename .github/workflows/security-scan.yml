@@ -1719,6 +1719,7 @@ jobs:
           progress_retries="$RUNNER_TEMP/progress-$progress_phase-retries"
           progress_wait="$RUNNER_TEMP/progress-$progress_phase-wait"
           reporter=""
+          progress_begun=""
           # The wrapper's own retries, "count waits waiting": the count,
           # their waits in all in s and 1 while one is waited out. Written
           # whole and moved into place, so that the loop never reads half a
@@ -1954,10 +1955,14 @@ jobs:
             if [ "$remaining" -lt "$required" ]; then
               watch_fail "Security scan model pass stalled with too little time to restart (limit=${stall_seconds}s, remaining=${remaining}s, required=${required}s); cause: time budget"
             fi
+            # Callers already removed the stopped session's events. Join
+            # its reporter before starting a fresh count for the next one.
+            progress_stop
             watch_restarts=$((watch_restarts + 1))
             if [ "$progress_source" = opencode ]; then : > "$RUNNER_TEMP/opencode-stderr"; fi
             echo "::warning::Restarting stalled security scan model pass (restart=$watch_restarts, limit=${stall_seconds}s, remaining=${remaining}s)"
             watch_step_at=0
+            progress_start
           }
           # OpenCode: its state in the run's event stream, as "idle 0",
           # "busy 0" or "retry <attempt>"; any other state is "unknown".
@@ -1977,12 +1982,12 @@ jobs:
           progress_start() {
             rm -f "$progress_wait" 2>/dev/null || true
             mkfifo "$progress_wait" 2>/dev/null || return 0
+            if [ -z "$progress_begun" ]; then progress_begun=$(date +%s); fi
             (
               set +e +o pipefail
               exec 7<> "$progress_wait"
               rm -f "$progress_wait"
-              begun=$(date +%s)
-              last_event=$begun
+              last_event=$progress_begun
               last_seen=none
               attempt_max=unknown
               while :; do
@@ -2041,7 +2046,7 @@ jobs:
                   esac
                 fi
                 printf 'progress: phase=%s source=%s wrapper=%s elapsed=%ss total=%s turns=%s since_event=%s model_progress=%s retries=%s retry_wait=%s cli_state=%s cli_attempt=%s cli_attempt_max=%s\n' \
-                  "$progress_phase" "$progress_source" "$wrapper" "$((now - begun))" "$total" \
+                  "$progress_phase" "$progress_source" "$wrapper" "$((now - progress_begun))" "$total" \
                   "$turns" "$since" "$moved" "$retries" "$retry_wait" "$state" "$attempt" "$attempt_max"
               done
             ) 8>&- &
@@ -2298,6 +2303,8 @@ jobs:
             model_wait sleep 60
             progress_running
             watch_step_at=0
+            progress_stop
+            progress_start
           done
           progress_stop
           trap - EXIT
@@ -2924,6 +2931,8 @@ jobs:
             model_wait sleep 60
             progress_running
             watch_step_at=0
+            progress_stop
+            progress_start
           done
           progress_stop
           trap - EXIT
