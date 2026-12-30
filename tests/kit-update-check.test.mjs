@@ -27,6 +27,7 @@ const WORKFLOW_TEXT = [
   "    runs-on: ubuntu-latest",
   "    steps:",
   "      - " + PIN_LINE,
+  "      - uses: actions/another@" + SHA + " # v3.0.0",
   "      - run: |",
   "          cat <<'EOF'",
   "          " + PIN_LINE,
@@ -255,6 +256,8 @@ test("the compare step reports each changed, added and removed file", { skip: ne
     state: "behind",
     ref: kit.second,
     tag: "v0.2.0",
+    locked_ref: kit.first,
+    upgrade: "yes",
     source: SOURCE,
   });
 });
@@ -274,6 +277,8 @@ test("the compare step reports a file moving between seed and managed", { skip: 
     state: "behind",
     ref: kit.third,
     tag: "v0.3.0",
+    locked_ref: kit.second,
+    upgrade: "yes",
     source: SOURCE,
   });
 });
@@ -338,6 +343,8 @@ test("the compare step leaves out the kit's issue forms when the lock keeps its 
     state: "current",
     ref: kit.third,
     tag: "v0.3.0",
+    locked_ref: kit.second,
+    upgrade: "yes",
     source: SOURCE,
   });
   const kitForms = compare(t, kit, {
@@ -510,6 +517,8 @@ test("the compare step finds a lock at the latest release current", (t) => {
     state: "current",
     ref: kit.second,
     tag: "v0.2.0",
+    locked_ref: kit.second,
+    upgrade: "no",
     source: SOURCE,
   });
 });
@@ -538,6 +547,8 @@ test("the compare step ignores what the default branch has past the latest relea
     state: "current",
     ref: kit.second,
     tag: "v0.2.0",
+    locked_ref: unreleased,
+    upgrade: "no",
     source: SOURCE,
   });
 });
@@ -563,6 +574,16 @@ test("local edits are reported at, before and past the latest release", { skip: 
     assert.equal(r.outputs.state, "behind");
     assert.ok(r.report.endsWith(localReport("changed    a.txt", "changed    run.sh", "missing    keep.txt")), r.report);
     assert.equal(r.report.startsWith("Release changes and Work tracking"), !latest);
+    if (ref === past) {
+      const posted = notice(t, {
+        state: r.outputs.state, updates: false, upgrade: r.outputs.upgrade,
+        lockedRef: r.outputs.locked_ref, issues: [], report: r.report,
+      });
+      assert.equal(posted.status, 0, posted.stderr);
+      const body = posted.writes[0].find((arg) => arg.startsWith("body="));
+      assert.ok(body.includes("at the locked ref `" + past + "`"));
+      assert.doesNotMatch(body, /To update|v1\.2\.3/);
+    }
   }
 });
 
@@ -573,6 +594,8 @@ test("only real workflow SHA pins and their version annotations are ignored", { 
   const changed = localReport("changed    " + WORKFLOW);
   for (const [text, mode, report] of [
     [bumped, 0o644, ""],
+    [WORKFLOW_TEXT.replace("v1.0.0", "v2.0.0"), 0o644, changed],
+    [bumped.replace("v3.0.0", "v4.0.0"), 0o644, changed],
     [bumped, 0o755, changed],
     [bumped.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-slim"), 0o644, changed],
     [bumped.replace(ACTION, "actions/another"), 0o644, changed],
@@ -668,9 +691,9 @@ test("a local-only notice uses a local-differences title", (t) => {
   const r = notice(t, { state: "behind", updates: false, issues: [], report });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.writes.length, 1);
-  assert.ok(r.writes[0].includes("title=Review local gh-agent-kit differences"));
+  assert.ok(r.writes[0].includes("title=Review gh-agent-kit installation"));
   assert.ok(r.writes[0].some((arg) => arg.includes(report.trimEnd())));
-  assert.ok(r.writes[0].some((arg) => arg.includes("Entries marked for manual repair are preserved by the installer.")));
+  assert.ok(r.writes[0].some((arg) => arg.includes("Correct executable-bit differences on otherwise identical non-shell files by hand.")));
 });
 
 test("a clean real installation and an action pin bump alone both stay current", { skip: needsBash4 }, (t) => {
@@ -729,6 +752,8 @@ test("the compare step takes the highest vX.Y.Z tag as the latest release", { sk
     state: "behind",
     ref: unreleased,
     tag: "v0.10.0",
+    locked_ref: kit.second,
+    upgrade: "yes",
     source: SOURCE,
   });
 });
@@ -801,7 +826,14 @@ const lookAlike = {
   body: `${MARKER}\nnot ours`,
 };
 
-function notice(t, { state, issues, updates = true, report = releaseReport("updated    a.txt", "added      new.txt") }) {
+function notice(t, {
+  state,
+  issues,
+  updates = true,
+  upgrade = updates ? "yes" : "no",
+  lockedRef = "e".repeat(40),
+  report = releaseReport("updated    a.txt", "added      new.txt"),
+}) {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
@@ -818,6 +850,8 @@ function notice(t, { state, issues, updates = true, report = releaseReport("upda
     REPO: "acme/widgets",
     STATE: state,
     KIT_REF: "f".repeat(40),
+    LOCKED_REF: lockedRef,
+    UPGRADE: upgrade,
     KIT_TAG: "v1.2.3",
     KIT_SOURCE: SOURCE,
     RUN_URL: "https://github.com/acme/widgets/actions/runs/1",
@@ -845,11 +879,12 @@ test("the notice step opens one issue when behind and none is open", (t) => {
   assert.ok(args.includes("title=Update gh-agent-kit to v1.2.3"));
   const body = args.find((a) => a.startsWith(`body=${MARKER}\n`));
   assert.ok(body, "the body starts with the marker");
-  assert.match(body, /Installing the kit would replace local edits in managed files/);
-  assert.match(body, /cannot place the Work tracking block .* needs that edit by hand first/);
-  assert.match(body, /against github\.com\/acme\/kit v1\.2\.3 \(`f{40}`\)/);
+  assert.match(body, /An install would replace ordinary edits to managed files/);
+  assert.match(body, /refuses an edited `\.github\/scripts\/review-local\.mjs` or an obstructing symlink or directory/);
+  assert.match(body, /Work tracking block the installer cannot place/);
+  assert.match(body, /Checked github\.com\/acme\/kit at the locked ref `e{40}`/);
   assert.match(body, /~~~text\nRelease changes and Work tracking\nupdated {4}a\.txt\nadded {6}new\.txt\n~~~/);
-  assert.match(body, /the release tag to update/);
+  assert.match(body, /To update, check out v1\.2\.3/);
 });
 
 test("the notice step updates the open notice instead of opening another", (t) => {
@@ -880,7 +915,7 @@ test("the notice step closes the open notice once current", (t) => {
       "api --method PATCH repos/acme/widgets/issues/12",
     ],
   );
-  assert.ok(r.writes[0].some((a) => a.includes("current with github.com/acme/kit v1.2.3")));
+  assert.ok(r.writes[0].some((a) => a.includes("no differences requiring a notice for github.com/acme/kit")));
   assert.ok(r.writes[1].includes("state=closed"));
   assert.ok(r.writes[1].includes("state_reason=completed"));
 });

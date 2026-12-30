@@ -2485,8 +2485,8 @@ files it has reviewed and committed.
 Independently of the release, the check compares the default branch's
 committed files and executable bits with the kit at the locked ref. It
 reports missing or altered managed files and ignores a workflow change
-that consists solely of SHA pin bumps and their version annotations in
-action or reusable workflow references. It reports missing seeds and skips
+that consists solely of SHA pin bumps and accompanying version annotation
+changes on the same lines in action or reusable workflow references. It reports missing seeds and skips
 their contents and modes. A release change to a seed counts when the kit
 adds it or moves it between seed and managed. With the lock's `issue_forms`
 set to `own`, paths under `.github/ISSUE_TEMPLATE/` are out of both
@@ -2512,9 +2512,13 @@ runs and closes it once the installation is current and the check reports
 no differences. Where an install cannot place the block (no `AGENTS.md`,
 or a hand-pasted section, as [The Work tracking
 block](#the-work-tracking-block) lists), edit the file by hand first. An
-install would replace local edits to managed files. To preview a restore
-from the locked ref or an update from the release, check it out in a clone
-of the kit and run `install.sh --check`. Run `install.sh` to apply the
+install would replace ordinary edits to managed files. It refuses an edited
+`.github/scripts/review-local.mjs` or an obstructing symlink or directory on
+a managed path. Move the obstruction aside before retrying. Correct
+executable-bit differences on otherwise identical non-shell files by hand.
+For a restore, check out the locked ref in a clone of the kit. The notice
+offers the release for an update when it descends from the installed ref.
+Run `install.sh --check` to preview, run `install.sh` to apply the
 changes, then open a pull request with the result. The workflow opens the
 issue with the job token, so it starts no
 workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
