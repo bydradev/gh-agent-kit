@@ -2477,15 +2477,26 @@ compares the kit's files at the lock's `ref` with those at the kit's latest
 release, its highest `vX.Y.Z` tag (a pre-release such as `v1.2.0-rc.1` is
 not one): a file the release changed (content or executable bit), added or
 dropped, or moved between seed and managed. Changes on the kit's default
-branch that no release carries yet are not reported, and a lock at or past
-the latest release, installed from a later commit, counts as current. No
-code from the kit runs: the clone is read with `git` only, so the
-repository still runs only files it has reviewed and committed. A seed
-file's content is the repository's own, so a seed counts only when the kit
-adds one or moves one between seed and managed, and local edits to the
-kit's files are not checked (`install.sh --check` shows those). With the
-lock's `issue_forms` set to `own`, the kit's files in
-`.github/ISSUE_TEMPLATE/` never count.
+branch that no release carries yet do not affect the release comparison. A
+lock at or past the latest release needs no release update. No code from
+the kit runs. The clone is read with Git, so the repository still runs only
+files it has reviewed and committed.
+
+Independently of the release, the check compares the default branch's
+committed files and executable bits with the kit at the locked ref. It
+reports missing or altered managed files and ignores a workflow change
+that consists solely of SHA pin bumps and their version annotations in
+action or reusable workflow references. It reports missing seeds and skips
+their contents and modes. A release change to a seed counts when the kit
+adds it or moves it between seed and managed. With the lock's `issue_forms`
+set to `own`, paths under `.github/ISSUE_TEMPLATE/` are out of both
+comparisons. If the locked ref is unavailable, the notice says local
+differences could not be checked.
+
+Missing or altered `.claude/skills/<name>` links appear in a separate
+section. An install can recreate a missing link under ordinary directories.
+The installer preserves occupied link paths and skips a parent that is a
+symlink or a file. The notice marks those entries for manual repair.
 
 The check also reads `AGENTS.md`, unless the lock is past the release: when
 it has no *Work tracking* block, as the installer finds one (one start
@@ -2494,17 +2505,18 @@ differs from the release's, whether the release changed the block or
 someone edited it here, it counts too. A kit release without the block's
 markers has no block to check.
 
-When the release is ahead, or the block is missing or differs, the workflow
-opens one issue labelled `needs-operator` listing those files (and
-`AGENTS.md` for the block), and edits that issue on later runs rather than
-opening another; when the copy is current again, it comments and closes the
-issue. Where an install cannot place the block (no `AGENTS.md`, or a
-hand-pasted section, as [The Work tracking
-block](#the-work-tracking-block) lists), the issue stays open until the
-file is fixed by hand. It never updates the files itself: to update, check
-out the release in a clone of the kit (`git checkout vX.Y.Z`), run
-`install.sh` from it and open a pull request with the result, as for the
-first install. The issue is opened with the job token, so it starts no
+The workflow opens one issue labelled `needs-operator` whenever it finds
+release changes, local differences, a missing or changed block or skill
+link, or an unavailable locked ref. It updates the same issue on later
+runs and closes it once the installation is current and the check reports
+no differences. Where an install cannot place the block (no `AGENTS.md`,
+or a hand-pasted section, as [The Work tracking
+block](#the-work-tracking-block) lists), edit the file by hand first. An
+install would replace local edits to managed files. To preview a restore
+from the locked ref or an update from the release, check it out in a clone
+of the kit and run `install.sh --check`. Run `install.sh` to apply the
+changes, then open a pull request with the result. The workflow opens the
+issue with the job token, so it starts no
 workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
 read 2026-11-29). Triage reads the issue only after someone with write
 access adds `needs-triage` to vouch for its current text, as for

@@ -13,6 +13,29 @@ const compareScript = stepScript("kit-update-check.yml", "Compare the lock with 
 const noticeScript = stepScript("kit-update-check.yml", "Open, update or close the notice");
 
 const SOURCE = "github.com/acme/kit";
+const WORKFLOW = ".github/workflows/example.yml";
+const SKILL = ".agents/skills/example/SKILL.md";
+const LINK = ".claude/skills/example";
+const LINK_TARGET = "../../.agents/skills/example";
+const SHA = "a".repeat(40);
+const ACTION = "actions/example";
+const PIN_LINE = "uses: " + ACTION + "@" + SHA + " # v1.0.0";
+const WORKFLOW_TEXT = [
+  "on: push",
+  "jobs:",
+  "  example:",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - " + PIN_LINE,
+  "      - run: |",
+  "          cat <<'EOF'",
+  "          " + PIN_LINE,
+  "          EOF",
+  "",
+].join("\n");
+const releaseReport = (...lines) => ["Release changes and Work tracking", ...lines, "", ""].join("\n");
+const localReport = (...lines) => ["Local differences from the locked ref", ...lines, "", ""].join("\n");
+const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].join("\n");
 
 // A kit with two commits (three with moves or forms), each a release
 // (v0.1.0, v0.2.0, v0.3.0), served at https://github.com/acme/kit.git
@@ -22,7 +45,7 @@ const SOURCE = "github.com/acme/kit";
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
@@ -44,11 +67,14 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
     fs.writeFileSync(path.join(work, file), content);
     fs.chmodSync(path.join(work, file), mode);
   };
+  write(WORKFLOW, WORKFLOW_TEXT);
+  write(SKILL, "# Example skill\n");
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
+  const common = WORKFLOW + "\n" + SKILL + "\n";
   write(
     "kit-manifest.txt",
-    "# the kit's files\na.txt\nrun.sh\ngone.txt\nkeep.txt\nseed s1.md\nseed s2.md\n" +
+    common + "# the kit's files\na.txt\nrun.sh\ngone.txt\nkeep.txt\nseed s1.md\nseed s2.md\n" +
       (forms ? `${FORMS}/bug.yml\n${FORMS}/old.yml\n` : ""),
   );
   if (forms) {
@@ -67,9 +93,11 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   git("tag", "v0.1.0");
   // A changed file, a lost executable bit, a new file, a new seed, a changed
   // seed (not reported), a dropped file and a dropped seed (not reported).
+  const newPaths = many ? Array.from({ length: 65 }, (_, i) => "new-" + i + ".txt") : [];
+  for (const file of newPaths) write(file, "new\n");
   write(
     "kit-manifest.txt",
-    "a.txt\nrun.sh\nkeep.txt\nnew.txt\nseed s1.md\nseed s3.md\n" +
+    common + newPaths.map((file) => file + "\n").join("") + "a.txt\nrun.sh\nkeep.txt\nnew.txt\nseed s1.md\nseed s3.md\n" +
       (forms ? `${FORMS}/bug.yml\n${FORMS}/task.yml\n` : ""),
   );
   if (forms) {
@@ -92,7 +120,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   if (moves) {
     // A managed file becomes a seed and a seed becomes managed, contents
     // unchanged.
-    write("kit-manifest.txt", "a.txt\nrun.sh\nseed keep.txt\nnew.txt\ns1.md\nseed s3.md\n");
+    write("kit-manifest.txt", common + "a.txt\nrun.sh\nseed keep.txt\nnew.txt\ns1.md\nseed s3.md\n");
     git("add", "-A");
     git("commit", "-q", "-m", "third");
     third = git("rev-parse", "HEAD");
@@ -115,23 +143,60 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
     return git("rev-parse", "HEAD");
   };
   const after = (...args) => git("--git-dir", bare, ...args);
-  return { first, second, third, config, unreleased, after };
+  const bytes = (ref, file) =>
+    execFileSync("git", ["--git-dir", bare, "cat-file", "blob", ref + ":" + file]);
+  return { first, second, third, config, unreleased, after, bytes };
 }
 
-// A target repository's checkout with a lock (and an AGENTS.md when
-// agents is given), and the compare step run on it. With links, each of
-// the two is a symlink to a file of that content beside it.
-function compare(t, kit, lock, agents, { links = false } = {}) {
+// Populate the target from the locked commit, then commit its own changes.
+function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install } = {}) {
   const dir = tempDir(t);
-  const put = (file, content) => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (!links) return fs.writeFileSync(file, content);
-    fs.writeFileSync(`${file}.real`, content);
-    fs.symlinkSync(`${path.basename(file)}.real`, file);
+  const target = path.join(dir, "target");
+  fs.mkdirSync(target);
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: target,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "Test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      },
+    }).trim();
+  const put = (file, bytes, mode = 0o644) => {
+    const full = path.join(target, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, bytes, { mode });
   };
-  if (agents !== undefined) put(path.join(dir, "target/AGENTS.md"), agents);
-  if (lock !== null)
-    put(path.join(dir, "target/.github/gh-agent-kit.lock"), typeof lock === "string" ? lock : JSON.stringify(lock));
+  git("init", "-q", "-b", "main");
+  git("config", "commit.gpgsign", "false");
+  if (agents !== undefined) put("AGENTS.md", agents);
+  if (install) {
+    install(target);
+  } else if (lock !== null) {
+    for (const file of lock.paths ?? []) {
+      const entry = kit.after("--literal-pathspecs", "ls-tree", lock.ref, "--", file);
+      if (!entry.startsWith("100")) continue;
+      put(file, kit.bytes(lock.ref, file), entry.startsWith("100755 ") ? 0o755 : 0o644);
+      if (file === SKILL) {
+        fs.mkdirSync(path.join(target, ".claude/skills"), { recursive: true });
+        fs.symlinkSync(LINK_TARGET, path.join(target, LINK));
+      }
+    }
+    const file = ".github/gh-agent-kit.lock";
+    const body = typeof lock === "string" ? lock : JSON.stringify(lock);
+    put(linkLock ? file + ".real" : file, body);
+    if (linkLock) fs.symlinkSync("gh-agent-kit.lock.real", path.join(target, file));
+  }
+  edit?.(target);
+  git("add", "-A");
+  git("commit", "-q", "--allow-empty", "-m", "target");
+  dirty?.(target);
+  const before = git("status", "--short");
+  const head = git("rev-parse", "HEAD");
   const output = path.join(dir, "github-output");
   fs.writeFileSync(output, "");
   const temp = path.join(dir, "runner-temp");
@@ -149,7 +214,11 @@ function compare(t, kit, lock, agents, { links = false } = {}) {
       .filter(Boolean)
       .map((l) => l.split(/=(.*)/s).slice(0, 2)),
   );
-  return { ...r, outputs };
+  assert.equal(git("status", "--short"), before, "target status stays the same");
+  assert.equal(git("rev-parse", "HEAD"), head, "target HEAD stays the same");
+  const reportFile = path.join(temp, "check.out");
+  const report = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, "utf8") : "";
+  return { ...r, outputs, report };
 }
 
 const FORMS = ".github/ISSUE_TEMPLATE";
@@ -162,12 +231,12 @@ const BLOCK_DOC = `# The AGENTS.md block\n\nProse.\n\n\`\`\`markdown\n${BLOCK}\`
 const agentsWith = (block) =>
   `# Working in this repo\n\n## Project specifics\n\n### Ours\n\nA rule.\n\n${block}`;
 
-const LOCK_AT = (ref) => ({
+const LOCK_AT = (ref, latest = false) => ({
   source: SOURCE,
   ref,
   dirty: false,
-  seeds: ["s1.md", "s2.md"],
-  paths: ["a.txt", "run.sh", "gone.txt", "keep.txt", "s1.md", "s2.md"],
+  seeds: ["s1.md", latest ? "s3.md" : "s2.md"],
+  paths: [WORKFLOW, SKILL, "a.txt", "run.sh", latest ? "new.txt" : "gone.txt", "keep.txt", "s1.md", latest ? "s3.md" : "s2.md"],
 });
 
 test("the compare step reports each changed, added and removed file", { skip: needsBash4 }, (t) => {
@@ -200,7 +269,7 @@ test("the compare step reports a file moving between seed and managed", { skip: 
     ref: kit.second,
     dirty: false,
     seeds: ["s1.md", "s3.md"],
-    paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
+    paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "updated    keep.txt\nupdated    s1.md\n");
@@ -263,7 +332,7 @@ test("the compare step leaves out the kit's issue forms when the lock keeps its 
     ref: kit.second,
     dirty: false,
     seeds: ["s1.md", "s3.md"],
-    paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
+    paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
   };
   const formsOnly = compare(t, kit, { ...current, issue_forms: "own" });
   assert.equal(formsOnly.status, 0, formsOnly.stderr);
@@ -291,7 +360,7 @@ test("the compare step reports a missing or differing Work tracking block", { sk
     ref: kit.second,
     dirty: false,
     seeds: ["s1.md", "s3.md"],
-    paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
+    paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
   };
   // The release's block, as install.sh writes it: current.
   const same = compare(t, kit, atRelease, agentsWith(BLOCK));
@@ -348,7 +417,7 @@ test("the compare step reports a missing or differing Work tracking block", { sk
   assert.equal(notFence.stdout, "");
   // A lock or an AGENTS.md that is a symlink is not read: no lock is
   // nothing to check, and no AGENTS.md is a missing block.
-  const linkedLock = compare(t, kit, atRelease, undefined, { links: true });
+  const linkedLock = compare(t, kit, atRelease, undefined, { linkLock: true });
   assert.equal(linkedLock.status, 0, linkedLock.stderr);
   assert.match(linkedLock.stdout, /::notice::no \.github\/gh-agent-kit\.lock in this repository/);
   assert.deepEqual(linkedLock.outputs, {});
@@ -368,20 +437,11 @@ test("the compare step reports a missing or differing Work tracking block", { sk
 
 test("the compare step reads no AGENTS.md through a symlink", { skip: needsBash4 }, (t) => {
   const kit = kitFixture(t, { block: true });
-  // The lock is a real file here; only AGENTS.md is a link.
-  const dir = tempDir(t);
-  fs.mkdirSync(path.join(dir, "target/.github"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "target/.github/gh-agent-kit.lock"), JSON.stringify({ ...LOCK_AT(kit.second), seeds: ["s1.md", "s3.md"], paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"] }));
-  fs.writeFileSync(path.join(dir, "elsewhere.md"), agentsWith(BLOCK));
-  fs.symlinkSync("../elsewhere.md", path.join(dir, "target/AGENTS.md"));
-  const output = path.join(dir, "github-output");
-  fs.writeFileSync(output, "");
-  fs.mkdirSync(path.join(dir, "runner-temp"));
-  const linked = runStep(dir, compareScript, {
-    GIT_CONFIG_GLOBAL: kit.config,
-    GIT_CONFIG_NOSYSTEM: "1",
-    GITHUB_OUTPUT: output,
-    RUNNER_TEMP: path.join(dir, "runner-temp"),
+  const linked = compare(t, kit, LOCK_AT(kit.second, true), undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, "elsewhere.md"), agentsWith(BLOCK));
+      fs.symlinkSync("elsewhere.md", path.join(target, "AGENTS.md"));
+    },
   });
   assert.equal(linked.status, 0, linked.stderr);
   assert.equal(linked.stdout, "missing    AGENTS.md (Work tracking block)\n");
@@ -391,7 +451,7 @@ test("the compare step reads no AGENTS.md through a symlink", { skip: needsBash4
 test("the compare step keeps a fence inside the block", { skip: needsBash4 }, (t) => {
   const block = `${START}\n\n### Work tracking\n\n\`\`\`sh\nnpm test\n\`\`\`\n\n${END}\n`;
   const kit = kitFixture(t, { block: true, blockDoc: `# The block\n\n\`\`\`\`markdown\n${block}\`\`\`\`\n` });
-  const lock = { ...LOCK_AT(kit.second), seeds: ["s1.md", "s3.md"], paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"] };
+  const lock = { ...LOCK_AT(kit.second, true), seeds: ["s1.md", "s3.md"], paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"] };
   const same = compare(t, kit, lock, agentsWith(block));
   assert.equal(same.status, 0, same.stderr);
   assert.equal(same.stdout, "");
@@ -426,7 +486,7 @@ test("the compare step finds the block install.sh writes current", { skip: needs
         ref: kit.second,
         dirty: false,
         seeds: ["s1.md", "s3.md"],
-        paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
+        paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
       },
       installed,
     );
@@ -438,7 +498,7 @@ test("the compare step finds the block install.sh writes current", { skip: needs
 
 test("the compare step checks no block for a release without one", (t) => {
   const kit = kitFixture(t);
-  const r = compare(t, kit, LOCK_AT(kit.second), agentsWith(""));
+  const r = compare(t, kit, LOCK_AT(kit.second, true), agentsWith(""));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
   assert.equal(r.outputs.state, "current");
@@ -446,7 +506,7 @@ test("the compare step checks no block for a release without one", (t) => {
 
 test("the compare step finds a lock at the latest release current", (t) => {
   const kit = kitFixture(t);
-  const r = compare(t, kit, LOCK_AT(kit.second));
+  const r = compare(t, kit, LOCK_AT(kit.second, true));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
   assert.deepEqual(r.outputs, {
@@ -461,7 +521,7 @@ test("the compare step ignores what the default branch has past the latest relea
   const kit = kitFixture(t);
   const unreleased = kit.unreleased();
   // At the release, the unreleased change to a.txt is not reported.
-  const atRelease = compare(t, kit, LOCK_AT(kit.second));
+  const atRelease = compare(t, kit, LOCK_AT(kit.second, true));
   assert.equal(atRelease.status, 0, atRelease.stderr);
   assert.equal(atRelease.stdout, "");
   assert.equal(atRelease.outputs.state, "current");
@@ -474,7 +534,7 @@ test("the compare step ignores what the default branch has past the latest relea
     { ref: kit.second, tag: "v0.2.0" },
   );
   // Past the release (installed from main), going back is not an update.
-  const past = compare(t, kit, LOCK_AT(unreleased));
+  const past = compare(t, kit, LOCK_AT(unreleased, true));
   assert.equal(past.status, 0, past.stderr);
   assert.equal(past.stdout, "");
   assert.deepEqual(past.outputs, {
@@ -485,6 +545,167 @@ test("the compare step ignores what the default branch has past the latest relea
   });
 });
 
+test("local edits are reported at, before and past the latest release", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t);
+  const past = kit.unreleased();
+  for (const ref of [kit.first, kit.second, past]) {
+    const latest = ref !== kit.first;
+    const r = compare(t, kit, LOCK_AT(ref, latest), undefined, {
+      edit(target) {
+        fs.appendFileSync(path.join(target, "a.txt"), "local edit\n");
+        fs.unlinkSync(path.join(target, "keep.txt"));
+        fs.chmodSync(path.join(target, "run.sh"), latest ? 0o755 : 0o644);
+      },
+      dirty(target) {
+        // An uncommitted repair and new edit must not affect the report.
+        fs.writeFileSync(path.join(target, "keep.txt"), "keep\n");
+        fs.appendFileSync(path.join(target, "s1.md"), "working tree edit\n");
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.outputs.state, "behind");
+    assert.ok(r.report.endsWith(localReport("changed    a.txt", "changed    run.sh", "missing    keep.txt")), r.report);
+    assert.equal(r.report.startsWith("Release changes and Work tracking"), !latest);
+  }
+});
+
+test("only real workflow SHA pins and their version annotations are ignored", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t);
+  const lock = LOCK_AT(kit.second, true);
+  const bumped = WORKFLOW_TEXT.replace(PIN_LINE, PIN_LINE.replace(SHA, "b".repeat(40)).replace("v1.0.0", "v2.0.0"));
+  const changed = localReport("changed    " + WORKFLOW);
+  for (const [text, mode, report] of [
+    [bumped, 0o644, ""],
+    [bumped, 0o755, changed],
+    [bumped.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-slim"), 0o644, changed],
+    [bumped.replace(ACTION, "actions/another"), 0o644, changed],
+    [bumped.replace("# v2.0.0", "# v2.0.0 changed comment"), 0o644, changed],
+    [bumped.replace("          " + PIN_LINE, "          " + PIN_LINE.replace(SHA, "c".repeat(40))), 0o644, changed],
+    [WORKFLOW_TEXT.replace(PIN_LINE, "uses: " + ACTION + "@<SHA> # <VERSION>"), 0o644, changed],
+    [bumped.trimEnd(), 0o644, changed],
+  ]) {
+    const r = compare(t, kit, lock, undefined, {
+      edit(target) {
+        const file = path.join(target, WORKFLOW);
+        fs.writeFileSync(file, text);
+        fs.chmodSync(file, mode);
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.report, report, text);
+    assert.equal(r.outputs.state, report ? "behind" : "current");
+  }
+});
+
+test("the locked manifest exempts seed content and own forms from local drift", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t, { forms: true });
+  const lock = LOCK_AT(kit.third, true);
+  delete lock.seeds; // Older installer locks did not have this field.
+  lock.issue_forms = "own";
+  lock.paths.push(FORMS + "/bug.yml", FORMS + "/task.yml");
+  const local = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.appendFileSync(path.join(target, "s1.md"), "repository instructions\n");
+      fs.unlinkSync(path.join(target, "s3.md"));
+      fs.appendFileSync(path.join(target, FORMS, "bug.yml"), "repository form\n");
+      fs.unlinkSync(path.join(target, FORMS, "task.yml"));
+    },
+  });
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.report, localReport("missing    s3.md"));
+});
+
+test("missing skill links and links needing manual repair have their own section", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t);
+  for (const [replacement, expected] of [
+    [null, "missing    " + LINK + " (install can create it)"],
+    ["another-link", "changed    " + LINK + " (repair by hand)"],
+    [LINK_TARGET + "\n", "changed    " + LINK + " (repair by hand)"],
+    ["directory", "blocked    " + LINK + " (repair parent by hand)"],
+  ]) {
+    const r = compare(t, kit, LOCK_AT(kit.second, true), undefined, {
+      edit(target) {
+        const file = path.join(target, LINK);
+        fs.unlinkSync(file);
+        if (replacement === "directory") {
+          fs.rmdirSync(path.dirname(file));
+          fs.mkdirSync(path.join(target, "elsewhere"));
+          fs.symlinkSync(LINK_TARGET, path.join(target, "elsewhere", "example"));
+          fs.symlinkSync("../elsewhere", path.dirname(file));
+        } else if (replacement !== null) {
+          fs.symlinkSync(replacement, file);
+        }
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.report, linksReport(expected));
+    assert.equal(r.outputs.state, "behind");
+  }
+});
+
+test("the notice includes every section when the release changes fill its list", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t, { many: true });
+  const r = compare(t, kit, LOCK_AT(kit.first), undefined, {
+    edit(target) {
+      fs.unlinkSync(path.join(target, "a.txt"));
+      fs.unlinkSync(path.join(target, LINK));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /added {6}new-64\.txt/);
+  assert.doesNotMatch(r.report, /new-64\.txt/);
+  assert.match(r.report, /See the run log for the remaining entries/);
+  assert.ok(r.report.endsWith(localReport("missing    a.txt") + linksReport("missing    " + LINK + " (install can create it)")));
+  const updated = notice(t, {
+    state: r.outputs.state,
+    report: r.report,
+    issues: [{ number: 12, pull_request: null, user: bot, body: MARKER }],
+  });
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.equal(updated.writes.length, 1);
+  assert.ok(updated.writes[0].some((arg) => arg.includes(r.report.trimEnd())));
+});
+
+test("a local-only notice uses a local-differences title", (t) => {
+  const report = localReport("changed    a.txt") + linksReport("changed    " + LINK + " (repair by hand)");
+  const r = notice(t, { state: "behind", updates: false, issues: [], report });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.writes.length, 1);
+  assert.ok(r.writes[0].includes("title=Review local gh-agent-kit differences"));
+  assert.ok(r.writes[0].some((arg) => arg.includes(report.trimEnd())));
+  assert.ok(r.writes[0].some((arg) => arg.includes("Entries marked for manual repair are preserved by the installer.")));
+});
+
+test("a clean real installation and an action pin bump alone both stay current", { skip: needsBash4 }, (t) => {
+  const dir = tempDir(t);
+  const clone = path.join(dir, "kit");
+  const config = path.join(dir, "gitconfig");
+  const git = (...args) => execFileSync("git", args, {
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  git("clone", "--quiet", "--", root, clone);
+  git("-C", clone, "tag", "v999.0.0");
+  fs.writeFileSync(config, '[url "file://' + clone + '"]\n\tinsteadOf = https://github.com/bydradev/gh-agent-kit.git\n');
+  const install = (target) => {
+    execFileSync("bash", [path.join(clone, "install.sh"), target], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", KIT_ALLOW_DIRTY: "0" },
+    });
+  };
+  for (const edit of [undefined, (target) => {
+    const file = path.join(target, ".github/workflows/kit-update-check.yml");
+    const actual = fs.readFileSync(file, "utf8");
+    const bumped = actual.replace(/(uses: actions\/checkout@)[0-9a-f]{40} # v[0-9.]+/, "$1" + "b".repeat(40) + " # v99.0.0");
+    assert.notEqual(bumped, actual);
+    fs.writeFileSync(file, bumped);
+  }]) {
+    const r = compare(t, { config }, null, agentsWith(""), { install, edit });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.report, "");
+    assert.equal(r.outputs.state, "current");
+  }
+});
+
 test("the compare step takes the highest vX.Y.Z tag as the latest release", { skip: needsBash4 }, (t) => {
   const kit = kitFixture(t);
   const unreleased = kit.unreleased();
@@ -493,7 +714,7 @@ test("the compare step takes the highest vX.Y.Z tag as the latest release", { sk
   kit.after("tag", "v0.10.0-rc.1", unreleased);
   kit.after("tag", "release-9", unreleased);
   kit.after("tag", "v0.9.9", kit.first);
-  const old = compare(t, kit, LOCK_AT(kit.second));
+  const old = compare(t, kit, LOCK_AT(kit.second, true));
   assert.equal(old.status, 0, old.stderr);
   assert.equal(old.outputs.tag, "v0.9.9");
   assert.equal(old.outputs.ref, kit.first);
@@ -501,9 +722,9 @@ test("the compare step takes the highest vX.Y.Z tag as the latest release", { sk
   assert.equal(old.outputs.state, "current");
   kit.after("tag", "v0.10.0", unreleased);
   const r = compare(t, kit, {
-    ...LOCK_AT(kit.second),
+    ...LOCK_AT(kit.second, true),
     seeds: ["s1.md", "s3.md"],
-    paths: ["a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
+    paths: [WORKFLOW, SKILL, "a.txt", "run.sh", "keep.txt", "new.txt", "s1.md", "s3.md"],
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "updated    a.txt\n");
@@ -527,11 +748,11 @@ test("the compare step warns and stops when the kit has no release", (t) => {
 
 test("the compare step says so when the lock's ref is not in the kit's history", (t) => {
   const kit = kitFixture(t);
-  const r = compare(t, kit, LOCK_AT("0123456789abcdef0123456789abcdef01234567"));
+  const r = compare(t, kit, { ...LOCK_AT("0123456789abcdef0123456789abcdef01234567"), paths: [] });
   assert.equal(r.status, 0, r.stderr);
   assert.match(
     r.stdout,
-    /^The lock's ref 0123456789abcdef0123456789abcdef01234567 is not in the kit's history, .* latest release, v0\.2\.0, /,
+    /The lock's ref 0123456789abcdef0123456789abcdef01234567 is not in the kit's history, so local differences could not be checked/,
   );
   assert.equal(r.outputs.state, "behind");
 });
@@ -547,7 +768,7 @@ test("the compare step checks the lock before it fetches anything", (t) => {
       { ...LOCK_AT(kit.first), source: "https://evil.example/kit" },
       /the lock's source .* is not github\.com\/<owner>\/<repo>/,
     ],
-    [LOCK_AT(kit.first.slice(0, 12)), /the lock's ref .* is not a full commit id/],
+    [{ ...LOCK_AT(kit.first.slice(0, 12)), paths: [] }, /the lock's ref .* is not a full commit id/],
   ]) {
     const r = compare(t, kit, lock);
     assert.equal(r.status, 1);
@@ -583,11 +804,12 @@ const lookAlike = {
   body: `${MARKER}\nnot ours`,
 };
 
-function notice(t, { state, issues }) {
+function notice(t, { state, issues, updates = true, report = releaseReport("updated    a.txt", "added      new.txt") }) {
   const dir = tempDir(t);
   const temp = path.join(dir, "runner-temp");
   fs.mkdirSync(temp);
-  fs.writeFileSync(path.join(temp, "check.out"), "updated    a.txt\nadded      new.txt\n");
+  fs.writeFileSync(path.join(temp, "check.out"), report);
+  if (updates) fs.writeFileSync(path.join(temp, "kit-release.out"), "updated    a.txt\n");
   const stub = stubGh(dir, [
     { match: ISSUES, json: issues },
     { match: "^api --method (POST|PATCH) ", stdout: "" },
@@ -626,12 +848,11 @@ test("the notice step opens one issue when behind and none is open", (t) => {
   assert.ok(args.includes("title=Update gh-agent-kit to v1.2.3"));
   const body = args.find((a) => a.startsWith(`body=${MARKER}\n`));
   assert.ok(body, "the body starts with the marker");
-  assert.match(body, /differs from the kit's latest release, v1\.2\.3, as listed below/);
+  assert.match(body, /Installing the kit would replace local edits in managed files/);
   assert.match(body, /cannot place the Work tracking block .* needs that edit by hand first/);
-  assert.match(body, /AGENTS\.md when its Work tracking block is missing or differs/);
   assert.match(body, /against github\.com\/acme\/kit v1\.2\.3 \(`f{40}`\)/);
-  assert.match(body, /~~~text\nupdated {4}a\.txt\nadded {6}new\.txt\n~~~/);
-  assert.match(body, /`git checkout v1\.2\.3`/);
+  assert.match(body, /~~~text\nRelease changes and Work tracking\nupdated {4}a\.txt\nadded {6}new\.txt\n\n~~~/);
+  assert.match(body, /the release tag to update/);
 });
 
 test("the notice step updates the open notice instead of opening another", (t) => {
