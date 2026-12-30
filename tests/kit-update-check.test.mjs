@@ -46,7 +46,7 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false, emptyLatest = false } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false, emptyLatest = false, trackedExtras = false } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
@@ -77,6 +77,11 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   };
   write(WORKFLOW, workflow);
   write(SKILL, "# Example skill\n");
+  if (trackedExtras) {
+    write("docs/agents-md-block.md", "Baseline for a dirty-only managed file\n");
+    write(".github/workflows/extra.yml", WORKFLOW_TEXT);
+    write("extra-mode.sh", "#!/bin/sh\n", 0o755);
+  }
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
   const common = WORKFLOW + "\n" + SKILL + "\n";
@@ -796,6 +801,22 @@ test("dirty lock extras report missing paths and skill links without a baseline"
   ) + linksReport("missing    .claude/skills/extra (check installer preview)"));
 });
 
+test("dirty-only managed files use their available Git contents and modes", (t) => {
+  const kit = kitFixture(t, { trackedExtras: true });
+  const lock = LOCK_AT(kit.second, true);
+  lock.dirty = true;
+  lock.paths.push("docs/agents-md-block.md", ".github/workflows/extra.yml", "extra-mode.sh");
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.appendFileSync(path.join(target, "docs/agents-md-block.md"), "local edit\n");
+      fs.chmodSync(path.join(target, "extra-mode.sh"), 0o644);
+      fs.writeFileSync(path.join(target, ".github/workflows/extra.yml"), WORKFLOW_TEXT.replace(SHA, "b".repeat(40)));
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, localReport("changed    docs/agents-md-block.md", "changed    extra-mode.sh"));
+});
+
 test("dirty seed markers control local checks without changing release ownership", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.first);
@@ -858,7 +879,7 @@ test("a dirty install without a committed manifest still checks its recorded pat
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.report, localReport(
-    "No committed kit manifest was available at the locked ref. File baselines and release changes could not be checked.",
+    "No committed kit manifest was available at the locked ref. Release changes could not be checked.",
     "missing    missing.txt (absent from the locked kit)",
     "missing    " + SKILL + " (absent from the locked kit)",
   ) + linksReport("missing    " + LINK + " (check installer preview)"));
@@ -1187,6 +1208,8 @@ test("the notice step opens one issue when behind and none is open", (t) => {
   const body = args.find((a) => a.startsWith(`body=${MARKER}\n`));
   assert.ok(body, "the body starts with the marker");
   assert.match(body, /Review the installer preview and remove obsolete kit files it leaves behind by hand/);
+  assert.match(body, /Save copies of any custom seeds and local edits before applying previewed replacements or removals/);
+  assert.match(body, /selected kit may manage a path previously installed as a seed/);
   assert.match(body, /An install would replace ordinary edits to managed files/);
   assert.match(body, /refuses an edited `\.github\/scripts\/review-local\.mjs` or an obstructing symlink or directory/);
   assert.match(body, /Work tracking block the installer cannot place/);

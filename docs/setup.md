@@ -2494,8 +2494,9 @@ For a dirty install that records extra paths, the check verifies presence
 and skill links and flags managed files without a locked baseline. Local
 checks use the dirty install's recorded seeds when available. The release
 comparison and pruning guidance use seed ownership from the locked manifest.
-If a dirty install has no committed manifest, the check reports the missing
-baseline and still checks the recorded paths and skill links.
+If a dirty install has no committed manifest, the check reports that release
+changes cannot be checked. It still checks recorded paths and skill links
+and compares managed files with any available locked Git entries.
 The check ignores a workflow change that consists solely of SHA pin bumps
 and accompanying version annotation changes on the same lines in action or
 reusable workflow references. It reports missing seeds or seed paths that
@@ -2537,8 +2538,11 @@ The installer cannot prune dropped files across diverged history. If you
 migrate, review and remove dropped files by hand. When removing dropped
 files by hand, also remove their obsolete kit-owned skill links and preserve
 custom links.
-Run `install.sh --check` to preview, run `install.sh` to apply the
-changes, then open a pull request with the result. The workflow opens the
+Run `install.sh --check` to preview. Save copies of any custom seeds and
+local edits before applying previewed replacements or removals. The
+selected kit may manage a path previously installed as a seed, including
+after a dirty install. Run `install.sh` to apply the changes, then open a
+pull request with the result. The workflow opens the
 issue with the job token, so it starts no
 workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
 read 2026-11-29). Triage reads the issue only after someone with write

@@ -433,6 +433,41 @@ jobs:
           exit(same ? 0 : 1)
           RUBY
           }
+          compare_local_file() {
+            local p=$1 line=$2 have want workflow
+            have=$(entry target HEAD "$p")
+            if local_seed "$p" "$line"; then
+              if [ -n "$have" ]; then
+                check_seed "$p" "$have"
+              elif [ -n "$line" ]; then
+                printf 'missing    %s\n' "$p" >> "$local_edits"
+              else
+                printf 'missing    %s (seed; absent from the locked kit)\n' "$p" >> "$local_edits"
+              fi
+              return
+            fi
+
+            want=$(entry kit "$ref" "$p")
+            if [ -z "$have" ]; then
+              if [ -n "$want" ] || [ -n "$line" ]; then
+                printf 'missing    %s\n' "$p" >> "$local_edits"
+              else
+                printf 'missing    %s (absent from the locked kit)\n' "$p" >> "$local_edits"
+              fi
+            elif [ -z "$want" ]; then
+              printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
+            elif [ "$want" != "$have" ]; then
+              case "$p:$have" in
+                .github/workflows/*.yml:100???\ blob\ * | .github/workflows/*.yaml:100???\ blob\ *)
+                  workflow=${p#.github/workflows/}
+                  if [[ "$workflow" != */* && "${want% *}" = "${have% *}" ]] &&
+                    same_workflow "${want##* }" "${have##* }"; then
+                    return
+                  fi ;;
+              esac
+              printf 'changed    %s\n' "$p" >> "$local_edits"
+            fi
+          }
           known_ref=no
           manifest_known=no
           if [ "$(kit cat-file -t "$ref" 2> /dev/null || true)" = commit ]; then
@@ -440,7 +475,7 @@ jobs:
             if locked_manifest=$(manifest "$ref" 2> /dev/null); then
               manifest_known=yes
             elif [ "$dirty" = true ]; then
-              printf 'No committed kit manifest was available at the locked ref. File baselines and release changes could not be checked.\n' >> "$local_edits"
+              printf 'No committed kit manifest was available at the locked ref. Release changes could not be checked.\n' >> "$local_edits"
             else
               echo "::error::could not read the kit manifest at the locked ref"
               exit 1
@@ -460,25 +495,7 @@ jobs:
                 if [ "$dirty" = true ]; then continue; fi
                 printf 'unlisted   %s (missing from the lock)\n' "$p" >> "$local_edits"
               fi
-              have=$(entry target HEAD "$p")
-              if [ -z "$have" ]; then
-                printf 'missing    %s\n' "$p" >> "$local_edits"
-              elif local_seed "$p" "$line"; then
-                check_seed "$p" "$have"
-              else
-                want=$(entry kit "$ref" "$p")
-                if [ "$want" != "$have" ]; then
-                  case "$p:$have" in
-                    .github/workflows/*.yml:100???\ blob\ * | .github/workflows/*.yaml:100???\ blob\ *)
-                      workflow=${p#.github/workflows/}
-                      if [[ "$workflow" != */* && "${want% *}" = "${have% *}" ]] &&
-                        same_workflow "${want##* }" "${have##* }"; then
-                        continue
-                      fi ;;
-                  esac
-                  printf 'changed    %s\n' "$p" >> "$local_edits"
-                fi
-              fi
+              compare_local_file "$p" "$line"
             done <<< "$locked_manifest"
             for p in "${was[@]}"; do
               if skip "$p" || has "$p" "${before[@]}" || has "seed $p" "${before[@]}"; then
@@ -487,21 +504,9 @@ jobs:
               if [ "$dirty" != true ]; then
                 printf 'unexpected %s (listed in the lock but absent from the locked kit)\n' "$p" >> "$local_edits"
               else
-                # A dirty install can record a path absent from its base
-                # manifest. Check presence without a baseline. Skill
-                # links use the raw installed paths read from the lock.
-                have=$(entry target HEAD "$p")
-                if local_seed "$p" ""; then
-                  if [ -z "$have" ]; then
-                    printf 'missing    %s (seed; absent from the locked kit)\n' "$p" >> "$local_edits"
-                  else
-                    check_seed "$p" "$have"
-                  fi
-                elif [ -z "$have" ]; then
-                  printf 'missing    %s (absent from the locked kit)\n' "$p" >> "$local_edits"
-                else
-                  printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
-                fi
+                # A dirty install can record a managed file already in the
+                # locked tree but absent from its committed manifest.
+                compare_local_file "$p" ""
               fi
             done
             # The installer preserves occupied paths and will only create
@@ -722,7 +727,7 @@ jobs:
           $out
           ~~~
 
-          $restore$release_option Run \`./install.sh --check /path/to/this-repository\` to preview the changes before applying them with \`./install.sh /path/to/this-repository\`.
+          $restore$release_option Run \`./install.sh --check /path/to/this-repository\` to preview the changes. Save copies of any custom seeds and local edits before applying previewed replacements or removals with \`./install.sh /path/to/this-repository\`. The selected kit may manage a path previously installed as a seed.
 
           An install would replace ordinary edits to managed files. It refuses an edited \`.github/scripts/review-local.mjs\` or an obstructing symlink or directory on a managed path. Move the obstruction aside before retrying. Correct executable-bit differences that persist after installation by hand. Review the installer preview and remove obsolete kit files it leaves behind by hand. Remove their obsolete kit-owned skill links and preserve custom links. Repair skill links marked for manual repair and any Work tracking block the installer cannot place [using the setup guide](https://github.com/bydradev/gh-agent-kit/blob/main/docs/setup.md#updates).
 
