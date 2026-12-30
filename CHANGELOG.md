@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.0](https://github.com/bydradev/gh-agent-kit/compare/v0.13.0...v0.14.0) (2026-12-30)
+
+
+### Features
+
+* accept line ranges as local review and scan context ([fbf0f83](https://github.com/bydradev/gh-agent-kit/commit/fbf0f83e52c41d296d13c5a85821beaf5a9c3db8))
+* report local kit changes in update notices ([703a2e9](https://github.com/bydradev/gh-agent-kit/commit/703a2e9be79d4f16b7fbe372b6a2f4bee108add9)), refs [#232](https://github.com/bydradev/gh-agent-kit/issues/232)
+* restart stalled security scans within the job budget ([f0956ab](https://github.com/bydradev/gh-agent-kit/commit/f0956ab226b9c3ff8945aa2c11bbd2c85bc3ca5d)), refs [#135](https://github.com/bydradev/gh-agent-kit/issues/135)
+
 ## [0.13.0](https://github.com/bydradev/gh-agent-kit/compare/v0.12.9...v0.13.0) (2026-12-28)
 
 
