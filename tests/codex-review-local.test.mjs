@@ -1340,8 +1340,8 @@ test("review and scan excerpt oversized committed context without changing the d
   assert.doesNotMatch(calls[1].input, /OMITTED_BEFORE|OMITTED_AFTER|UNCOMMITTED_CONTEXT/);
 });
 
-test("line-range context rejects invalid selections before invoking the runner", (t) => {
-  const { repo, git, commit, run, invoked } = fixture(t);
+test("line-range context budgets selected text and rejects invalid selections", (t) => {
+  const { repo, git, commit, run, invocation, invoked } = fixture(t);
   git("config", "core.autocrlf", "false");
   const invalidLineEndings = {
     "bare-cr.txt": "\r",
@@ -1352,8 +1352,15 @@ test("line-range context rejects invalid selections before invoking the runner",
     writeFileSync(join(repo, filename), `valid line\nomitted line${separator}unexpected line\n`);
   }
   const largeLine = "x".repeat(145 * 1024) + "\n";
-  for (const filename of ["first.txt", "second.txt"]) {
-    writeFileSync(join(repo, filename), largeLine + "small second line\n");
+  const selected = ["second.txt", "first.txt"].map((path) => ({
+    path,
+    start: 2,
+    end: 2,
+    totalLines: 2,
+    content: `small second line from ${path}\n`,
+  }));
+  for (const { path, content } of selected) {
+    writeFileSync(join(repo, path), largeLine + content);
   }
   writeFileSync(join(repo, "huge.txt"), largeLine.repeat(2));
   writeFileSync(join(repo, "binary.txt"), Buffer.from("text line\n\0binary line\n"));
@@ -1371,6 +1378,24 @@ test("line-range context rejects invalid selections before invoking the runner",
   git("commit", "-m", "Add context fixtures");
   const baseRef = git("rev-parse", "HEAD");
   const revision = commit(3);
+
+  const blobBytes = selected.reduce(
+    (sum, { path }) => sum + readFileSync(join(repo, path)).length,
+    0,
+  );
+  assert.ok(blobBytes > 256 * 1024);
+  const budgeted = run("review", {
+    baseRef,
+    revision,
+    extraArgs: selected.flatMap(({ path }) => ["--context-lines", `${path}:2-2`]),
+  });
+  assert.equal(budgeted.status, 0, budgeted.stderr);
+  assert.deepEqual(evidence(invocation().input).context, selected);
+  assert.deepEqual(
+    JSON.parse(budgeted.stdout).coverage.contextPaths,
+    selected.map(({ path }) => path),
+  );
+
   const cases = [
     { ranges: ["caller.js"], diagnostic: /requires <path>:<start>-<end>/ },
     { ranges: ["caller.js:0-1"], diagnostic: /requires <path>:<start>-<end>/ },
@@ -2090,8 +2115,8 @@ test("partial coverage records limits naming omitted changed paths only", (t) =>
   assert.equal(malformed.stdout, "");
 });
 
-test("partial review retains findings when an omitted changed path is excerpted", (t) => {
-  const { repo, root, git, commit, run, invocation } = fixture(t);
+test("partial review and scan retain findings when an omitted changed path is excerpted", (t) => {
+  const { repo, root, git, commit, run, invocation, invocations } = fixture(t);
   git("config", "core.autocrlf", "false");
   const filename = "large.js";
   const baseExcerpt = "// STALE_BASE_LINE\r\n// STALE_BASE_EOF";
@@ -2141,6 +2166,17 @@ test("partial review retains findings when an omitted changed path is excerpted"
   assert.equal(nextReport.round, 2);
   assert.deepEqual(nextReport.limits, limits);
   assert.deepEqual(nextReport.findings, report.findings);
+
+  const scan = run("scan", { ...excerpt, verify: [{ index: 0, verdict: "keep" }] });
+  assert.equal(scan.status, 4, scan.stderr);
+  const scanReport = JSON.parse(scan.stdout);
+  assert.equal(scanReport.verdict, "partial");
+  assert.deepEqual(scanReport.limits, limits);
+  assert.deepEqual(scanReport.coverage.contextRanges, [range]);
+  assert.equal(scanReport.findings[0]?.title, candidate.title);
+  const scanCalls = invocations();
+  assert.equal(scanCalls.length, 2);
+  assert.deepEqual(scanReport.findings, evidence(scanCalls[1].input).candidates);
 
   for (const contextOptions of [
     { context: [filename] },
