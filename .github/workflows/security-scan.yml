@@ -1942,7 +1942,7 @@ jobs:
             rm -f -- "$RESULT" "$RESULT.tmp"
             remaining=$(watch_remaining)
             if [ "$watch_outcome" = budget ]; then
-              watch_fail "Security scan model pass cannot continue within the job time budget (remaining=${remaining}s, report_margin=${report_margin}s)"
+              watch_fail "Security scan model pass cannot continue within the job time budget (remaining=${remaining}s, report_margin=${report_margin}s); cause: time budget"
             fi
             if [ "$watch_restarts" -ge 1 ]; then
               watch_fail "Security scan model pass stalled again (limit=${stall_seconds}s, restarts=$watch_restarts)"

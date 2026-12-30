@@ -4,9 +4,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { openAIFailure, runOpenAI } from "../.github/scripts/openai-runner.mjs";
 import { ghCalls, gitRepo, root, stubGh } from "./helpers/server.mjs";
+import { modelErrorGuard, progressReporter, runStep, stepScript } from "./helpers/workflow.mjs";
 
 const reviewNames =
   "inline_comment pr conversation inline reviews checks issue issue_comments comment_body files diff show log range_diff file_issue post_report".split(
@@ -1161,3 +1162,66 @@ test("the real scan progress publisher writes turns and bounded backoff for the 
   assert.equal(await readCounter(), "3\n");
   assert.deepEqual(result.structured_output, scanResult);
 });
+
+for (const mode of ["scan", "verify"]) {
+  test("the hosted OpenAI " + mode + " step enables the real turn counter", async (t) => {
+    const { env, temp: fixtureTemp } = await fixture(t);
+    const temp = await fs.realpath(fixtureTemp);
+    const scan = path.join(temp, "scan-input");
+    const resultPath = path.join(temp, "result.json");
+    const file = "security-scan.yml";
+    const name = mode === "scan" ? "Run the scan on OpenAI" : "Verify the candidate findings on OpenAI";
+    const result = mode === "scan" ? scanResult : {
+      verdicts: [
+        { id: "F1", keep: true, confidence: 9 },
+        { id: "F2", keep: false, confidence: 8 },
+      ],
+    };
+    const replies = await Promise.all([...scanReads(scan, mode), answer(result)].map((r) => r.text()));
+    const counter = path.join(temp, "openai-completed-turns");
+    const transport = path.join(temp, "responses-stub.mjs");
+    const held = path.join(temp, "held");
+    const source = new URL("../.github/scripts/openai-runner.mjs", import.meta.url);
+    await fs.copyFile(source, path.join(temp, "openai-runner.mjs"));
+    await fs.writeFile(transport, `
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import https from "node:https";
+import { Readable } from "node:stream";
+const replies = ${JSON.stringify(replies)};
+let turn = 0;
+https.request = (url, options, respond) => {
+  assert.equal(String(url), "https://api.openai.com/v1/responses");
+  assert.equal(options.method, "POST");
+  assert.equal(fs.readFileSync(${JSON.stringify(counter)}, "utf8").trim(), String(turn));
+  const request = new EventEmitter();
+  request.end = (body) => {
+    assert.equal(JSON.parse(body).text.format.name, ${JSON.stringify(mode)});
+    const reply = replies[turn++];
+    assert.ok(reply, "unexpected Responses request");
+    const response = Readable.from([Buffer.from(reply)]);
+    response.statusCode = 200;
+    response.headers = { "content-type": "application/json" };
+    respond(response);
+  };
+  return request;
+};
+`);
+    modelErrorGuard(temp, file);
+    progressReporter(temp);
+    const completed = runStep(path.dirname(temp), stepScript(file, name), {
+      ...env,
+      RUNNER_TEMP: temp,
+      SCAN_INPUT: scan,
+      RESULT: resultPath,
+      HELD: held,
+      CANDIDATES: mode === "verify" ? "2" : "",
+      PROGRESS_PHASE: mode === "verify" ? "verification" : "scan",
+      NODE_OPTIONS: "--import=" + pathToFileURL(transport).href,
+    });
+    assert.equal(completed.status, 0, completed.stdout + completed.stderr + (await fs.readFile(held, "utf8").catch(() => "")));
+    assert.equal((await fs.readFile(counter, "utf8")).trim(), String(replies.length));
+    assert.deepEqual(JSON.parse(await fs.readFile(resultPath, "utf8")).structured_output, result);
+  });
+}

@@ -68,13 +68,32 @@ function processGone(pid) {
   }
 }
 
-function stepGroupOwnsScript(pid, dir) {
+function fixturePid(pid) {
+  return Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
+}
+
+function stopIfAlive(pid) {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+
+function stopRecordedProcess(pid, marker) {
+  if (!fixturePid(pid)) return;
+  const { status, stdout } = spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
+    encoding: "utf8",
+  });
+  if (status === 0 && (" " + stdout.trim() + " ").includes(" " + marker + " ")) stopIfAlive(pid);
+}
+
+function stepGroupHasAnchor(pid, anchor) {
   const { status, stdout } = spawnSync("ps", ["-axwwo", "pgid=,args="], { encoding: "utf8" });
   if (status !== 0) return false;
-  const script = path.join(dir, "step.sh");
   return stdout.split("\n").some((line) => {
     const match = line.trim().match(/^(\d+)\s+(.+)$/);
-    return match?.[1] === String(pid) && match[2].endsWith(" " + script);
+    return match?.[1] === String(pid) && match[2].endsWith(" " + anchor);
   });
 }
 
@@ -97,6 +116,9 @@ async function run(
   const tracked = path.join(dir, "attempts");
   const serverPid = path.join(dir, "server-pid");
   const cleanupReady = path.join(dir, "cleanup-ready");
+  const staleSample = path.join(dir, "stale-sample");
+  const groupAnchor = path.join(dir, "group-anchor");
+  const serverMarker = path.join(dir, "detached-server");
   const result = path.join(temp, "result.json");
   fs.mkdirSync(bin);
   const check = path.join(root, "tests/fixtures/name-list-check.mjs");
@@ -168,17 +190,23 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-const { FIXTURE_CLOCK, FIXTURE_ATTEMPTS, FIXTURE_SERVER, RUNNER_TEMP, RESULT } = process.env;
+const {
+  FIXTURE_CLOCK, FIXTURE_ATTEMPTS, FIXTURE_SERVER, FIXTURE_SERVER_MARKER, FIXTURE_STALE_SAMPLE,
+  RUNNER_TEMP, RESULT,
+} = process.env;
 const provider = ${JSON.stringify(provider)};
 const behavior = ${JSON.stringify(behavior)};
 const args = process.argv.slice(2);
 const json = (value) => console.log(JSON.stringify(value));
 ${processState.toString()}
 ${processGone.toString()}
+const publish = (file, value) => {
+  fs.writeFileSync(file + ".tmp", value);
+  fs.renameSync(file + ".tmp", file);
+};
 const tick = (seconds) => {
   const now = Number(fs.readFileSync(FIXTURE_CLOCK, "utf8"));
-  fs.writeFileSync(FIXTURE_CLOCK + ".tmp", (now + seconds) + "\\n");
-  fs.renameSync(FIXTURE_CLOCK + ".tmp", FIXTURE_CLOCK);
+  publish(FIXTURE_CLOCK, (now + seconds) + "\\n");
 };
 const finish = (turn) => {
   if (provider === "opencode") json({ type: "step_finish", sessionID: "session-" + process.pid, part: {} });
@@ -188,12 +216,13 @@ const finish = (turn) => {
 };
 async function main() {
   if (args[0] === "serve") {
-    fs.writeFileSync(FIXTURE_SERVER, String(process.pid));
+    publish(FIXTURE_SERVER, String(process.pid));
     console.log("http://127.0.0.1:12345");
     await delay(30000);
     return;
   }
-  const attempts = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8").trim().split("\\n").filter(Boolean).map(JSON.parse);
+  const previous = fs.readFileSync(FIXTURE_ATTEMPTS, "utf8");
+  const attempts = previous.trim().split("\\n").filter(Boolean).map(JSON.parse);
   const attempt = attempts.length;
   const previousServer = attempts.at(-1)?.modelServerPid;
   const previousServerGone = previousServer ? processGone(previousServer) : undefined;
@@ -201,11 +230,13 @@ async function main() {
   if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || behavior === "cancel-cleanup" || (["restart", "stopped"].includes(behavior) && attempt === 0))) {
     // OpenCode v2 starts its standalone server detached. This child
     // deliberately outlives ordinary CLI termination unless cleaned up.
-    const server = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
+    const server = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", FIXTURE_SERVER_MARKER], {
+      detached: true, stdio: "ignore",
+    });
     server.unref();
     modelServerPid = server.pid;
   }
-  fs.appendFileSync(FIXTURE_ATTEMPTS, JSON.stringify({
+  publish(FIXTURE_ATTEMPTS, previous + JSON.stringify({
     pid: process.pid, args, modelServerPid, previousServerGone,
   }) + "\\n");
   const output = ${JSON.stringify(verification ? verified : structured)};
@@ -224,13 +255,14 @@ async function main() {
     fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), "1 10040 10100\\n");
     if (behavior === "backoff") finish(1);
     tick(40);
-    await delay(1500);
-    // Hold the old counter across one poll to simulate a backoff
-    // published just after the watcher sampled the turn count.
     if (behavior === "backoff-stale-sample") {
+      // Publish the turn only after the watchdog sampled the old counter
+      // alongside the new backoff record.
+      for (let poll = 0; poll < 180 && !fs.existsSync(FIXTURE_STALE_SAMPLE); poll++) await delay(50);
+      if (!fs.existsSync(FIXTURE_STALE_SAMPLE)) throw new Error("watchdog did not sample the stale turn");
       finish(1);
-      await delay(1500);
     }
+    await delay(1500);
     tick(65);
     await delay(1500);
     finish(2);
@@ -291,16 +323,33 @@ main().catch(() => { process.exitCode = 1; });
   const script = stepScript(FILE, name)
     .replaceAll("/opt/agent-kit/claude", executable)
     .replaceAll("/opt/agent-kit/opencode", executable);
-  const fixtureScript =
+  // The anchor reserves this detached group ID after Bash exits. Its
+  // unique argument identifies the group even if no step script is left,
+  // and its redirected streams cannot delay the child's close event.
+  const anchor = `"$FIXTURE_NODE" -e 'setTimeout(() => {}, 60000)' "$FIXTURE_GROUP_ANCHOR" >/dev/null 2>&1 &\n`;
+  const observeStaleSample = `read() {
+    builtin read "$@" || return
+    if [ "$*" = "-r count" ] && [ "$count" = 0 ] &&
+      [ "$backoff_turn" = 1 ] &&
+      [ "$now" -eq 10040 ]; then
+      : > "$FIXTURE_STALE_SAMPLE"
+    fi
+  }\n`;
+  const fixtureScript = anchor + (
     behavior === "pipe-holder"
-      ? '(printf "fixture pipe holder %s\\n" "$BASHPID"; while :; do sleep 60; done) &\nexit 0\n'
-      : script;
+      ? '/bin/sleep 60 &\nprintf "fixture pipe holder %s\\n" "$!"\nprintf \'{"pid":\' > "$FIXTURE_ATTEMPTS"\nexit 0\n'
+      : (behavior === "backoff-stale-sample" ? observeStaleSample : "") + script
+  );
   const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
     FIXTURE_CLOCK: clock,
     FIXTURE_ATTEMPTS: tracked,
     FIXTURE_SERVER: serverPid,
     FIXTURE_CLEANUP_READY: cleanupReady,
+    FIXTURE_STALE_SAMPLE: staleSample,
+    FIXTURE_GROUP_ANCHOR: groupAnchor,
+    FIXTURE_NODE: process.execPath,
+    FIXTURE_SERVER_MARKER: serverMarker,
     RUNNER_TEMP: temp,
     SCAN_INPUT: input,
     CANDIDATES: verification ? "1" : "",
@@ -319,17 +368,18 @@ main().catch(() => { process.exitCode = 1; });
     OPENAI_API_KEY: "fixture-openai-key",
     PROGRESS_PHASE: verification ? "verification" : "scan",
   });
-  const attempts = () =>
-    fs.readFileSync(tracked, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
-  const stopIfAlive = (pid) => {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
-  };
+  const attempts = (recoverIncomplete = false) =>
+    fs.readFileSync(tracked, "utf8").trim().split("\n").filter(Boolean).flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch (error) {
+        if (!recoverIncomplete || !(error instanceof SyntaxError)) throw error;
+        return [];
+      }
+    });
+  const modelListPid = () =>
+    fs.existsSync(serverPid) ? Number(fs.readFileSync(serverPid, "utf8")) : undefined;
   let reaped = false;
-  let deadlineExpired = false;
   try {
     let stdout = "";
     let stderr = "";
@@ -344,17 +394,21 @@ main().catch(() => { process.exitCode = 1; });
     const expired = new Promise((_, reject) => {
       hardTimeout = setTimeout(
         () => {
-          deadlineExpired = true;
           reject(new Error("scan fixture exceeded its hard deadline\n" + stdout + stderr));
         },
         behavior === "pipe-holder" ? 1500 : 24000,
       );
     });
+    let closedAt;
     const closed = new Promise((resolve, reject) => {
-      child.once("close", resolve);
+      child.once("close", (status) => {
+        closedAt = performance.now();
+        resolve(status);
+      });
       child.once("error", reject);
     });
     let status;
+    let interruptedAt;
     try {
       if (behavior === "stopped") {
         let stopped = false;
@@ -372,7 +426,8 @@ main().catch(() => { process.exitCode = 1; });
           fs.existsSync(cleanupReady),
           "the OpenCode monitor did not reach its detached cleanup",
         );
-        child.kill("SIGINT");
+        interruptedAt = performance.now();
+        assert.ok(child.kill("SIGINT"), "could not interrupt the step during teardown");
       }
       if (behavior === "cancel") {
         for (let poll = 0; poll < 120 && attempts().length === 0; poll++) await delay(50);
@@ -385,19 +440,21 @@ main().catch(() => { process.exitCode = 1; });
       clearTimeout(hardTimeout);
     }
     const recorded = attempts();
-    for (const { pid } of recorded)
+    for (const { pid } of recorded) {
+      assert.ok(fixturePid(pid), "invalid fixture model PID");
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "the model process survived");
-    const modelServers = recorded.map(({ modelServerPid }) => modelServerPid).filter(Boolean);
+    }
+    const modelServers = recorded.map(({ modelServerPid }) => modelServerPid).filter((pid) => pid !== undefined);
+    assert.ok(modelServers.every(fixturePid), "invalid fixture model server PID");
     // A detached child can briefly be a zombie before its new parent reaps it.
     for (let poll = 0; poll < 20 && modelServers.some((pid) => !processGone(pid)); poll++)
       await delay(50);
     assert.ok(modelServers.every(processGone), "an OpenCode model server survived");
-    if (fs.existsSync(serverPid))
-      assert.throws(
-        () => process.kill(Number(fs.readFileSync(serverPid, "utf8")), 0),
-        { code: "ESRCH" },
-        "the model-list server survived",
-      );
+    const listPid = modelListPid();
+    if (listPid !== undefined) {
+      assert.ok(fixturePid(listPid), "invalid fixture model-list PID");
+      assert.throws(() => process.kill(listPid, 0), { code: "ESRCH" }, "the model-list server survived");
+    }
     reaped = true;
     const privateText = /fixture-(anthropic|openai|opencode)-key|fixture untrusted stream text/;
     assert.doesNotMatch(stdout + stderr, privateText);
@@ -428,25 +485,27 @@ main().catch(() => { process.exitCode = 1; });
       stderr,
       recorded,
       clock: Number(fs.readFileSync(clock, "utf8")),
+      cancellationMs: interruptedAt === undefined ? undefined : closedAt - interruptedAt,
+      staleSampleObserved: fs.existsSync(staleSample),
       result: resultText === "" ? undefined : JSON.parse(resultText),
     };
   } finally {
-    if (!reaped) {
-      for (const { pid, modelServerPid } of attempts()) {
-        if (modelServerPid) stopIfAlive(modelServerPid);
-        stopIfAlive(pid);
-      }
-      if (fs.existsSync(serverPid)) stopIfAlive(Number(fs.readFileSync(serverPid, "utf8")));
-    }
     try {
-      const live = child.exitCode === null && child.signalCode === null;
-      // If the leader already exited, require a member of the detached
-      // group to still carry this fixture's unique script path.
-      if (child.pid && (live || (deadlineExpired && stepGroupOwnsScript(child.pid, dir)))) {
-        stopIfAlive(-child.pid);
+      if (!reaped) {
+        const listPid = modelListPid();
+        stopRecordedProcess(listPid, executable);
+        for (const attempt of attempts(true)) {
+          stopRecordedProcess(attempt?.modelServerPid, serverMarker);
+          stopRecordedProcess(attempt?.pid, executable);
+        }
       }
     } finally {
-      if (deadlineExpired) {
+      try {
+        const live = child.exitCode === null && child.signalCode === null;
+        if (fixturePid(child.pid) && (live || stepGroupHasAnchor(child.pid, groupAnchor))) {
+          stopIfAlive(-child.pid);
+        }
+      } finally {
         child.stdout.destroy();
         child.stderr.destroy();
       }
@@ -582,7 +641,7 @@ for (const verification of [false, true]) {
     assert.doesNotMatch(r.stdout, restart);
     assert.match(
       r.stdout,
-      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=50s, report_margin=60s\)$/m,
+      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=50s, report_margin=60s\); cause: time budget$/m,
     );
     oneError(r.stdout);
     assert.equal(r.result, undefined);
@@ -598,7 +657,7 @@ for (const verification of [false, true]) {
     assert.doesNotMatch(r.stdout, /runs once more/);
     assert.match(
       r.stdout,
-      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=100s, report_margin=60s\)$/m,
+      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=100s, report_margin=60s\); cause: time budget$/m,
     );
     oneError(r.stdout);
     assert.equal(r.result, undefined);
@@ -645,6 +704,7 @@ for (const behavior of ["backoff", "backoff-stale-sample"]) {
   test(`the hosted watcher credits bounded OpenAI backoff (${behavior})`, async (t) => {
     const r = await run(t, "openai", behavior);
     assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.staleSampleObserved, behavior === "backoff-stale-sample");
     assert.equal(r.recorded.length, 1);
     assert.doesNotMatch(r.stdout, restart);
     assert.deepEqual(r.result.structured_output, structured);
@@ -662,13 +722,14 @@ test("OpenCode verifies the original candidate after restarting a stalled pass",
 test("cancelling during watchdog teardown lets it reap the detached OpenCode server", async (t) => {
   const r = await run(t, "opencode", "cancel-cleanup");
   assert.equal(r.status, 130, r.stdout + r.stderr);
+  assert.ok(r.cancellationMs < 7500, `step closed ${r.cancellationMs} ms after SIGINT`);
   assert.equal(r.recorded.length, 1);
   assert.ok(r.recorded[0].modelServerPid);
   assert.match(r.stdout, /cause: runner shutdown or cancel/);
   assert.equal(r.result, undefined);
 });
 
-test("a deadline reaps the owned step group after its shell exits with a pipe holder", async (t) => {
+test("a deadline reaps the owned pipe holder despite an incomplete fixture record", async (t) => {
   let holder;
   await assert.rejects(run(t, "claude", "pipe-holder"), (error) => {
     assert.match(error.message, /scan fixture exceeded its hard deadline/);

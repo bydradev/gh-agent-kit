@@ -1603,10 +1603,11 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
 - On OpenCode, `turns` counts completed model steps (`step_finish` events),
   `since_event` the seconds since the run's event file last changed, and
   `model_progress` whether it changed since the line before. The event
-  stream writes `step_start`, `step_finish`, text, tool and retry events;
-  so one long block of text or reasoning, a trickle of tokens and a
-  stream that hangs all show `model_progress=no` and a growing
-  `since_event`. An event can arrive without a model step finishing.
+  stream writes `step_start`, `step_finish`, text, tool and retry events.
+  Text events can show `model_progress=yes` and reset `since_event` while
+  `turns` stays flat. A long block with no event or a hung stream shows
+  `model_progress=no` and a growing `since_event`. The watchdog uses
+  completed steps, so it can restart a pass while text events still arrive.
 - `retries` and `retry_wait` are the workflow's own retries and their
   waits in all (a carry-on on OpenCode, the rerun on Claude Code).
 - `cli_state`, `cli_attempt` and `cli_attempt_max` are OpenCode's own
