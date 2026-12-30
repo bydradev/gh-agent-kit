@@ -725,6 +725,10 @@ function committedContext(git, head, entries) {
     requireCondition(!unsupportedText.test(content), "context must be plain text");
     let range = {};
     if (start !== undefined) {
+      requireCondition(
+        !/\r(?!\n)|[\u2028\u2029]/u.test(content),
+        "--context-lines requires LF or CRLF line endings",
+      );
       // Each line retains its original terminator, if any. An empty file has zero lines.
       const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
       requireCondition(end <= lines.length, "--context-lines range exceeds the file's line count");
