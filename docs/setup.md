@@ -2460,32 +2460,58 @@ reader, not the installer). That needs the lock's ref in the history of the
 clone's commit (a full clone, or that commit fetched); from a shallow clone,
 or with a ref that is not an ancestor, nothing is removed and the installer
 says so. A target that keeps its own issue forms loses none of them this
-way. The lock is rewritten only when the ref, the path list or
-`issue_forms` changes.
+way. A clean install keeps an existing clean lock when the ref, path list
+and `issue_forms` match. A dirty install rewrites the lock, and reinstalling
+from a clean clone clears an existing dirty flag even if those values match.
 
-The installer refuses to write through a symlink anywhere on a managed path,
-and replaces a file by writing a new one and renaming it over the old, so a
-hard link to the old file elsewhere keeps its content.
+The installer checks every included managed file and seed before copying
+anything. It refuses symlinks anywhere along their paths and directories
+at file destinations. It replaces files by renaming a new file over the
+old one, so a hard link to the old file elsewhere keeps its content.
 
 ## Updates
 
 `kit-update-check.yml` is off until the setting `KIT_UPDATE_CHECK` is
 `on`; then it runs every Monday and on demand
 (*Run workflow*).
-It reads the lock, fetches the kit its `source` names as a bare clone, and
-compares the kit's files at the lock's `ref` with those at the kit's latest
-release, its highest `vX.Y.Z` tag (a pre-release such as `v1.2.0-rc.1` is
-not one): a file the release changed (content or executable bit), added or
-dropped, or moved between seed and managed. Changes on the kit's default
-branch that no release carries yet are not reported, and a lock at or past
-the latest release, installed from a later commit, counts as current. No
-code from the kit runs: the clone is read with `git` only, so the
-repository still runs only files it has reviewed and committed. A seed
-file's content is the repository's own, so a seed counts only when the kit
-adds one or moves one between seed and managed, and local edits to the
-kit's files are not checked (`install.sh --check` shows those). With the
-lock's `issue_forms` set to `own`, the kit's files in
-`.github/ISSUE_TEMPLATE/` never count.
+It reads the lock and fetches the kit named by `source` as a bare clone.
+Both comparisons require an eligible release, the kit's highest `vX.Y.Z` tag.
+A pre-release such as `v1.2.0-rc.1` does not qualify. If there is no eligible
+tag, the workflow warns and stops before either comparison. It neither
+opens a notice nor updates or closes an existing one.
+
+The release comparison lists files the release changed (content or
+executable bit), added, dropped, or moved between seed and managed since
+the lock's `ref`. Changes on the kit's default branch that no release
+carries yet do not affect the release comparison. A lock at or past the
+latest release needs no release update. The workflow reads the clone
+with Git and runs no code from it.
+
+The local comparison checks the target's default-branch files and
+executable bits against the kit at the locked ref. It
+reports missing or altered managed files and missing or unexpected entries
+in a clean lock's inventory. Inventory errors belong to the local report.
+The release comparison uses the clean lock's kit manifest for membership.
+For a dirty install that records extra paths, the check verifies presence
+and skill links and flags managed files without a locked baseline. Local
+checks use the dirty install's recorded seeds when available. The release
+comparison and pruning guidance use seed ownership from the locked manifest.
+If a dirty install has no committed manifest, the check reports that release
+changes cannot be checked. It still checks recorded paths and skill links
+and compares managed files with any available locked Git entries.
+The check ignores a workflow change that consists solely of SHA pin bumps
+and accompanying version annotation changes on the same lines in action or
+reusable workflow references. It reports missing seeds or seed paths that
+are not regular files and skips their contents and modes. A release change
+to a seed counts when the kit adds it or moves it between seed and managed.
+With the lock's `issue_forms` set to `own`, paths under
+`.github/ISSUE_TEMPLATE/` are out of both comparisons. If the locked ref is
+unavailable, the notice says local differences could not be checked.
+
+Missing or altered `.claude/skills/<name>` links appear in a separate
+section. An install can recreate a missing link under ordinary directories.
+The installer preserves occupied link paths and skips a parent that is a
+symlink or a file. The notice marks those entries for manual repair.
 
 The check also reads `AGENTS.md`, unless the lock is past the release: when
 it has no *Work tracking* block, as the installer finds one (one start
@@ -2494,18 +2520,46 @@ differs from the release's, whether the release changed the block or
 someone edited it here, it counts too. A kit release without the block's
 markers has no block to check.
 
-When the release is ahead, or the block is missing or differs, the workflow
-opens one issue labelled `needs-operator` listing those files (and
-`AGENTS.md` for the block), and edits that issue on later runs rather than
-opening another; when the copy is current again, it comments and closes the
-issue. Where an install cannot place the block (no `AGENTS.md`, or a
-hand-pasted section, as [The Work tracking
-block](#the-work-tracking-block) lists), the issue stays open until the
-file is fixed by hand. It never updates the files itself: to update, check
-out the release in a clone of the kit (`git checkout vX.Y.Z`), run
-`install.sh` from it and open a pull request with the result, as for the
-first install. The issue is opened with the job token, so it starts no
-workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
+The workflow opens one issue labelled `needs-operator` whenever it finds
+release changes, local differences, a missing or changed block or skill
+link, or an unavailable locked ref. It updates the same issue on later
+runs and closes it once the installation is current and the check reports
+no differences. Where an install cannot place the block (no `AGENTS.md`,
+or a hand-pasted section, as [The Work tracking
+block](#the-work-tracking-block) lists), edit the file by hand first. An
+install would replace ordinary edits to managed files. It refuses an edited
+`.github/scripts/review-local.mjs`, a symlink along an included managed file
+or seed path, a nondirectory parent, or an existing nonregular destination.
+Move the obstruction aside before retrying and preserve any custom seed
+contents. Correct executable-bit differences that persist after
+installation by hand.
+The check expects the bit recorded at the locked ref. The installer makes
+shell scripts executable and other newly copied files non-executable.
+For a restore, check out the locked ref in a clone of the kit. The notice
+offers the release for an update when it descends from the installed ref.
+If the two refs have diverged, compare them before choosing to migrate.
+The installer cannot prune dropped files across diverged history and
+requires exact path spelling matches when it does prune.
+
+Before restoring or updating, save the old lock and review its inventory
+against the files in the repository, whether the lock is clean or dirty.
+Files added only by a dirty install can remain even if they appear in
+neither the preview nor the new lock. From the chosen kit clone, run
+`./install.sh --check /path/to/target-repository` and confirm the expected
+removals appear. If a removal is missing, repair the inventory and preview
+again, or review the file the installer will leave behind.
+Save copies of any custom seeds and local edits before applying previewed
+replacements or removals. The selected kit may manage a path previously
+installed as a seed.
+
+Remove files by hand only after verifying the kit formerly managed them
+and the chosen installation no longer needs them. Remove their obsolete
+kit-owned skill links, and preserve seeds, issue forms the repository owns,
+and custom links. From the same clone, run
+`./install.sh /path/to/target-repository` to apply the changes, then open a
+pull request with the result.
+
+The workflow opens the issue with the job token, so it starts no workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
 read 2026-11-29). Triage reads the issue only after someone with write
 access adds `needs-triage` to vouch for its current text, as for
 [an issue the reviewer files](#issues-the-reviewer-files). Triage clears
@@ -2513,11 +2567,11 @@ access adds `needs-triage` to vouch for its current text, as for
 The update check opens the notice with `needs-operator` because
 installing an update is the operator's job.
 
-Closing the issue by hand while the release is still ahead only lasts until
-the next run, which opens a new one; unset `KIT_UPDATE_CHECK` instead.
-Without a lock (the kit's own repository, for one) the run notes that there
-is nothing to check and stops, and a kit with no release tag ends the run
-with a warning and no issue.
+After you close a notice by hand, the next successful comparison opens a
+new one if the check is still enabled and any reportable differences remain,
+including intentional custom skill links the installer preserves.
+Without a lock (the kit's own repository, for one), the run notes that
+there is nothing to check and stops.
 
 The check fetches the kit anonymously, so the lock's source must be a
 public repository; one the job cannot read ends the run with a warning and

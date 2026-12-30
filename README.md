@@ -51,11 +51,11 @@ and scan commands run on macOS or Linux.
   with Claude Code, OpenCode Go or Codex. Fix findings in private repeat
   rounds and batch fixes before pushing to reduce hosted workflow runs.
   [Local pre-PR guide](docs/setup.md#local-pre-pr-review-and-scan)
-- **An update notice.** A weekly check opens one issue when the kit's
-  latest release has changed files your repository installed from it, or
-  when your `AGENTS.md` lacks the release's *Work tracking* block, and
-  closes it once you are current. It reads the kit as data and runs none of
-  its code.
+- **An update notice.** A weekly check lists release changes, differences
+  from the installed kit ref, altered or missing Claude Code skill links
+  and problems with the *Work tracking* block in one issue. It closes the
+  issue when the check finds no differences. It reads the kit as data.
+  [Update guide](docs/setup.md#updates)
 - **An issue-link check.** A model-free check that fails a pull request
   whose body names no issue it closes and gives no `No issue:` reason,
   while `KIT_ISSUE_LINK_CHECK` is `on`; Dependabot's and Release Please's

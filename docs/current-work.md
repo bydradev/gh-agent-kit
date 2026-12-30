@@ -14,6 +14,13 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Installed kit differences in weekly notices (2026-12-30)
+
+[Issue #232](https://github.com/bydradev/gh-agent-kit/issues/232) adds a
+comparison of the target's committed kit files and Claude Code skill links
+with the locked kit ref. The existing notice separates those differences
+from release changes and marks links that need manual repair.
+
 ### Hosted review and triage reliability (2026-12-28)
 
 [#248](https://github.com/bydradev/gh-agent-kit/issues/248) makes hosted
