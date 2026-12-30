@@ -46,7 +46,7 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
@@ -68,7 +68,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
     fs.writeFileSync(path.join(work, file), content);
     fs.chmodSync(path.join(work, file), mode);
   };
-  write(WORKFLOW, WORKFLOW_TEXT);
+  write(WORKFLOW, workflow);
   write(SKILL, "# Example skill\n");
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
@@ -616,6 +616,46 @@ test("only real workflow SHA pins and their version annotations are ignored", { 
     assert.equal(r.report, report, text);
     assert.equal(r.outputs.state, report ? "behind" : "current");
   }
+});
+
+test("a bump to the second action on a YAML flow line is ignored", { skip: needsBash4 }, (t) => {
+  const first = "actions/first@" + SHA;
+  const second = "actions/second@" + SHA;
+  const workflow = "jobs:\n  example:\n    runs-on: ubuntu-latest\n    steps: [{uses: " + first + "}, {uses: " + second + "}]\n";
+  const kit = kitFixture(t, { workflow });
+  const bumped = workflow.replace(second, "actions/second@" + "b".repeat(40));
+  for (const [text, expected] of [
+    [bumped, ""],
+    [bumped.replace("actions/second", "actions/replacement"), localReport("changed    " + WORKFLOW)],
+  ]) {
+    const r = compare(t, kit, LOCK_AT(kit.second, true), undefined, {
+      edit(target) {
+        fs.writeFileSync(path.join(target, WORKFLOW), text);
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.report, expected);
+  }
+});
+
+test("release changes are separate from incorrect clean lock membership", { skip: needsBash4 }, (t) => {
+  const kit = kitFixture(t);
+  const lock = LOCK_AT(kit.first);
+  lock.paths = lock.paths.filter((p) => p !== "keep.txt" && p !== "s1.md");
+  lock.paths.push("repository.txt");
+  const r = compare(t, kit, lock);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.report, releaseReport(
+    "updated    a.txt",
+    "updated    run.sh",
+    "added      new.txt",
+    "added      s3.md",
+    "removed    gone.txt",
+  ) + localReport(
+    "unlisted   keep.txt (missing from the lock)",
+    "unlisted   s1.md (missing from the lock)",
+    "unexpected repository.txt (listed in the lock but absent from the locked kit)",
+  ));
 });
 
 test("the locked manifest exempts seed content and own forms from local drift", { skip: needsBash4 }, (t) => {

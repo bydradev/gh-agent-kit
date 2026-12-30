@@ -2485,9 +2485,12 @@ files it has reviewed and committed.
 Independently of the release, the check compares the default branch's
 committed files and executable bits with the kit at the locked ref. It
 reports missing or altered managed files and missing or unexpected entries
-in a clean lock's inventory. It ignores a workflow change
-that consists solely of SHA pin bumps and accompanying version annotation
-changes on the same lines in action or reusable workflow references. It reports missing seeds or seed paths that are not regular files and skips
+in a clean lock's inventory. Inventory errors belong to the local report.
+The release comparison uses the clean lock's kit manifest for membership.
+The check ignores a workflow change that consists solely of SHA pin bumps
+and accompanying version annotation changes on the same lines in action or
+reusable workflow references. It reports missing seeds or seed paths that
+are not regular files and skips
 their contents and modes. A release change to a seed counts when the kit
 adds it or moves it between seed and managed. With the lock's `issue_forms`
 set to `own`, paths under `.github/ISSUE_TEMPLATE/` are out of both
