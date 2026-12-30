@@ -1237,6 +1237,206 @@ function evidence(input) {
   return JSON.parse(input.split("\n\n").at(-1));
 }
 
+test("review and scan excerpt oversized committed context without changing the diff", (t) => {
+  const { repo, root, git, commit, run, invocation, invocations } = fixture(t);
+  const filename = "support:fixture.js";
+  const padding = `// ${"x".repeat(97)}\n`.repeat(2_400);
+  const content = "// COMMITTED_FIRST\n// COMMITTED_SECOND\n";
+  writeFileSync(
+    join(repo, filename),
+    padding + "// OMITTED_BEFORE\n" + content + "// OMITTED_AFTER\n",
+  );
+  git("add", "--", filename);
+  git("commit", "-m", "Add oversized supporting file");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+  writeFileSync(join(repo, filename), "// UNCOMMITTED_CONTEXT\n");
+
+  const options = { baseRef, revision, launcher: neutralScript, extraArgs: ["--runner", "codex"] };
+  const fullContext = run("scan", { ...options, context: [filename] });
+  assert.equal(fullContext.status, 3);
+  assert.match(fullContext.stderr, /committed context exceed.*prompt limit/);
+  const baseline = run("review", options);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  const patch = evidence(invocation().input).patch;
+  const previous = join(root, "previous.json");
+  const legacy = JSON.parse(baseline.stdout);
+  assert.equal(Object.hasOwn(legacy.coverage, "contextRanges"), false);
+  writeFileSync(previous, JSON.stringify(legacy));
+
+  const range = { path: filename, start: 2_402, end: 2_403, totalLines: 2_404 };
+  const withContext = {
+    ...options,
+    context: ["caller.js"],
+    extraArgs: [...options.extraArgs, "--context-lines", `${filename}:${range.start}-${range.end}`],
+  };
+  for (const mode of ["review", "scan"]) {
+    const result = run(mode, mode === "review" ? { ...withContext, previous } : withContext);
+    assert.equal(result.status, 0, result.stderr);
+    const { coverage, round } = JSON.parse(result.stdout);
+    assert.equal(round, mode === "review" ? 2 : 1);
+    assert.deepEqual(coverage.contextPaths, ["caller.js", filename]);
+    assert.deepEqual(coverage.contextRanges, [range]);
+    const { input } = invocation();
+    assert.doesNotMatch(input, /OMITTED_BEFORE|OMITTED_AFTER|UNCOMMITTED_CONTEXT/);
+    const supplied = evidence(input);
+    assert.equal(supplied.patch, patch);
+    assert.equal(supplied.context.length, 2);
+    assert.match(
+      supplied.context.find(({ path }) => path === "caller.js").content,
+      /COMMITTED_CALLER/,
+    );
+    assert.deepEqual(
+      supplied.context.find(({ path }) => path === filename),
+      { ...range, content },
+    );
+    if (mode === "scan") writeFileSync(previous, result.stdout);
+  }
+  const repeated = run("scan", { ...withContext, previous });
+  assert.equal(repeated.status, 0, repeated.stderr);
+  const report = JSON.parse(repeated.stdout);
+  assert.equal(report.round, 2);
+  assert.deepEqual(report.coverage.contextRanges, [range]);
+
+  report.coverage.contextRanges[0].totalLines = range.end - 1;
+  writeFileSync(previous, JSON.stringify(report));
+  const rejected = run("scan", { ...withContext, previous });
+  assert.equal(rejected.status, 3);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /previous report/);
+
+  const incomplete = run("review", {
+    ...withContext,
+    response: { ...autoCoverage, limits: [{ reason: "caller", path: filename }] },
+  });
+  assert.equal(incomplete.status, 3);
+  assert.equal(incomplete.stdout, "");
+  assert.match(incomplete.stderr, /incomplete coverage.*support:fixture\.js/);
+
+  const failedScan = run("scan", {
+    ...withContext,
+    response: candidateResponse(),
+    verify: [
+      { index: 0, verdict: "incomplete", reason: "The excerpt omits required caller code." },
+    ],
+  });
+  assert.equal(failedScan.status, 3);
+  assert.equal(failedScan.stdout, "");
+  assert.match(failedScan.stderr, /scan verification lacked evidence/);
+  const calls = invocations();
+  assert.equal(calls.length, 2);
+  const [scan, verifier] = calls.map(({ input }) => evidence(input));
+  assert.deepEqual(verifier.context, scan.context);
+  assert.deepEqual(
+    verifier.context.find(({ path }) => path === filename),
+    { ...range, content },
+  );
+  assert.equal(verifier.candidates[0].title, candidate.title);
+  assert.match(
+    calls[1].input,
+    /inclusive, one-based lines\. Omitted lines are outside those bounds/,
+  );
+  assert.match(calls[1].input, /Use incomplete when omitted context/);
+  assert.doesNotMatch(calls[1].input, /OMITTED_BEFORE|OMITTED_AFTER|UNCOMMITTED_CONTEXT/);
+});
+
+test("line-range context budgets selected text and rejects invalid selections", (t) => {
+  const { repo, git, commit, run, invocation, invoked } = fixture(t);
+  git("config", "core.autocrlf", "false");
+  const invalidLineEndings = {
+    "bare-cr.txt": "\r",
+    "line-separator.txt": "\u2028",
+    "paragraph-separator.txt": "\u2029",
+  };
+  for (const [filename, separator] of Object.entries(invalidLineEndings)) {
+    writeFileSync(join(repo, filename), `valid line\nomitted line${separator}unexpected line\n`);
+  }
+  const largeLine = "x".repeat(145 * 1024) + "\n";
+  const selected = ["second.txt", "first.txt"].map((path) => ({
+    path,
+    start: 2,
+    end: 2,
+    totalLines: 2,
+    content: `small second line from ${path}\n`,
+  }));
+  for (const { path, content } of selected) {
+    writeFileSync(join(repo, path), largeLine + content);
+  }
+  writeFileSync(join(repo, "huge.txt"), largeLine.repeat(2));
+  writeFileSync(join(repo, "binary.txt"), Buffer.from("text line\n\0binary line\n"));
+  symlinkSync("caller.js", join(repo, "link.txt"));
+  git(
+    "add",
+    "--",
+    "first.txt",
+    "second.txt",
+    "huge.txt",
+    "binary.txt",
+    "link.txt",
+    ...Object.keys(invalidLineEndings),
+  );
+  git("commit", "-m", "Add context fixtures");
+  const baseRef = git("rev-parse", "HEAD");
+  const revision = commit(3);
+
+  const blobBytes = selected.reduce(
+    (sum, { path }) => sum + readFileSync(join(repo, path)).length,
+    0,
+  );
+  assert.ok(blobBytes > 256 * 1024);
+  const budgeted = run("review", {
+    baseRef,
+    revision,
+    extraArgs: selected.flatMap(({ path }) => ["--context-lines", `${path}:2-2`]),
+  });
+  assert.equal(budgeted.status, 0, budgeted.stderr);
+  assert.deepEqual(evidence(invocation().input).context, selected);
+  assert.deepEqual(
+    JSON.parse(budgeted.stdout).coverage.contextPaths,
+    selected.map(({ path }) => path),
+  );
+
+  const cases = [
+    { ranges: ["caller.js"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:0-1"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:01-1"], diagnostic: /requires <path>:<start>-<end>/ },
+    { ranges: ["caller.js:2-1"], diagnostic: /ordered range of positive line numbers/ },
+    // A trailing newline does not add another line.
+    { ranges: ["caller.js:1-2"], diagnostic: /range exceeds the file's line count/ },
+    { ranges: ["caller.js:1-9007199254740992"], diagnostic: /positive line numbers/ },
+    { ranges: ["./caller.js:1-1"], diagnostic: /repository-relative file path/ },
+    { ranges: ["first.txt:1-1", "first.txt:2-2"], diagnostic: /duplicate context/ },
+    { ranges: ["caller.js:1-1"], context: ["caller.js"], diagnostic: /duplicate context/ },
+    { ranges: ["link.txt:1-1"], diagnostic: /regular file/ },
+    // Reject nontext even when it falls outside the range.
+    { ranges: ["binary.txt:1-1"], diagnostic: /plain text/ },
+    ...Object.keys(invalidLineEndings).map((filename) => ({
+      ranges: [`${filename}:1-1`],
+      diagnostic: /requires LF or CRLF line endings/,
+    })),
+    { ranges: ["huge.txt:2-2"], diagnostic: /git cat-file.*local limits/ },
+    { ranges: ["first.txt:1-1", "second.txt:1-1"], diagnostic: /context exceeds the input limit/ },
+    {
+      ranges: Array.from({ length: 32 }, (_, i) => `file-${i}:1-1`),
+      context: ["caller.js"],
+      diagnostic: /too many/i,
+    },
+  ];
+  for (const { ranges, context, diagnostic } of cases) {
+    const result = run("review", {
+      baseRef,
+      revision,
+      context,
+      extraArgs: ranges.flatMap((range) => ["--context-lines", range]),
+    });
+    const description = JSON.stringify({ ranges, context });
+    assert.equal(result.status, 3, description);
+    assert.equal(result.stdout, "", description);
+    assert.match(result.stderr, diagnostic, description);
+    assert.equal(invoked(), false, description);
+  }
+});
+
 test("large committed changes partition by complete file patch and require supplemental review", (t) => {
   const { repo, git, run, invocations } = fixture(t);
   const names = ["first.js", "second.js", "third.js"];
@@ -1913,6 +2113,80 @@ test("partial coverage records limits naming omitted changed paths only", (t) =>
   const malformed = run("review", { revision, response: { ...response, reviewedPaths: [] } });
   assert.equal(malformed.status, 3);
   assert.equal(malformed.stdout, "");
+});
+
+test("partial review and scan retain findings when an omitted changed path is excerpted", (t) => {
+  const { repo, root, git, commit, run, invocation, invocations } = fixture(t);
+  git("config", "core.autocrlf", "false");
+  const filename = "large.js";
+  const baseExcerpt = "// STALE_BASE_LINE\r\n// STALE_BASE_EOF";
+  const content = "// REVIEWED_HEAD_LINE\r\n// REVIEWED_HEAD_EOF";
+  writeFileSync(join(repo, filename), "// " + "a".repeat(140_000) + "\n" + baseExcerpt);
+  git("add", "--", filename);
+  git("commit", "-m", "Add supporting file in base");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, filename), "// " + "b".repeat(140_000) + "\n" + content);
+  git("add", "--", filename);
+  git("commit", "-m", "Replace a large line in the supporting file");
+  const revision = commit(3);
+
+  const limit = { reason: "caller", path: filename };
+  const response = { ...autoCoverage, limits: [limit], findings: [candidate] };
+  const options = { baseRef, revision, response };
+  const excerpt = { ...options, extraArgs: ["--context-lines", `${filename}:2-3`] };
+  const first = run("review", excerpt);
+  assert.equal(first.status, 4, first.stderr);
+  const report = JSON.parse(first.stdout);
+  const range = { path: filename, start: 2, end: 3, totalLines: 3 };
+  const limits = [{ ...limit, partition: 1 }];
+  assert.deepEqual(report.coverage.contextRanges, [range]);
+  assert.deepEqual(report.limits, limits);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].title, candidate.title);
+  const { input } = invocation();
+  assert.doesNotMatch(input, /STALE_BASE_LINE|STALE_BASE_EOF/);
+  const supplied = evidence(input);
+  assert.deepEqual(supplied.omittedChangedPaths, [filename]);
+  assert.deepEqual(supplied.context, [{ ...range, content }]);
+
+  const previous = join(root, "previous.json");
+  writeFileSync(previous, first.stdout);
+  const id = report.findings[0].id;
+  const followUp = run("review", {
+    ...excerpt,
+    previous,
+    response: {
+      ...response,
+      findings: [{ ...candidate, previousId: id }],
+      dispositions: [{ id, status: "remaining", reason: "The fixture finding still applies." }],
+    },
+  });
+  assert.equal(followUp.status, 4, followUp.stderr);
+  const nextReport = JSON.parse(followUp.stdout);
+  assert.equal(nextReport.round, 2);
+  assert.deepEqual(nextReport.limits, limits);
+  assert.deepEqual(nextReport.findings, report.findings);
+
+  const scan = run("scan", { ...excerpt, verify: [{ index: 0, verdict: "keep" }] });
+  assert.equal(scan.status, 4, scan.stderr);
+  const scanReport = JSON.parse(scan.stdout);
+  assert.equal(scanReport.verdict, "partial");
+  assert.deepEqual(scanReport.limits, limits);
+  assert.deepEqual(scanReport.coverage.contextRanges, [range]);
+  assert.equal(scanReport.findings[0]?.title, candidate.title);
+  const scanCalls = invocations();
+  assert.equal(scanCalls.length, 2);
+  assert.deepEqual(scanReport.findings, evidence(scanCalls[1].input).candidates);
+
+  for (const contextOptions of [
+    { context: [filename] },
+    { extraArgs: ["--context-lines", `${filename}:1-3`] },
+  ]) {
+    const completeContext = run("review", { ...options, ...contextOptions });
+    assert.equal(completeContext.status, 3);
+    assert.equal(completeContext.stdout, "");
+    assert.match(completeContext.stderr, /incomplete coverage.*large\.js/);
+  }
 });
 
 test("scoped base guidance applies when a prior finding path drops out of the diff", (t) => {

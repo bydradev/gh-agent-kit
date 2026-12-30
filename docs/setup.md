@@ -913,11 +913,32 @@ runs. Count only hosted review rounds toward the three-round escalation
 rule in [the issue workflow](../.agents/skills/github-issue-e2e/SKILL.md#5-handle-review-findings).
 Remove the private reports and launcher when finished.
 
-Add `--context <repo-relative-path>` for each supporting file the
-reviewer needs, such as an unchanged caller, test or configuration
-file. The command reads these files from the reviewed head and lists
-them in the report. If essential context is missing, the run is
-incomplete. Files added with `--context` are head evidence only.
+Add `--context <repo-relative-path>` for a whole supporting file, such
+as an unchanged caller, test or configuration file. Use
+`--context-lines <repo-relative-path>:<start>-<end>` to supply only a
+specific excerpt, for example `--context-lines src/caller.js:45-90`.
+Line numbers are inclusive and one-based, with positive decimal numbers
+and no leading zeros. Excerpts preserve LF and CRLF endings and any final
+unterminated line. Bare carriage returns and Unicode line or paragraph
+separators cause excerpt validation to fail. Each path can appear once,
+with up to 32 supporting files in total. Both options read regular UTF-8
+text files from the reviewed head, subject to the 256 KiB Git read limit
+per file. Only the selected bytes count toward the context input limit,
+and the entire prompt still has to fit its own budget.
+
+The report lists all supporting files in `coverage.contextPaths`.
+When excerpts are supplied, `coverage.contextRanges` gives each
+excerpt's path, first and last line numbers and total line count.
+The reviewer treats the excerpt as evidence for the selected lines.
+If omitted lines contain essential evidence, the run is incomplete
+(exit 3). In a partitioned run, an essential gap outside the current
+partition in a changed file supplied only as an excerpt is recorded as
+a limit in the partial report (exit 4) once any applicable scan
+verification completes. The limit requires supplemental review.
+A range spanning every line counts as whole-file context. Both options
+add head evidence alongside the committed patch. Repeat the applicable
+context options on follow-up runs and check the line numbers against the
+new head.
 
 Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows
@@ -944,7 +965,8 @@ added in one commit and removed in a later one.
 When the scan finds candidates, the selected runner starts a fresh
 verification session with the same committed evidence. Inspect the
 retained findings and the reasons for exclusions. Incomplete verification
-blocks the scan.
+blocks the scan with exit 3, including when the verifier needs missing
+evidence from another partition.
 
 #### Supplemental coverage
 
@@ -979,8 +1001,8 @@ For exit 4, use the report's base and head commits for all remaining work.
 
 #### Data and access
 
-The command supplies the committed patch, selected supporting files,
-applicable base guidance, including the full applicable base
+The command supplies the committed patch, selected supporting files or
+excerpts, applicable base guidance, including the full applicable base
 `AGENTS.md` files, and earlier findings to the selected runner.
 Review also sends commit messages and trailers in the selected range.
 The patch can contain removed material. Review these inputs for sensitive
