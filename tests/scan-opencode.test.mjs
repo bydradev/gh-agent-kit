@@ -1233,8 +1233,11 @@ progress_cli() {
   n=$(cat served 2>/dev/null || echo 0)
   [ ! -f "state-$n" ] || cp "state-$n" "$progress_events"
   {
-    # Keep the sixth write open long enough for the poll to read the old count.
-    if [ "$n" -eq 5 ]; then sleep 0.35; fi
+    if [ "$n" -eq 5 ]; then
+      # Check what a reader sees even if the poll misses the pause.
+      cat served > observed-during-write
+      sleep 0.35
+    fi
     echo $((n + 1))
   } > served.new
   mv -f served.new served
@@ -1264,6 +1267,7 @@ progress_stop
     ["retry", "unknown", "3"],
     ["retry", "1", "3"],
   ]);
+  assert.equal(fs.readFileSync(path.join(dir, "observed-during-write"), "utf8"), "5\n");
 });
 
 test("security-scan.yml, Run the scan on OpenCode: the progress lines show a live run's steps and a stalled one's growing gap", (t) => {
