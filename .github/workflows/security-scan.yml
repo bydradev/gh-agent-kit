@@ -2023,7 +2023,12 @@ jobs:
                   if [ "$attempt" != unknown ] && [ "$attempt" -gt "$attempt_max" ]; then attempt_max=$attempt; fi
                 else
                   polled=$(progress_steps) || polled=""
-                  case $polled in '' | *[!0-9]*) ;; *)
+                  case $polled in
+                    # Only OpenAI explicitly publishes a zero-turn count.
+                    # It is not a completed turn.
+                    0) if [ "$progress_source" = openai ]; then turns=0; fi ;;
+                    '' | *[!0-9]*) ;;
+                    *)
                     turns=$polled
                     moved=no
                     if [ "$turns" != "$last_seen" ]; then

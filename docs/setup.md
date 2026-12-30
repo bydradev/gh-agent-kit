@@ -1620,10 +1620,13 @@ progress: phase=scan source=opencode wrapper=running elapsed=600s total=600s tur
   not seen.
 - Hosted Claude Code streams held output for the watchdog, counting
   completed top-level API messages (`message_stop`). The local Claude Code
-  command still reads one final JSON result. OpenAI counts completed Responses API turns. For both,
-  `since_event` and `model_progress` follow that count and the three `cli_`
-  fields are `unknown`. On OpenAI, wrapper state, retries and wait time are
-  `unknown` because the runner handles provider retries internally.
+  command still reads one final JSON result. OpenAI counts completed
+  Responses API turns. Before the first completion, `turns` is `unknown`
+  on Claude Code and `0` once OpenAI publishes its counter. For both,
+  `since_event` and `model_progress` stay `unknown` until a completion
+  and then follow the count. The three `cli_` fields are `unknown`.
+  On OpenAI, wrapper state, retries and wait time are `unknown` because
+  the runner handles provider retries internally.
 - When the event file cannot be read, `turns`, `since_event`,
   `model_progress`, `cli_state` and `cli_attempt` read `unknown`;
   `cli_attempt_max` keeps the highest attempt seen at an earlier line, or

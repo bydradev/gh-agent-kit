@@ -1258,6 +1258,51 @@ const CLAUDE_PROGRESS =
   /^progress: phase=(scan|verification) source=claude-code wrapper=(running|waiting) elapsed=\d+s total=\d+s turns=unknown since_event=unknown model_progress=unknown retries=\d+ retry_wait=\d+s cli_state=unknown cli_attempt=unknown cli_attempt_max=unknown$/;
 const fieldsOf = (line) => Object.fromEntries(line.slice("progress: ".length).split(" ").map((f) => f.split("=")));
 
+for (const source of ["claude-code", "openai"]) {
+  for (const phase of ["scan", "verification"]) {
+    test(`${source} ${phase}: progress waits for a completed model turn`, (t) => {
+      const r = runner(t);
+      progressReporter(r.temp);
+      const eventFile = path.join(r.temp, "model-events");
+      fs.writeFileSync(eventFile, source === "openai" ? "0\n" : '{"type":"result","num_turns":2}\n');
+      const result = r.run(`
+. "$RUNNER_TEMP/progress-reporter.sh"
+progress_source="$FIXTURE_SOURCE"
+trap progress_stop EXIT
+progress_start > "$RUNNER_TEMP/observed"
+for _ in {1..100}; do
+  [ ! -s "$RUNNER_TEMP/observed" ] || break
+  sleep 0.05
+done
+[ -s "$RUNNER_TEMP/observed" ]
+printf '%s\\n' "$COMPLETED_EVENT" > "$progress_events.tmp"
+mv -- "$progress_events.tmp" "$progress_events"
+for _ in {1..100}; do
+  if grep -q 'turns=1 since_event=0s model_progress=yes' "$RUNNER_TEMP/observed"; then break; fi
+  sleep 0.05
+done
+progress_stop
+cat "$RUNNER_TEMP/observed"
+`, {
+        PROGRESS_PHASE: phase,
+        FIXTURE_SOURCE: source,
+        progress_events: eventFile,
+        AGENT_KIT_PROGRESS_INTERVAL: "1",
+        COMPLETED_EVENT: source === "openai" ? "1" : '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}',
+      });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const fields = result.stdout.trim().split("\n").filter((line) => line.startsWith("progress: ")).map(fieldsOf);
+      assert.ok(fields.length >= 2, result.stdout);
+      assert.equal(fields[0].phase, phase);
+      assert.equal(fields[0].source, source);
+      assert.equal(fields[0].turns, source === "openai" ? "0" : "unknown");
+      assert.equal(fields[0].since_event, "unknown");
+      assert.equal(fields[0].model_progress, "unknown");
+      assert.ok(fields.some((line) => line.turns === "1" && line.since_event === "0s" && line.model_progress === "yes"), result.stdout);
+    });
+  }
+}
+
 // A Claude Code run step with the CLI a stub that answers each call in
 // turn, `delay` seconds late, and the step's sleep a stub that waits each
 // wait out for `wait` seconds ("fail": fails at once); a line each
