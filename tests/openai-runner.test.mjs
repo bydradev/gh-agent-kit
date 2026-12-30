@@ -1131,8 +1131,11 @@ test("a pending OpenAI retry counts once after its response body completes", { t
   const { env, scan } = await fixture(t);
   const [first, second, ...rest] = [...scanReads(scan), answer()];
   const readingBody = Promise.withResolvers();
+  const releaseFirstChunk = Promise.withResolvers();
+  const readingRemainder = Promise.withResolvers();
   const releaseBody = Promise.withResolvers();
   const payload = new Uint8Array(await second.arrayBuffer());
+  const midpoint = Math.floor(payload.length / 2);
   const turns = [];
   const backoffs = [];
   let calls = 0;
@@ -1145,11 +1148,19 @@ test("a pending OpenAI retry counts once after its response body completes", { t
       if (calls === 1) return first;
       if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
       if (calls === 3) {
+        let firstChunk = true;
         return new Response(new ReadableStream({
           async pull(controller) {
-            readingBody.resolve();
+            if (firstChunk) {
+              firstChunk = false;
+              readingBody.resolve();
+              await releaseFirstChunk.promise;
+              controller.enqueue(payload.slice(0, midpoint));
+              return;
+            }
+            readingRemainder.resolve();
             await releaseBody.promise;
-            controller.enqueue(payload);
+            controller.enqueue(payload.slice(midpoint));
             controller.close();
           },
         }, { highWaterMark: 0 }), { status: second.status, headers: second.headers });
@@ -1162,7 +1173,11 @@ test("a pending OpenAI retry counts once after its response body completes", { t
     assert.equal(calls, 3);
     assert.deepEqual(backoffs, [[1000, 1]]);
     assert.deepEqual(turns, [1]);
+    releaseFirstChunk.resolve();
+    await Promise.race([readingRemainder.promise, run]);
+    assert.deepEqual(turns, [1]);
   } finally {
+    releaseFirstChunk.resolve();
     releaseBody.resolve();
   }
   assert.deepEqual((await run).structured_output, scanResult);

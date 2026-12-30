@@ -318,6 +318,7 @@ async function main() {
     return;
   } else if (behavior === "restart-progress") {
     finish(1);
+    if (provider === "opencode" && attempt === 0) json({ type: "retry", attempt: 4 });
     await waitForMarker(FIXTURE_STALE_SAMPLE + ".reported-" + attempt);
     if (attempt === 0) {
       await waitForMarker(FIXTURE_STALE_SAMPLE + ".watched");
@@ -453,9 +454,14 @@ main().catch(() => { process.exitCode = 1; });
       if (behavior === "restart-progress") {
         const restartAt = stdout.search(restart);
         const attempt = restartAt === -1 ? 0 : 1;
-        if (/^progress: .* turns=1 /m.test(stdout.slice(Math.max(restartAt, 0)))) {
-          fs.writeFileSync(staleSample + ".reported-" + attempt, "");
+        const stage = stdout.slice(Math.max(restartAt, 0));
+        let sampled = /^progress: .* turns=1 /m;
+        if (provider === "opencode") {
+          sampled = attempt === 0
+            ? /^progress: .* turns=1 .* cli_state=retry cli_attempt=4 cli_attempt_max=4$/m
+            : /^progress: .* turns=1 .* cli_state=busy cli_attempt=0 /m;
         }
+        if (sampled.test(stage)) fs.writeFileSync(staleSample + ".reported-" + attempt, "");
       }
     });
     child.stderr.on("data", (chunk) => {
@@ -714,6 +720,19 @@ for (const provider of ["claude", "openai"]) {
     );
   });
 }
+
+test("OpenCode keeps its peak CLI retry count after a fresh watchdog session", async (t) => {
+  const r = await run(t, "opencode", "restart-progress");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 2);
+  assert.match(r.stdout, restart);
+  const restartAt = r.stdout.search(restart);
+  assert.match(r.stdout.slice(0, restartAt), /cli_state=retry cli_attempt=4 cli_attempt_max=4$/m);
+  assert.match(
+    r.stdout.slice(restartAt),
+    /^progress: .* turns=1 .* cli_state=busy cli_attempt=0 cli_attempt_max=4$/m,
+  );
+});
 
 test("an older trusted OpenAI runner can complete without a turn counter", async (t) => {
   const r = await run(t, "openai", "legacy");

@@ -1955,14 +1955,18 @@ jobs:
             if [ "$remaining" -lt "$required" ]; then
               watch_fail "Security scan model pass stalled with too little time to restart (limit=${stall_seconds}s, remaining=${remaining}s, required=${required}s); cause: time budget"
             fi
-            # Callers already removed the stopped session's events. Join
-            # its reporter before starting a fresh count for the next one.
-            progress_stop
+            # OpenCode identifies new streams by their events. Keep its
+            # phase-wide CLI retry peak across fresh sessions. The other
+            # reporters need a reset because they see only turn counts.
+            if [ "$progress_source" = opencode ]; then
+              : > "$RUNNER_TEMP/opencode-stderr"
+            else
+              progress_stop
+            fi
             watch_restarts=$((watch_restarts + 1))
-            if [ "$progress_source" = opencode ]; then : > "$RUNNER_TEMP/opencode-stderr"; fi
             echo "::warning::Restarting stalled security scan model pass (restart=$watch_restarts, limit=${stall_seconds}s, remaining=${remaining}s)"
             watch_step_at=0
-            progress_start
+            if [ "$progress_source" != opencode ]; then progress_start; fi
           }
           # OpenCode: its state in the run's event stream, as "idle 0",
           # "busy 0" or "retry <attempt>"; any other state is "unknown".
