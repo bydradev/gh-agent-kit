@@ -2460,12 +2460,14 @@ reader, not the installer). That needs the lock's ref in the history of the
 clone's commit (a full clone, or that commit fetched); from a shallow clone,
 or with a ref that is not an ancestor, nothing is removed and the installer
 says so. A target that keeps its own issue forms loses none of them this
-way. The lock is rewritten only when the ref, the path list or
-`issue_forms` changes.
+way. A clean install keeps an existing clean lock when the ref, path list
+and `issue_forms` match. A dirty install rewrites the lock, and reinstalling
+from a clean clone clears an existing dirty flag even if those values match.
 
-The installer refuses to write through a symlink anywhere on a managed path,
-and replaces a file by writing a new one and renaming it over the old, so a
-hard link to the old file elsewhere keeps its content.
+The installer checks every included managed file and seed before copying
+anything. It refuses symlinks anywhere along their paths and directories
+at file destinations. It replaces files by renaming a new file over the
+old one, so a hard link to the old file elsewhere keeps its content.
 
 ## Updates
 
@@ -2526,9 +2528,10 @@ no differences. Where an install cannot place the block (no `AGENTS.md`,
 or a hand-pasted section, as [The Work tracking
 block](#the-work-tracking-block) lists), edit the file by hand first. An
 install would replace ordinary edits to managed files. It refuses an edited
-`.github/scripts/review-local.mjs` or an obstructing symlink or directory on
-a managed path. Move the obstruction aside before retrying. Correct
-executable-bit differences that persist after installation by hand.
+`.github/scripts/review-local.mjs` or a symlink or directory that obstructs
+an included managed file or seed. Move the obstruction aside before
+retrying and preserve any custom seed contents. Correct executable-bit
+differences that persist after installation by hand.
 The check expects the bit recorded at the locked ref. The installer makes
 shell scripts executable and other newly copied files non-executable.
 For a restore, check out the locked ref in a clone of the kit. The notice
@@ -2540,7 +2543,8 @@ requires exact path spelling matches when it does prune.
 Before restoring or updating a dirty installation, save and review the old
 lock's inventory against the files in the repository. Files added only by
 the dirty installation can remain even if they appear in neither the
-installer preview nor the new lock. Run `install.sh --check` to preview.
+installer preview nor the new lock. From the chosen kit clone, run
+`./install.sh --check /path/to/target-repository` to preview the changes.
 Save copies of any custom seeds and local edits before applying previewed
 replacements or removals. The selected kit may manage a path previously
 installed as a seed. If the old inventory is incomplete, repair it before
@@ -2549,8 +2553,9 @@ updating or review the files the installer will leave behind.
 Remove files by hand only after verifying the kit formerly managed them
 and the chosen installation no longer needs them. Remove their obsolete
 kit-owned skill links, and preserve seeds, issue forms the repository owns,
-and custom links. Run `install.sh` to apply the changes, then open a pull
-request with the result.
+and custom links. From the same clone, run
+`./install.sh /path/to/target-repository` to apply the changes, then open a
+pull request with the result.
 
 The workflow opens the issue with the job token, so it starts no workflow ([GitHub's `GITHUB_TOKEN` documentation](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
 read 2026-11-29). Triage reads the issue only after someone with write
