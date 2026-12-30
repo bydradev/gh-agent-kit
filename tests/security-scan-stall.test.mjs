@@ -79,6 +79,7 @@ async function run(
   const clock = path.join(dir, "clock");
   const tracked = path.join(dir, "attempts");
   const serverPid = path.join(dir, "server-pid");
+  const cleanupReady = path.join(dir, "cleanup-ready");
   const result = path.join(temp, "result.json");
   fs.mkdirSync(bin);
   const check = path.join(root, "tests/fixtures/name-list-check.mjs");
@@ -106,6 +107,30 @@ printf '%s\\n' '{"data":[{"providerID":"opencode-go","modelID":"deepseek-v4.1-fl
 `,
     { mode: 0o755 },
   );
+  if (behavior === "cancel-cleanup") {
+    const pgrep = spawnSync("bash", ["-c", "command -v pgrep"], { encoding: "utf8" }).stdout.trim();
+    // Pause the monitor's second tree lookup after it has stopped the CLI
+    // and the step shell has returned from waiting for that process.
+    fs.writeFileSync(
+      path.join(bin, "pgrep"),
+      `#!/bin/bash
+pidfile="$RUNNER_TEMP/progress-scan-watch.pid"
+if [ "$1" = -P ] && read -r model 2>/dev/null < "$pidfile" &&
+  [ "$2" = "$model" ] && ! kill -0 "$model" 2>/dev/null; then
+  for _ in {1..40}; do
+    [ ! -f "$RUNNER_TEMP/progress-scan-watch.done" ] || break
+    sleep 0.05
+  done
+  if [ -f "$RUNNER_TEMP/progress-scan-watch.done" ]; then
+    : > "$FIXTURE_CLEANUP_READY"
+    sleep 1
+  fi
+fi
+exec "${pgrep}" "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
   const schema = path.join(temp, verification ? "verify-schema.json" : "scan-schema.json");
   fs.writeFileSync(schema, JSON.stringify(verification ? verifySchema : {}));
   const input = path.join(temp, "scan-input");
@@ -156,7 +181,7 @@ async function main() {
   const previousServer = attempts.at(-1)?.modelServerPid;
   const previousServerGone = previousServer ? processGone(previousServer) : undefined;
   let modelServerPid;
-  if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || (["restart", "stopped"].includes(behavior) && attempt === 0))) {
+  if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || behavior === "cancel-cleanup" || (["restart", "stopped"].includes(behavior) && attempt === 0))) {
     // OpenCode v2 starts its standalone server detached. This child
     // deliberately outlives ordinary CLI termination unless cleaned up.
     const server = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
@@ -180,9 +205,12 @@ async function main() {
     return;
   } else if (behavior === "backoff") {
     fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), "10040 10100\\n");
-    tick(80);
-    await delay(1500);
     finish(1);
+    tick(40);
+    await delay(1500);
+    tick(65);
+    await delay(1500);
+    finish(2);
   } else if (behavior === "stopped" && attempt === 0) {
     process.kill(process.pid, "SIGSTOP");
     await delay(30000);
@@ -245,6 +273,7 @@ main().catch(() => { process.exitCode = 1; });
     FIXTURE_CLOCK: clock,
     FIXTURE_ATTEMPTS: tracked,
     FIXTURE_SERVER: serverPid,
+    FIXTURE_CLEANUP_READY: cleanupReady,
     RUNNER_TEMP: temp,
     SCAN_INPUT: input,
     CANDIDATES: verification ? "1" : "",
@@ -306,6 +335,14 @@ main().catch(() => { process.exitCode = 1; });
         assert.ok(stopped, "the fixture CLI did not stop before advancing the stall clock");
         fs.writeFileSync(clock, "10061\n");
       }
+      if (behavior === "cancel-cleanup") {
+        for (let poll = 0; poll < 180 && !fs.existsSync(cleanupReady); poll++) await delay(50);
+        assert.ok(
+          fs.existsSync(cleanupReady),
+          "the OpenCode monitor did not reach its detached cleanup",
+        );
+        child.kill("SIGINT");
+      }
       if (behavior === "cancel") {
         for (let poll = 0; poll < 120 && attempts().length === 0; poll++) await delay(50);
         assert.equal(attempts().length, 1, "the OpenAI fixture did not start");
@@ -351,6 +388,7 @@ main().catch(() => { process.exitCode = 1; });
       assert.equal(printed.status, 0, printed.stdout + printed.stderr);
       assert.doesNotMatch(printed.stdout + printed.stderr, privateText);
     }
+    const resultText = fs.existsSync(result) ? fs.readFileSync(result, "utf8").trim() : "";
     return {
       log: printed?.stdout,
       status,
@@ -358,7 +396,7 @@ main().catch(() => { process.exitCode = 1; });
       stderr,
       recorded,
       clock: Number(fs.readFileSync(clock, "utf8")),
-      result: fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, "utf8")) : undefined,
+      result: resultText === "" ? undefined : JSON.parse(resultText),
     };
   } finally {
     if (!reaped) {
@@ -572,4 +610,13 @@ test("OpenCode verifies the original candidate after restarting a stalled pass",
   assert.equal(r.recorded.length, 2);
   assert.match(r.stdout, restart);
   assert.deepEqual(r.result.structured_output, verified);
+});
+
+test("cancelling during watchdog teardown lets it reap the detached OpenCode server", async (t) => {
+  const r = await run(t, "opencode", "cancel-cleanup");
+  assert.equal(r.status, 130, r.stdout + r.stderr);
+  assert.equal(r.recorded.length, 1);
+  assert.ok(r.recorded[0].modelServerPid);
+  assert.match(r.stdout, /cause: runner shutdown or cancel/);
+  assert.equal(r.result, undefined);
 });

@@ -1843,6 +1843,9 @@ jobs:
                 watch_sample
                 break
               fi
+              # A completed turn and the following backoff can arrive in
+              # one poll. Apply the backoff credit after updating the turn.
+              watch_sample
               if [ "$progress_source" = openai ] && [ "$credited" = false ] &&
                 { read -r backoff_from backoff_until < "$progress_events.backoff"; } 2>/dev/null &&
                 [[ $backoff_from =~ ^[0-9]{1,12}$ && $backoff_until =~ ^[0-9]{1,12}$ ]]; then
@@ -1852,7 +1855,6 @@ jobs:
                   credited=true
                 fi
               fi
-              watch_sample
               if [ "$now" -ge "$watch_stop_at" ]; then
                 watch_outcome=budget
               elif [ "$((now - watch_step_at))" -ge "$stall_seconds" ]; then
@@ -2039,7 +2041,9 @@ jobs:
           # The loop stopped and waited for; nothing when it is not running.
           progress_stop() {
             if [ -n "$watchdog" ]; then
-              kill "$watchdog" 2>/dev/null || true
+              # The monitor may be finishing its bounded sweep of detached
+              # children after the CLI already exited. Let it finish.
+              : > "$watch_files.done"
               wait "$watchdog" 2>/dev/null || true
               watchdog=""
             fi
