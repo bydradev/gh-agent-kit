@@ -117,6 +117,7 @@ test("the stall setting clamps only its default to the job limit", (t) => {
   for (const [env, expected] of [
     [{ TIMEOUT: "9" }, "9"],
     [{ TIMEOUT: "9", STALL: "9" }, "9"],
+    [{ STALL: "1" }, "1"],
     [{ TIMEOUT: "20", STALL: "4" }, "4"],
     [{ TIMEOUT: "60", STALL: "31" }, "31"],
   ]) {

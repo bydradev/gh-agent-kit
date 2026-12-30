@@ -1075,31 +1075,56 @@ test("maps public workflow failure statuses and suppresses native child exceptio
   );
 });
 
-for (const existing of [false, true]) {
-  test("scan progress rejects overlapping runner temp with " + (existing ? "an existing" : "no") + " counter", async (t) => {
-    const { env, workspace, temp } = await fixture(t);
-    const nested = path.join(workspace, "nested");
-    await fs.rename(temp, nested);
-    const counter = path.join(nested, "openai-completed-turns");
-    if (existing) await fs.writeFile(counter, "preserved\n");
-    const before = (await fs.readdir(nested)).sort();
-    let requests = 0;
-    await assert.rejects(
-      runOpenAI("scan", { ...env, RUNNER_TEMP: nested, SCAN_INPUT: path.join(nested, "scan-input"), RESULT: path.join(nested, "result.json") }, {
-        reportScanProgress: true,
-        fetchImpl: () => {
-          requests++;
-          return answer();
-        },
-      }),
-      { message: "other" },
-    );
-    assert.equal(requests, 0);
-    if (existing) assert.equal(await fs.readFile(counter, "utf8"), "preserved\n");
-    else await assert.rejects(fs.stat(counter), { code: "ENOENT" });
-    await assert.rejects(fs.stat(counter + ".backoff"), { code: "ENOENT" });
-    assert.deepEqual((await fs.readdir(nested)).sort(), before);
-  });
+for (const aliasOf of ["neither", "runner temp", "checkout"]) {
+  for (const existing of [false, true]) {
+    const files = existing ? "existing progress files" : "fresh progress files";
+    test(`scan progress rejects overlapping runner temp (${aliasOf} aliased, ${files})`, async (t) => {
+      const { env, workspace, temp } = await fixture(t);
+      const nested = path.join(workspace, "nested");
+      await fs.rename(temp, nested);
+      const alias = path.join(path.dirname(workspace), "alias");
+      let checkout = workspace;
+      let runnerTemp = nested;
+      if (aliasOf === "runner temp") {
+        await fs.symlink(workspace, alias, "dir");
+        runnerTemp = path.join(alias, "nested");
+      } else if (aliasOf === "checkout") {
+        await fs.symlink(path.dirname(workspace), alias, "dir");
+        checkout = path.join(alias, path.basename(workspace));
+      }
+      const progress = [
+        [path.join(nested, "openai-completed-turns"), "preserved counter\n"],
+        [path.join(nested, "openai-completed-turns.backoff"), "preserved backoff\n"],
+      ];
+      if (existing) {
+        for (const [file, contents] of progress) await fs.writeFile(file, contents);
+      }
+      const before = (await fs.readdir(nested)).sort();
+      let requests = 0;
+      await assert.rejects(
+        runOpenAI("scan", {
+          ...env,
+          GITHUB_WORKSPACE: checkout,
+          RUNNER_TEMP: runnerTemp,
+          SCAN_INPUT: path.join(runnerTemp, "scan-input"),
+          RESULT: path.join(runnerTemp, "result.json"),
+        }, {
+          reportScanProgress: true,
+          fetchImpl: () => {
+            requests++;
+            return answer();
+          },
+        }),
+        { message: "other" },
+      );
+      assert.equal(requests, 0);
+      for (const [file, contents] of progress) {
+        if (existing) assert.equal(await fs.readFile(file, "utf8"), contents);
+        else await assert.rejects(fs.stat(file), { code: "ENOENT" });
+      }
+      assert.deepEqual((await fs.readdir(nested)).sort(), before);
+    });
+  }
 }
 
 test("a pending OpenAI retry counts once after its response body completes", { timeout: 5000 }, async (t) => {
