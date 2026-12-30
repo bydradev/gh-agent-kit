@@ -1092,7 +1092,7 @@ test("scan progress does not write inside the checkout when runner temp overlaps
 
 test("a pending OpenAI retry counts once after its response completes", { timeout: 5000 }, async (t) => {
   const { env, scan } = await fixture(t);
-  const [first, ...rest] = [...scanReads(scan), answer()];
+  const [first, second, ...rest] = [...scanReads(scan), answer()];
   const requested = Promise.withResolvers();
   const response = Promise.withResolvers();
   const turns = [];
@@ -1100,12 +1100,13 @@ test("a pending OpenAI retry counts once after its response completes", { timeou
   let calls = 0;
   const run = runOpenAI("scan", env, {
     onScanTurn: (turn) => turns.push(turn),
-    onScanBackoff: (ms) => backoffs.push(ms),
-    wait: async () => assert.deepEqual(turns, []),
+    onScanBackoff: (ms, completedTurns) => backoffs.push([ms, completedTurns]),
+    wait: async () => assert.deepEqual(turns, [1]),
     fetchImpl: () => {
       calls++;
-      if (calls === 1) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
-      if (calls === 2) {
+      if (calls === 1) return first;
+      if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "1" } });
+      if (calls === 3) {
         requested.resolve();
         return response.promise;
       }
@@ -1113,10 +1114,10 @@ test("a pending OpenAI retry counts once after its response completes", { timeou
     },
   });
   await Promise.race([requested.promise, run]);
-  assert.equal(calls, 2);
-  assert.deepEqual(backoffs, [1000]);
-  assert.deepEqual(turns, []);
-  response.resolve(first);
+  assert.equal(calls, 3);
+  assert.deepEqual(backoffs, [[1000, 1]]);
+  assert.deepEqual(turns, [1]);
+  response.resolve(second);
   assert.deepEqual((await run).structured_output, scanResult);
   assert.deepEqual(turns, [1, 2, 3]);
 });

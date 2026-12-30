@@ -924,9 +924,9 @@ export async function runOpenAI(
       await fs.rename(file + ".tmp", file);
     };
     onScanTurn = (turn) => write(counter, String(turn));
-    onScanBackoff = (ms) => {
+    onScanBackoff = (ms, completedTurns) => {
       const now = Math.floor(Date.now() / 1000);
-      return write(counter + ".backoff", now + " " + (now + Math.ceil(ms / 1000)));
+      return write(counter + ".backoff", `${completedTurns} ${now} ${now + Math.ceil(ms / 1000)}`);
     };
     await onScanTurn(0);
   }
@@ -1016,7 +1016,7 @@ export async function runOpenAI(
         response.retryAfter < stopAt - performance.now()
       ) {
         retried = true;
-        if (scanning && onScanBackoff) await onScanBackoff(response.retryAfter);
+        if (scanning && onScanBackoff) await onScanBackoff(response.retryAfter, turn - 1);
         await wait(response.retryAfter, undefined, { signal });
         response = await send();
       }

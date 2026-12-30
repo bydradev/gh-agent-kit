@@ -203,11 +203,17 @@ async function main() {
   if (behavior === "cancel") {
     await delay(30000);
     return;
-  } else if (behavior === "backoff") {
-    fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), "10040 10100\\n");
-    finish(1);
+  } else if (behavior === "backoff" || behavior === "backoff-stale-sample") {
+    fs.writeFileSync(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), "1 10040 10100\\n");
+    if (behavior === "backoff") finish(1);
     tick(40);
     await delay(1500);
+    // Hold the old counter across one poll to simulate a backoff
+    // published just after the watcher sampled the turn count.
+    if (behavior === "backoff-stale-sample") {
+      finish(1);
+      await delay(1500);
+    }
     tick(65);
     await delay(1500);
     finish(2);
@@ -532,18 +538,25 @@ test("an older trusted OpenAI runner can complete without a turn counter", async
   assert.deepEqual(r.result.structured_output, structured);
 });
 
-test("the job budget stops a short scan before its equally long stall limit", async (t) => {
-  const r = await run(t, "opencode", "budget", { timeoutMinutes: "5", stallMinutes: "5" });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.equal(r.recorded.length, 1);
-  assert.doesNotMatch(r.stdout, restart);
-  assert.match(
-    r.stdout,
-    /^::error::Security scan model pass cannot continue within the job time budget \(remaining=50s, report_margin=60s\)$/m,
-  );
-  oneError(r.stdout);
-  assert.equal(r.result, undefined);
-});
+for (const verification of [false, true]) {
+  test(`the job budget stops a short OpenCode ${verification ? "verification" : "scan"} without printing model-list logs`, async (t) => {
+    const r = await run(t, "opencode", "budget", {
+      timeoutMinutes: "5",
+      stallMinutes: "5",
+      verification,
+    });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.doesNotMatch(r.stdout, restart);
+    assert.match(
+      r.stdout,
+      /^::error::Security scan model pass cannot continue within the job time budget \(remaining=50s, report_margin=60s\)$/m,
+    );
+    oneError(r.stdout);
+    assert.equal(r.result, undefined);
+    assert.equal(r.log, "", "watchdog failure with empty stderr must not show model-list logs");
+  });
+}
 
 for (const verification of [false, true]) {
   test(`Claude Code refuses a provider-error wait near the job deadline (${verification ? "verification" : "scan"})`, async (t) => {
@@ -596,13 +609,15 @@ for (const verification of [false, true]) {
   });
 }
 
-test("the hosted watcher allows a bounded OpenAI retry backoff", async (t) => {
-  const r = await run(t, "openai", "backoff");
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.recorded.length, 1);
-  assert.doesNotMatch(r.stdout, restart);
-  assert.deepEqual(r.result.structured_output, structured);
-});
+for (const behavior of ["backoff", "backoff-stale-sample"]) {
+  test(`the hosted watcher credits bounded OpenAI backoff (${behavior})`, async (t) => {
+    const r = await run(t, "openai", behavior);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.doesNotMatch(r.stdout, restart);
+    assert.deepEqual(r.result.structured_output, structured);
+  });
+}
 
 test("OpenCode verifies the original candidate after restarting a stalled pass", async (t) => {
   const r = await run(t, "opencode", "restart", { verification: true });

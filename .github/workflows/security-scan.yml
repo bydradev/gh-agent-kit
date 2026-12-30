@@ -1826,7 +1826,7 @@ jobs:
           }
           watch_process() {
             local pid now owner turns="" seen=0 sampled_size="" interval=0.2
-            local pause credited=false backoff_from backoff_until
+            local pause credited=false backoff_turn backoff_from backoff_until
             until { read -r pid < "$watch_files.pid"; } 2>/dev/null; do
               if [ -f "$watch_files.done" ]; then
                 now=$(date +%s)
@@ -1843,11 +1843,15 @@ jobs:
                 watch_sample
                 break
               fi
-              # A completed turn and the following backoff can arrive in
-              # one poll. Apply the backoff credit after updating the turn.
+              # The runner publishes the completed turn before its
+              # following backoff. Read in reverse order and credit the
+              # pause only when it belongs to the sampled turn.
+              backoff_turn=""
+              if [ "$progress_source" = openai ] && [ "$credited" = false ]; then
+                { read -r backoff_turn backoff_from backoff_until < "$progress_events.backoff"; } 2>/dev/null || true
+              fi
               watch_sample
-              if [ "$progress_source" = openai ] && [ "$credited" = false ] &&
-                { read -r backoff_from backoff_until < "$progress_events.backoff"; } 2>/dev/null &&
+              if [ "$backoff_turn" = "$seen" ] &&
                 [[ $backoff_from =~ ^[0-9]{1,12}$ && $backoff_until =~ ^[0-9]{1,12}$ ]]; then
                 pause=$((backoff_until - backoff_from))
                 if [ "$pause" -gt 0 ] && [ "$pause" -le 60 ] && [ "$backoff_from" -le "$now" ]; then
@@ -2736,9 +2740,9 @@ jobs:
         run: |
           . "$RUNNER_TEMP/public-content-guard.sh"
           opencode_log="$RUNNER_TEMP/opencode-stderr"
-          [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
           stopped=""
           if [ "$RUN_OUTCOME" = cancelled ]; then
+            [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
             stopped=cancelled
           elif [ "$RUN_OUTCOME" = failure ] && [ -f "$RUNNER_TEMP/opencode-$PROGRESS_PHASE-watch-failed" ]; then
             stopped="stopped by the watchdog"
@@ -3353,9 +3357,9 @@ jobs:
         run: |
           . "$RUNNER_TEMP/public-content-guard.sh"
           opencode_log="$RUNNER_TEMP/opencode-stderr"
-          [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
           stopped=""
           if [ "$RUN_OUTCOME" = cancelled ]; then
+            [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
             stopped=cancelled
           elif [ "$RUN_OUTCOME" = failure ] && [ -f "$RUNNER_TEMP/opencode-$PROGRESS_PHASE-watch-failed" ]; then
             stopped="stopped by the watchdog"
