@@ -143,9 +143,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
     return git("rev-parse", "HEAD");
   };
   const after = (...args) => git("--git-dir", bare, ...args);
-  const bytes = (ref, file) =>
-    execFileSync("git", ["--git-dir", bare, "cat-file", "blob", ref + ":" + file]);
-  return { first, second, third, config, unreleased, after, bytes };
+  return { first, second, third, config, unreleased, after, bare };
 }
 
 // Populate the target from the locked commit, then commit its own changes.
@@ -166,25 +164,24 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
         GIT_COMMITTER_EMAIL: "test@example.com",
       },
     }).trim();
-  const put = (file, bytes, mode = 0o644) => {
+  const put = (file, bytes) => {
     const full = path.join(target, file);
     fs.mkdirSync(path.dirname(full), { recursive: true });
-    fs.writeFileSync(full, bytes, { mode });
+    fs.writeFileSync(full, bytes);
   };
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
+  if (lock?.paths?.length) {
+    git("fetch", "--quiet", "--no-tags", kit.bare, lock.ref);
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD");
+  }
   if (agents !== undefined) put("AGENTS.md", agents);
   if (install) {
     install(target);
   } else if (lock !== null) {
-    for (const file of lock.paths ?? []) {
-      const entry = kit.after("--literal-pathspecs", "ls-tree", lock.ref, "--", file);
-      if (!entry.startsWith("100")) continue;
-      put(file, kit.bytes(lock.ref, file), entry.startsWith("100755 ") ? 0o755 : 0o644);
-      if (file === SKILL) {
-        fs.mkdirSync(path.join(target, ".claude/skills"), { recursive: true });
-        fs.symlinkSync(LINK_TARGET, path.join(target, LINK));
-      }
+    if (lock.paths?.includes(SKILL)) {
+      fs.mkdirSync(path.join(target, ".claude/skills"), { recursive: true });
+      fs.symlinkSync(LINK_TARGET, path.join(target, LINK));
     }
     const file = ".github/gh-agent-kit.lock";
     const body = typeof lock === "string" ? lock : JSON.stringify(lock);
@@ -851,7 +848,7 @@ test("the notice step opens one issue when behind and none is open", (t) => {
   assert.match(body, /Installing the kit would replace local edits in managed files/);
   assert.match(body, /cannot place the Work tracking block .* needs that edit by hand first/);
   assert.match(body, /against github\.com\/acme\/kit v1\.2\.3 \(`f{40}`\)/);
-  assert.match(body, /~~~text\nRelease changes and Work tracking\nupdated {4}a\.txt\nadded {6}new\.txt\n\n~~~/);
+  assert.match(body, /~~~text\nRelease changes and Work tracking\nupdated {4}a\.txt\nadded {6}new\.txt\n~~~/);
   assert.match(body, /the release tag to update/);
 });
 

@@ -297,8 +297,8 @@ jobs:
           done <<< "$locked_paths"
           # Locate actual uses keys in the YAML syntax tree and compare the
           # original bytes with only their SHA and version tokens masked.
-          # Psych ships with the runner's Ruby (Ubuntu 26.04 runner image,
-          # verified 2026-12-30). Parse nodes only, without loading objects.
+          # Parse nodes only, without loading objects. The runner ships Ruby
+          # with Psych (2026-12-30, https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md).
           same_workflow() {
             kit cat-file blob "$1" > "$RUNNER_TEMP/kit-workflow-before" || return 1
             target cat-file blob "$2" > "$RUNNER_TEMP/kit-workflow-after" || return 1
@@ -373,7 +373,9 @@ jobs:
                 if [ "$want" != "$have" ]; then
                   case "$p:$have" in
                     .github/workflows/*.yml:100???\ blob\ * | .github/workflows/*.yaml:100???\ blob\ *)
-                      if [ "${want% *}" = "${have% *}" ] && same_workflow "${want##* }" "${have##* }"; then
+                      workflow=${p#.github/workflows/}
+                      if [[ "$workflow" != */* && "${want% *}" = "${have% *}" ]] &&
+                        same_workflow "${want##* }" "${have##* }"; then
                         continue
                       fi ;;
                   esac
