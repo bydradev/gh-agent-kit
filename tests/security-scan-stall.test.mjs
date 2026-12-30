@@ -129,6 +129,7 @@ async function run(
   const cleanupReady = path.join(dir, "cleanup-ready");
   const cleanupInterrupted = path.join(dir, "cleanup-interrupted");
   const staleSample = path.join(dir, "stale-sample");
+  const listDiagnostic = path.join(dir, "list-diagnostic");
   const groupAnchor = path.join(dir, "group-anchor");
   const serverMarker = path.join(dir, "detached-server");
   const result = path.join(temp, "result.json");
@@ -208,7 +209,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 const {
   FIXTURE_CLOCK, FIXTURE_ATTEMPTS, FIXTURE_SERVER, FIXTURE_SERVER_MARKER, FIXTURE_STALE_SAMPLE,
-  RUNNER_TEMP, RESULT,
+  FIXTURE_LIST_DIAGNOSTIC, RUNNER_TEMP, RESULT,
 } = process.env;
 const provider = ${JSON.stringify(provider)};
 const behavior = ${JSON.stringify(behavior)};
@@ -220,6 +221,10 @@ const publish = (file, value) => {
   fs.writeFileSync(file + ".tmp", value);
   fs.renameSync(file + ".tmp", file);
 };
+async function waitForMarker(file) {
+  for (let poll = 0; poll < 180 && !fs.existsSync(file); poll++) await delay(50);
+  if (!fs.existsSync(file)) throw new Error("watchdog did not reach the expected poll");
+}
 const tick = (seconds) => {
   const now = Number(fs.readFileSync(FIXTURE_CLOCK, "utf8"));
   publish(FIXTURE_CLOCK, (now + seconds) + "\\n");
@@ -233,8 +238,9 @@ const finish = (turn) => {
 async function main() {
   if (args[0] === "serve") {
     publish(FIXTURE_SERVER, String(process.pid));
+    fs.writeSync(2, "fixture model-list diagnostic\\n");
+    fs.writeFileSync(FIXTURE_LIST_DIAGNOSTIC, "");
     console.log("http://127.0.0.1:12345");
-    console.error("fixture model-list diagnostic");
     await delay(30000);
     return;
   }
@@ -277,22 +283,22 @@ async function main() {
     if (behavior === "backoff-stale-sample") {
       // Publish the turn only after the watchdog sampled the old counter
       // alongside the new backoff record.
-      for (let poll = 0; poll < 180 && !fs.existsSync(FIXTURE_STALE_SAMPLE); poll++) await delay(50);
-      if (!fs.existsSync(FIXTURE_STALE_SAMPLE)) throw new Error("watchdog did not sample the stale turn");
+      await waitForMarker(FIXTURE_STALE_SAMPLE);
       finish(1);
     }
-    await delay(1500);
+    await waitForMarker(FIXTURE_STALE_SAMPLE + ".ready");
     tick(65);
-    await delay(1500);
+    await waitForMarker(FIXTURE_STALE_SAMPLE + ".decision");
     finish(2);
   } else if (behavior === "backoff-unrelated" || behavior === "backoff-expired") {
     if (attempt === 0) {
       const unrelated = behavior === "backoff-unrelated";
       tick(40);
       finish(1);
-      publish(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), (unrelated ? "2" : "1") + " 10040 10100\\n");
-      for (let poll = 0; poll < 180 && !fs.existsSync(FIXTURE_STALE_SAMPLE); poll++) await delay(50);
-      if (!fs.existsSync(FIXTURE_STALE_SAMPLE)) throw new Error("watchdog did not sample the backoff");
+      // The unrelated record is still active at 10101, when we expect a stall.
+      const record = unrelated ? "2 10042 10102" : "1 10040 10100";
+      publish(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), record + "\\n");
+      await waitForMarker(FIXTURE_STALE_SAMPLE);
       tick(unrelated ? 61 : 121);
       await delay(30000);
       return;
@@ -328,7 +334,7 @@ async function main() {
       for (let line = 1; line <= 55; line++) {
         console.error("fixture stderr attempt " + (attempt + 1) + " line " + line);
       }
-      console.error("::warning::fixture-private-label");
+      console.error("::warning::" + (${JSON.stringify(checkLog === "allow")} ? "fixture-public-label" : "fixture-private-label"));
     }
     if (provider === "claude") {
       json({ type: "stream_event", parent_tool_use_id: "child", event: { type: "message_stop" } });
@@ -361,6 +367,13 @@ main().catch(() => { process.exitCode = 1; });
   const observedTurn = behavior === "backoff-stale-sample" ? 0 : 1;
   const observedBackoff = behavior === "backoff-unrelated" ? 2 : 1;
   const observeBackoff = `read() {
+    # This read sleeps only after the watchdog has decided to keep running.
+    if [ "$1 $2" = "-r -t" ] && [ "$turns" = 1 ]; then
+      case "$now" in
+        10040) : > "$FIXTURE_STALE_SAMPLE.ready" ;;
+        10105) : > "$FIXTURE_STALE_SAMPLE.decision" ;;
+      esac
+    fi
     builtin read "$@" || return
     if [ "$*" = "-r count" ] && [ "$count" = ${observedTurn} ] &&
       [ "$backoff_turn" = ${observedBackoff} ] &&
@@ -371,7 +384,7 @@ main().catch(() => { process.exitCode = 1; });
   const fixtureScript = anchor + (
     behavior === "pipe-holder"
       ? '/bin/sleep 60 &\nprintf "fixture pipe holder %s\\n" "$!"\nprintf \'{"pid":\' > "$FIXTURE_ATTEMPTS"\nexit 0\n'
-      : (behavior.startsWith("backoff-") ? observeBackoff : "") + script
+      : (behavior.startsWith("backoff") ? observeBackoff : "") + script
   );
   const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
@@ -381,6 +394,7 @@ main().catch(() => { process.exitCode = 1; });
     FIXTURE_CLEANUP_READY: cleanupReady,
     FIXTURE_CLEANUP_INTERRUPTED: cleanupInterrupted,
     FIXTURE_STALE_SAMPLE: staleSample,
+    FIXTURE_LIST_DIAGNOSTIC: listDiagnostic,
     FIXTURE_GROUP_ANCHOR: groupAnchor,
     FIXTURE_NODE: process.execPath,
     FIXTURE_SERVER_MARKER: serverMarker,
@@ -510,6 +524,7 @@ main().catch(() => { process.exitCode = 1; });
     if (printed) {
       assert.equal(printed.status, 0, printed.stdout + printed.stderr);
       if (behavior === "budget") {
+        assert.ok(fs.existsSync(listDiagnostic), "the model-list server did not write stderr");
         assert.doesNotMatch(
           stdout + stderr + printed.stdout + printed.stderr,
           /fixture model-list diagnostic/,
@@ -596,7 +611,7 @@ for (const provider of Object.keys(steps)) {
   });
 
   test(`${provider} ends verification after the second stall with no completed result`, async (t) => {
-    const r = await run(t, provider, "repeat", { verification: true });
+    const r = await run(t, provider, "repeat", { verification: true, checkLog: provider === "opencode" ? "allow" : false });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.equal(r.recorded.length, 2);
     if (provider === "opencode") {
@@ -609,11 +624,11 @@ for (const provider of Object.keys(steps)) {
       assert.ok(tail, r.log);
       assert.deepEqual(tail[2].trimEnd().split("\n").slice(1), [
         ...Array.from({ length: 49 }, (_, i) => "fixture stderr attempt 2 line " + (i + 7)),
-        "::warning::fixture-private-label",
+        "::warning::fixture-public-label",
       ]);
       assert.doesNotMatch(
         r.log.replace(tail[0], ""),
-        /fixture stderr attempt|fixture-private-label/,
+        /fixture stderr attempt|fixture-public-label/,
       );
       assert.equal(
         r.recorded[1].previousServerGone,
@@ -672,6 +687,15 @@ test("an older trusted OpenAI runner can complete without a turn counter", async
 });
 
 for (const verification of [false, true]) {
+  test("OpenCode withholds watchdog stderr without a base checker (" + (verification ? "verification" : "scan") + ")", async (t) => {
+    const r = await run(t, "opencode", "restart", { verification, started: verification ? 8620 : 8811 });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.recorded.length, 1);
+    assert.match(r.stdout, /; cause: time budget$/m);
+    assert.match(r.log, /withheld: the base has no public-content checker/);
+    assert.doesNotMatch(r.log, /fixture stderr attempt|fixture-private-label/);
+  });
+
   test(`the job budget stops a short OpenCode ${verification ? "verification" : "scan"} without printing model-list logs`, async (t) => {
     const r = await run(t, "opencode", "budget", {
       timeoutMinutes: "5",
@@ -746,7 +770,7 @@ for (const behavior of ["backoff", "backoff-stale-sample"]) {
   test(`the hosted watcher credits bounded OpenAI backoff (${behavior})`, async (t) => {
     const r = await run(t, "openai", behavior);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(r.staleSampleObserved, behavior === "backoff-stale-sample");
+    if (behavior === "backoff-stale-sample") assert.ok(r.staleSampleObserved);
     assert.equal(r.recorded.length, 1);
     assert.doesNotMatch(r.stdout, restart);
     assert.deepEqual(r.result.structured_output, structured);

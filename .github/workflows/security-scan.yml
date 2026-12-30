@@ -2745,7 +2745,13 @@ jobs:
             [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
             stopped=cancelled
           elif [ "$RUN_OUTCOME" = failure ] && [ -f "$RUNNER_TEMP/opencode-$PROGRESS_PHASE-watch-failed" ]; then
-            stopped="stopped by the watchdog"
+            if [ "$(pc_state)" = none ]; then
+              if [ -s "$opencode_log" ]; then
+                echo "the run's log text is withheld: the base has no public-content checker"
+              fi
+            else
+              stopped="stopped by the watchdog"
+            fi
           fi
           if [ -n "$stopped" ] && [ -s "$opencode_log" ]; then
             {
@@ -3362,7 +3368,13 @@ jobs:
             [ -s "$opencode_log" ] || opencode_log="$RUNNER_TEMP/opencode-models-serve.log"
             stopped=cancelled
           elif [ "$RUN_OUTCOME" = failure ] && [ -f "$RUNNER_TEMP/opencode-$PROGRESS_PHASE-watch-failed" ]; then
-            stopped="stopped by the watchdog"
+            if [ "$(pc_state)" = none ]; then
+              if [ -s "$opencode_log" ]; then
+                echo "the run's log text is withheld: the base has no public-content checker"
+              fi
+            else
+              stopped="stopped by the watchdog"
+            fi
           fi
           if [ -n "$stopped" ] && [ -s "$opencode_log" ]; then
             {

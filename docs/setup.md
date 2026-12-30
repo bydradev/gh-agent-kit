@@ -1700,13 +1700,17 @@ The wait between streamed chunks uses v2's 15-minute default when
 `packages/core/src/provider.ts` at v2.5.1, read 2026-12-24), which v2's
 source comment says providers such as DeepSeek asked for because a model
 can stream nothing for minutes while it reasons. v1.19.3's was 5 minutes.
+These are transport timeouts. The hosted scan watchdog can stop a pass
+sooner if it has gone too long without completing a model step, even
+if headers arrived on time or chunks are still arriving.
 When an OpenCode pass is cancelled or the watchdog ends it without another
-retry, the next step prints up to 50 stderr lines from the final attempt with
-workflow commands disabled. On cancellation, if no model attempt wrote
-stderr, the step can show the model-list server's setup log instead.
-When the base supplies a public-content checker, the lines must pass it
-before they appear. The log can show whether the request was waiting,
-retrying or stalled.
+retry, the next step can print up to 50 stderr lines from the final
+attempt with workflow commands disabled. On cancellation, if no model
+attempt wrote stderr, the step can show the model-list server's setup
+log instead. A watchdog failure requires a usable public-content checker.
+When the base supplies a checker, the lines must pass it before they
+appear. The log can show whether the request was waiting, retrying or
+stalled.
 
 ### The local security scan
 
