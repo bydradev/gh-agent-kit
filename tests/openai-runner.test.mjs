@@ -1075,28 +1075,32 @@ test("maps public workflow failure statuses and suppresses native child exceptio
   );
 });
 
-test("scan progress does not write inside the checkout when runner temp overlaps", async (t) => {
-  const { env, workspace, temp } = await fixture(t);
-  const nested = path.join(workspace, "nested");
-  await fs.rename(temp, nested);
-  const counter = path.join(nested, "openai-completed-turns");
-  await fs.writeFile(counter, "preserved\n");
-  const before = (await fs.readdir(nested)).sort();
-  let requests = 0;
-  await assert.rejects(
-    runOpenAI("scan", { ...env, RUNNER_TEMP: nested, SCAN_INPUT: path.join(nested, "scan-input"), RESULT: path.join(nested, "result.json") }, {
-      reportScanProgress: true,
-      fetchImpl: () => {
-        requests++;
-        return answer();
-      },
-    }),
-    { message: "other" },
-  );
-  assert.equal(requests, 0);
-  assert.equal(await fs.readFile(counter, "utf8"), "preserved\n");
-  assert.deepEqual((await fs.readdir(nested)).sort(), before);
-});
+for (const existing of [false, true]) {
+  test("scan progress rejects overlapping runner temp with " + (existing ? "an existing" : "no") + " counter", async (t) => {
+    const { env, workspace, temp } = await fixture(t);
+    const nested = path.join(workspace, "nested");
+    await fs.rename(temp, nested);
+    const counter = path.join(nested, "openai-completed-turns");
+    if (existing) await fs.writeFile(counter, "preserved\n");
+    const before = (await fs.readdir(nested)).sort();
+    let requests = 0;
+    await assert.rejects(
+      runOpenAI("scan", { ...env, RUNNER_TEMP: nested, SCAN_INPUT: path.join(nested, "scan-input"), RESULT: path.join(nested, "result.json") }, {
+        reportScanProgress: true,
+        fetchImpl: () => {
+          requests++;
+          return answer();
+        },
+      }),
+      { message: "other" },
+    );
+    assert.equal(requests, 0);
+    if (existing) assert.equal(await fs.readFile(counter, "utf8"), "preserved\n");
+    else await assert.rejects(fs.stat(counter), { code: "ENOENT" });
+    await assert.rejects(fs.stat(counter + ".backoff"), { code: "ENOENT" });
+    assert.deepEqual((await fs.readdir(nested)).sort(), before);
+  });
+}
 
 test("a pending OpenAI retry counts once after its response completes", { timeout: 5000 }, async (t) => {
   const { env, scan } = await fixture(t);

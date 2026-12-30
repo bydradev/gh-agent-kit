@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +14,17 @@ import {
   spawnStep,
   stepScript,
 } from "./helpers/workflow.mjs";
+
+const waitWhenOwned = `
+if (!process.connected) process.exit(0);
+const orphaned = () => process.exit(0);
+process.once("disconnect", orphaned);
+process.once("message", () => {
+  process.removeListener("disconnect", orphaned);
+  process.disconnect();
+  setTimeout(() => {}, 60000);
+});
+`;
 
 const FILE = "security-scan.yml";
 const steps = {
@@ -116,6 +127,7 @@ async function run(
   const tracked = path.join(dir, "attempts");
   const serverPid = path.join(dir, "server-pid");
   const cleanupReady = path.join(dir, "cleanup-ready");
+  const cleanupInterrupted = path.join(dir, "cleanup-interrupted");
   const staleSample = path.join(dir, "stale-sample");
   const groupAnchor = path.join(dir, "group-anchor");
   const serverMarker = path.join(dir, "detached-server");
@@ -162,7 +174,11 @@ if [ "$1" = -P ] && read -r model 2>/dev/null < "$pidfile" &&
   done
   if [ -f "$RUNNER_TEMP/progress-scan-watch.done" ]; then
     : > "$FIXTURE_CLEANUP_READY"
-    sleep 1
+    for _ in {1..180}; do
+      [ ! -f "$FIXTURE_CLEANUP_INTERRUPTED" ] || break
+      sleep 0.05
+    done
+    [ -f "$FIXTURE_CLEANUP_INTERRUPTED" ] || exit 91
   fi
 fi
 exec "${pgrep}" "$@"
@@ -218,6 +234,7 @@ async function main() {
   if (args[0] === "serve") {
     publish(FIXTURE_SERVER, String(process.pid));
     console.log("http://127.0.0.1:12345");
+    console.error("fixture model-list diagnostic");
     await delay(30000);
     return;
   }
@@ -226,19 +243,21 @@ async function main() {
   const attempt = attempts.length;
   const previousServer = attempts.at(-1)?.modelServerPid;
   const previousServerGone = previousServer ? processGone(previousServer) : undefined;
-  let modelServerPid;
+  let server;
   if (provider === "opencode" && (behavior === "repeat" || behavior === "budget" || behavior === "cancel-cleanup" || (["restart", "stopped"].includes(behavior) && attempt === 0))) {
     // OpenCode v2 starts its standalone server detached. This child
     // deliberately outlives ordinary CLI termination unless cleaned up.
-    const server = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", FIXTURE_SERVER_MARKER], {
-      detached: true, stdio: "ignore",
+    // The IPC peer exits if the parent dies before recording ownership.
+    server = spawn(process.execPath, ["-e", ${JSON.stringify(waitWhenOwned)}, FIXTURE_SERVER_MARKER], {
+      detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
     server.unref();
-    modelServerPid = server.pid;
+    server.channel.unref();
   }
   publish(FIXTURE_ATTEMPTS, previous + JSON.stringify({
-    pid: process.pid, args, modelServerPid, previousServerGone,
+    pid: process.pid, args, modelServerPid: server?.pid, previousServerGone,
   }) + "\\n");
+  server?.send("owned");
   const output = ${JSON.stringify(verification ? verified : structured)};
   if (${verification}) {
     const candidates = JSON.parse(fs.readFileSync(path.join(process.env.SCAN_INPUT, "candidates.json"), "utf8"));
@@ -266,6 +285,18 @@ async function main() {
     tick(65);
     await delay(1500);
     finish(2);
+  } else if (behavior === "backoff-unrelated" || behavior === "backoff-expired") {
+    if (attempt === 0) {
+      const unrelated = behavior === "backoff-unrelated";
+      tick(40);
+      finish(1);
+      publish(path.join(RUNNER_TEMP, "openai-completed-turns.backoff"), (unrelated ? "2" : "1") + " 10040 10100\\n");
+      for (let poll = 0; poll < 180 && !fs.existsSync(FIXTURE_STALE_SAMPLE); poll++) await delay(50);
+      if (!fs.existsSync(FIXTURE_STALE_SAMPLE)) throw new Error("watchdog did not sample the backoff");
+      tick(unrelated ? 61 : 121);
+      await delay(30000);
+      return;
+    }
   } else if (behavior === "stopped" && attempt === 0) {
     process.kill(process.pid, "SIGSTOP");
     await delay(30000);
@@ -327,10 +358,12 @@ main().catch(() => { process.exitCode = 1; });
   // unique argument identifies the group even if no step script is left,
   // and its redirected streams cannot delay the child's close event.
   const anchor = `"$FIXTURE_NODE" -e 'setTimeout(() => {}, 60000)' "$FIXTURE_GROUP_ANCHOR" >/dev/null 2>&1 &\n`;
-  const observeStaleSample = `read() {
+  const observedTurn = behavior === "backoff-stale-sample" ? 0 : 1;
+  const observedBackoff = behavior === "backoff-unrelated" ? 2 : 1;
+  const observeBackoff = `read() {
     builtin read "$@" || return
-    if [ "$*" = "-r count" ] && [ "$count" = 0 ] &&
-      [ "$backoff_turn" = 1 ] &&
+    if [ "$*" = "-r count" ] && [ "$count" = ${observedTurn} ] &&
+      [ "$backoff_turn" = ${observedBackoff} ] &&
       [ "$now" -eq 10040 ]; then
       : > "$FIXTURE_STALE_SAMPLE"
     fi
@@ -338,7 +371,7 @@ main().catch(() => { process.exitCode = 1; });
   const fixtureScript = anchor + (
     behavior === "pipe-holder"
       ? '/bin/sleep 60 &\nprintf "fixture pipe holder %s\\n" "$!"\nprintf \'{"pid":\' > "$FIXTURE_ATTEMPTS"\nexit 0\n'
-      : (behavior === "backoff-stale-sample" ? observeStaleSample : "") + script
+      : (behavior.startsWith("backoff-") ? observeBackoff : "") + script
   );
   const child = spawnStep(dir, fixtureScript, {
     PATH: bin + path.delimiter + process.env.PATH,
@@ -346,6 +379,7 @@ main().catch(() => { process.exitCode = 1; });
     FIXTURE_ATTEMPTS: tracked,
     FIXTURE_SERVER: serverPid,
     FIXTURE_CLEANUP_READY: cleanupReady,
+    FIXTURE_CLEANUP_INTERRUPTED: cleanupInterrupted,
     FIXTURE_STALE_SAMPLE: staleSample,
     FIXTURE_GROUP_ANCHOR: groupAnchor,
     FIXTURE_NODE: process.execPath,
@@ -428,6 +462,7 @@ main().catch(() => { process.exitCode = 1; });
         );
         interruptedAt = performance.now();
         assert.ok(child.kill("SIGINT"), "could not interrupt the step during teardown");
+        fs.writeFileSync(cleanupInterrupted, "");
       }
       if (behavior === "cancel") {
         for (let poll = 0; poll < 120 && attempts().length === 0; poll++) await delay(50);
@@ -474,6 +509,12 @@ main().catch(() => { process.exitCode = 1; });
         : undefined;
     if (printed) {
       assert.equal(printed.status, 0, printed.stdout + printed.stderr);
+      if (behavior === "budget") {
+        assert.doesNotMatch(
+          stdout + stderr + printed.stdout + printed.stderr,
+          /fixture model-list diagnostic/,
+        );
+      }
       assert.doesNotMatch(printed.stdout + printed.stderr, privateText);
       assert.doesNotMatch(printed.stderr, /fixture stderr attempt|fixture-private-label/);
     }
@@ -712,12 +753,39 @@ for (const behavior of ["backoff", "backoff-stale-sample"]) {
   });
 }
 
+for (const behavior of ["backoff-unrelated", "backoff-expired"]) {
+  test("the hosted watchdog stalls when backoff cannot cover inactivity (" + behavior + ")", async (t) => {
+    const r = await run(t, "openai", behavior);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.staleSampleObserved, "the watchdog did not sample the backoff before time advanced");
+    assert.equal(r.recorded.length, 2);
+    assert.match(r.stdout, restart);
+    assert.deepEqual(r.result.structured_output, structured);
+  });
+}
+
 test("OpenCode verifies the original candidate after restarting a stalled pass", async (t) => {
   const r = await run(t, "opencode", "restart", { verification: true });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.recorded.length, 2);
   assert.match(r.stdout, restart);
   assert.deepEqual(r.result.structured_output, verified);
+});
+
+test("a detached fixture exits when its parent disconnects without recording ownership", { timeout: 5000 }, async (t) => {
+  const server = spawn(process.execPath, ["-e", waitWhenOwned], {
+    detached: true,
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  t.after(() => {
+    if (server.exitCode === null && server.signalCode === null) server.kill("SIGKILL");
+  });
+  const exited = new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.once("exit", resolve);
+  });
+  server.disconnect();
+  assert.equal(await exited, 0);
 });
 
 test("cancelling during watchdog teardown lets it reap the detached OpenCode server", async (t) => {
