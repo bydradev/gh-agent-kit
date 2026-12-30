@@ -914,7 +914,7 @@ test("a diverged release notice distinguishes restore from migration", (t) => {
   const body = posted.writes[0].find((arg) => arg.startsWith("body="));
   assert.match(body, /have diverged. Restoring local files leaves the release differences/);
   assert.match(body, /review and remove dropped kit files by hand/);
-  assert.match(body, /remove their obsolete kit-owned skill links and preserve custom links/);
+  assert.match(body, /Remove their obsolete kit-owned skill links and preserve custom links\./);
   assert.doesNotMatch(body, /To update/);
 });
 
