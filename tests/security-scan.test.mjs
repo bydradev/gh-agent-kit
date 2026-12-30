@@ -1267,6 +1267,8 @@ for (const source of ["claude-code", "openai"]) {
       const eventFile = path.join(r.temp, "model-events");
       fs.writeFileSync(eventFile, source === "openai" ? "0\n" : '{"type":"result","num_turns":2}\n');
       const result = r.run(`
+printf '10000\\n' > "$RUNNER_TEMP/clock"
+date() { cat "$RUNNER_TEMP/clock"; }
 . "$RUNNER_TEMP/progress-reporter.sh"
 progress_source="$FIXTURE_SOURCE"
 trap progress_stop EXIT
@@ -1276,6 +1278,16 @@ for _ in {1..100}; do
   sleep 0.05
 done
 [ -s "$RUNNER_TEMP/observed" ]
+printf '%s\\n' "$NONCOMPLETING_EVENT" > "$progress_events.tmp"
+mv -- "$progress_events.tmp" "$progress_events"
+printf '10001\\n' > "$RUNNER_TEMP/clock.tmp"
+mv -- "$RUNNER_TEMP/clock.tmp" "$RUNNER_TEMP/clock"
+# The new clock value is visible only once the non-completing event is in place.
+for _ in {1..100}; do
+  if grep -q ' elapsed=1s ' "$RUNNER_TEMP/observed"; then break; fi
+  sleep 0.05
+done
+grep -q ' elapsed=1s ' "$RUNNER_TEMP/observed"
 printf '%s\\n' "$COMPLETED_EVENT" > "$progress_events.tmp"
 mv -- "$progress_events.tmp" "$progress_events"
 for _ in {1..100}; do
@@ -1289,16 +1301,21 @@ cat "$RUNNER_TEMP/observed"
         FIXTURE_SOURCE: source,
         progress_events: eventFile,
         AGENT_KIT_PROGRESS_INTERVAL: "1",
+        NONCOMPLETING_EVENT: source === "openai" ? "0" : '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta"}}',
         COMPLETED_EVENT: source === "openai" ? "1" : '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}',
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const fields = result.stdout.trim().split("\n").filter((line) => line.startsWith("progress: ")).map(fieldsOf);
-      assert.ok(fields.length >= 2, result.stdout);
-      assert.equal(fields[0].phase, phase);
-      assert.equal(fields[0].source, source);
-      assert.equal(fields[0].turns, source === "openai" ? "0" : "unknown");
-      assert.equal(fields[0].since_event, "unknown");
-      assert.equal(fields[0].model_progress, "unknown");
+      assert.ok(fields.length >= 3, result.stdout);
+      const afterUpdate = fields.find((line) => line.elapsed === "1s");
+      assert.ok(afterUpdate, result.stdout);
+      for (const line of [fields[0], afterUpdate]) {
+        assert.equal(line.phase, phase);
+        assert.equal(line.source, source);
+        assert.equal(line.turns, source === "openai" ? "0" : "unknown");
+        assert.equal(line.since_event, "unknown");
+        assert.equal(line.model_progress, "unknown");
+      }
       assert.ok(fields.some((line) => line.turns === "1" && line.since_event === "0s" && line.model_progress === "yes"), result.stdout);
     });
   }

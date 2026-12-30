@@ -1191,10 +1191,12 @@ test("the real scan progress publisher writes turns and bounded backoff for the 
   const backoff = counter + ".backoff";
   const readCounter = () => fs.readFile(counter, "utf8");
   let calls = 0;
+  let validatedWaits = 0;
   const before = Math.floor(Date.now() / 1000);
   const result = await runOpenAI("scan", env, {
     reportScanProgress: true,
     wait: async (ms) => {
+      assert.equal(calls, 2);
       assert.equal(ms, 60_000);
       assert.equal(await readCounter(), "1\n");
       const value = await fs.readFile(backoff, "utf8");
@@ -1202,17 +1204,22 @@ test("the real scan progress publisher writes turns and bounded backoff for the 
       const [, from, until] = value.trim().split(" ").map(Number);
       assert.ok(from >= before && from <= Math.floor(Date.now() / 1000));
       assert.equal(until - from, 60);
+      validatedWaits++;
     },
     fetchImpl: async () => {
       calls++;
       assert.equal(await readCounter(), ["0\n", "1\n", "1\n", "2\n"][calls - 1]);
       if (calls === 1) return first;
       if (calls === 2) return Response.json({}, { status: 503, headers: { "retry-after": "60" } });
-      if (calls === 3) return second;
+      if (calls === 3) {
+        assert.equal(validatedWaits, 1);
+        return second;
+      }
       return final;
     },
   });
   assert.equal(calls, 4);
+  assert.equal(validatedWaits, 1);
   assert.equal(await readCounter(), "3\n");
   assert.deepEqual(result.structured_output, scanResult);
 });
