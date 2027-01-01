@@ -229,5 +229,6 @@ For kit ownership, settings, label definitions and review reruns, use the
 
 ### Code review rules
 
-- Review the PR title, body, commits and files against *Public repository
-  content*.
+- Read [public-content-check](.agents/skills/public-content-check/SKILL.md)
+  first, then check the PR title, body, commits and files against
+  *Public repository content*.
