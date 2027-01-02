@@ -433,6 +433,21 @@ jobs:
           exit(same ? 0 : 1)
           RUBY
           }
+          same_launcher() {
+            # Mirror install.sh, including the final record without a
+            # terminator and ambiguous CRCRLF boundaries. The caller checks modes.
+            { kit cat-file blob "$1" && printf '\n'; } | LC_ALL=C awk '
+              NR > 1 {
+                crlf = sub(/\r$/, "", previous)
+                if (NR == 2) original_crlf = crlf
+                if (crlf != original_crlf || (crlf && previous ~ /\r$/)) { invalid = 1; exit 1 }
+                printf "%s%s", previous, crlf ? "\n" : "\r\n"
+              }
+              { previous = $0 }
+              END { if (!invalid) printf "%s", previous }
+            ' > "$RUNNER_TEMP/kit-launcher-alternate" || return 1
+            target cat-file blob "$2" | cmp -s -- - "$RUNNER_TEMP/kit-launcher-alternate"
+          }
           compare_local_file() {
             local p=$1 line=$2 have want workflow
             have=$(entry target HEAD "$p")
@@ -458,6 +473,11 @@ jobs:
               printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
             elif [ "$want" != "$have" ]; then
               case "$p:$have" in
+                .github/scripts/review-local.mjs:100???\ blob\ *)
+                  if [[ "${want% *}" = "${have% *}" ]] &&
+                    same_launcher "${want##* }" "${have##* }"; then
+                    return
+                  fi ;;
                 .github/workflows/*.yml:100???\ blob\ * | .github/workflows/*.yaml:100???\ blob\ *)
                   workflow=${p#.github/workflows/}
                   if [[ "$workflow" != */* && "${want% *}" = "${have% *}" ]] &&

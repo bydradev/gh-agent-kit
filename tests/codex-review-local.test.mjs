@@ -1664,6 +1664,44 @@ test("base Project specifics skill links and explicit skills load committed refe
   assert.match(invocation().input, /BASE_CUSTOM_RULE/);
 });
 
+test("base skills load from the inline link forms used in repository guidance", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const names = ["policy", "publication", "scoped-policy"];
+  for (const name of names) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "## Project specifics",
+      "",
+      "Follow [policy](.agents/skills/policy/SKILL.md).",
+      "Read [publication](.agents/skills/publication/SKILL.md#review) first.",
+      "",
+    ].join("\n"),
+  );
+  mkdirSync(join(repo, "src"));
+  writeFileSync(
+    join(repo, "src/AGENTS.md"),
+    "## Project specifics\n\nFollow [scoped policy](../.agents/skills/scoped-policy/SKILL.md).\n",
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with repository guidance link forms");
+  const baseRef = git("rev-parse", "HEAD");
+  writeFileSync(join(repo, "src/index.js"), "export const value = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "Add scoped code");
+  const result = run("review", {
+    baseRef,
+    revision: git("rev-parse", "HEAD"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
+});
+
 test("a required linked skill missing from the base makes coverage incomplete", (t) => {
   const { repo, git, run } = fixture(t);
   mkdirSync(join(repo, "src"));
@@ -1750,6 +1788,718 @@ test("titled and reference-style base skill links load while Markdown code examp
   const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
   for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("soft-wrapped base skill links load only within a paragraph", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single", "fragment-paragraph", "fragment-list", "blank-list-wrap", "tab-wrap", "hanging-wrap", "quoted-reference", "nested-reference", "after-open-bracket", "after-undefined-reference"]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "## Project specifics",
+      "",
+      "Read [the rules for",
+      "`local-review`",
+      "changes](.agents/skills/wrapped/SKILL.md).",
+      "",
+      "[Across",
+      "  ",
+      "paragraphs](.agents/skills/missing/SKILL.md)",
+      "",
+      "[Across",
+      "### Another heading",
+      "sections](.agents/skills/missing-heading/SKILL.md)",
+      "",
+      "[Across",
+      "- Another item](.agents/skills/missing-list/SKILL.md)",
+      "",
+      "[Across",
+      "1. Another item](.agents/skills/missing-ordered-item/SKILL.md)",
+      "",
+      "1. [A label across",
+      "2. sibling items](.agents/skills/missing-ordered-sibling/SKILL.md)",
+      "",
+      "1. Intro",
+      "   preceding prose",
+      "    [A continuation label across",
+      "2. sibling items](.agents/skills/missing-ordered-continuation/SKILL.md)",
+      "",
+      "1. Intro for a lazy continuation",
+      "[An example label crosses",
+      "2. sibling items](.agents/skills/missing-ordered-lazy/SKILL.md)",
+      "",
+      "- Outer item",
+      "  1. Inner item",
+      "  [A lazy label crosses",
+      "  2. sibling items](.agents/skills/missing-nested-ordered-lazy/SKILL.md)",
+      "",
+      "A paragraph outside the list.",
+      "",
+      "    [An indented code example",
+      "    spans lines](.agents/skills/missing-indented-code/SKILL.md)",
+      "",
+      "-     [An indented code example within a list",
+      "      spans lines](.agents/skills/missing-list-indented-code/SKILL.md)",
+      "",
+      "### [A heading with an unclosed label",
+      "across prose](.agents/skills/missing-heading-opener/SKILL.md)",
+      "",
+      "- List item with single-line skill links",
+      "  [Space indentation](.agents/skills/space-single/SKILL.md)",
+      "",
+      "  > Quoted prose inside the item.",
+      "",
+      "  [A link after the blank",
+      "  line keeps its enclosing list](.agents/skills/blank-list-wrap/SKILL.md)",
+      "\t[Tab indentation](.agents/skills/tab-single/SKILL.md)",
+      "  [Fragment in a continuation](.agents/skills/fragment-list/SKILL.md#heading)",
+      "  [A wrapped link",
+      "\twith a tabbed continuation](.agents/skills/tab-wrap/SKILL.md)",
+      "  [A wrapped label with deeper",
+      "\t\thanging indentation](.agents/skills/hanging-wrap/SKILL.md)",
+      "",
+      "  First paragraph of a list item.",
+      "",
+      "\t\t[An indented example after a blank line",
+      "\t\tcontinues in code](.agents/skills/missing-tab-code/SKILL.md)",
+      "",
+      "[Fragment in a paragraph](.agents/skills/fragment-paragraph/SKILL.md#heading)",
+      "",
+      "An unmatched [",
+      "",
+      "][A new link](.agents/skills/after-open-bracket/SKILL.md)",
+      "",
+      "Read [the bracketed",
+      "prose][Actual rules](.agents/skills/after-undefined-reference/SKILL.md)",
+      "",
+      "> Read [the quoted",
+      "> reference][]",
+      "",
+      "- > Read [the nested",
+      "  > reference]",
+      "",
+      "[the quoted reference]: .agents/skills/quoted-reference/SKILL.md",
+      "[the nested reference]: .agents/skills/nested-reference/SKILL.md",
+      "",
+      "[Across",
+      "<!-- A standalone comment -->",
+      "blocks](.agents/skills/missing-comment-break/SKILL.md)",
+      "",
+      "[Rules for",
+      "2. prose cases](.agents/skills/numbered-continuation/SKILL.md)",
+      "",
+      "A paragraph before a new quote",
+      "> 10. [Across",
+      "> 11. sibling items](.agents/skills/missing-quoted-ordered-items/SKILL.md)",
+      "",
+      "[Across",
+      "<div>",
+      "an HTML block](.agents/skills/missing-html-break/SKILL.md)",
+      "</div>",
+      "",
+      "- Outer item",
+      "  - [A nested label crosses",
+      "    <div>",
+      "    a block](.agents/skills/missing-nested-html/SKILL.md)",
+      "    </div>",
+      "",
+      "> Read [the rules",
+      "> in this quote](.agents/skills/quoted-continuation/SKILL.md).",
+      "",
+      "[A destination across",
+      "a paragraph](\n\n.agents/skills/missing-destination-break/SKILL.md)",
+      "",
+    ].join("\r\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a soft-wrapped skill link");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  assert.ok(files.includes(".agents/skills/wrapped/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/numbered-continuation/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/quoted-continuation/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/space-single/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/tab-single/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/fragment-list/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/blank-list-wrap/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/fragment-paragraph/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/tab-wrap/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/hanging-wrap/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/quoted-reference/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/nested-reference/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-open-bracket/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-undefined-reference/SKILL.md"));
+});
+
+test("level-one and level-two headings end Project specifics", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const skill = ".agents/skills/current/SKILL.md";
+  mkdirSync(join(repo, ".agents/skills/current"));
+  writeFileSync(join(repo, skill), "Current rules\n");
+  for (const boundary of [
+    " # An ATX section\n",
+    "  ## An ATX subsection\n",
+    "A Setext section\nwith a continued title\n===\n",
+    "`Code-only Setext heading`\n---\n",
+    "[A link inside\nthe Setext title](.agents/skills/missing-title/SKILL.md)\n---\n",
+  ]) {
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      [
+        "## Project specifics",
+        "",
+        "### Skill links",
+        "",
+        "[Current",
+        "rules](" + skill + ")",
+        "",
+        boundary,
+        "[Outside",
+        "Project specifics](.agents/skills/missing-later/SKILL.md)",
+        "",
+      ].join("\n"),
+    );
+    git("add", ".");
+    git("commit", "-m", "Base with a section boundary");
+    const result = run("review", {
+      baseRef: git("rev-parse", "HEAD"),
+      revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+      response: autoCoverage,
+    });
+    assert.equal(result.status, 0, boundary + result.stderr);
+    assert.ok(evidence(invocation().input).baseGuidance.some(({ filename }) => filename === skill));
+  }
+});
+
+test("reference definitions and list headings preserve the rest of Project specifics", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const names = [
+    "reference-rules",
+    "list-rules",
+    "after-html",
+    "following-prose",
+    "after-quoted-html",
+    "outside-quote",
+  ];
+  for (const name of names) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "<div>",
+      "- A literal list marker before the heading-like text",
+      "## Project specifics",
+      "</div>",
+      "",
+      "## Project specifics",
+      "",
+      "[Policy]: .agents/skills/reference-rules/SKILL.md",
+      "---",
+      "[Read the policy][Policy]",
+      "",
+      "- Item",
+      "  ## Local heading",
+      "  [Read the rules](.agents/skills/list-rules/SKILL.md)",
+      "",
+      "<div>",
+      "- A literal list marker inside the HTML block",
+      "## Heading-like text in HTML",
+      "</div>",
+      "",
+      "[Rules after the HTML](.agents/skills/after-html/SKILL.md)",
+      "",
+      "The runner also accepts a one-line definition directly after prose.",
+      "[After prose]: .agents/skills/following-prose/SKILL.md",
+      "[Read the adjacent definition][After prose]",
+      "",
+      "[Do not join this",
+      "[Boundary]: .agents/skills/following-prose/SKILL.md",
+      "across the definition](.agents/skills/missing-across-definition/SKILL.md)",
+      "",
+      "> <div>",
+      "> - A literal list marker",
+      "> ~~~",
+      "> </div>",
+      ">",
+      "> [Rules after the",
+      "> quoted HTML](.agents/skills/after-quoted-html/SKILL.md)",
+      "",
+      "> <div>",
+      "> ~~~",
+      "> </div>",
+      "[Rules after the quote](.agents/skills/outside-quote/SKILL.md)",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a separator and nested heading");
+  const result = run("review", {
+    baseRef: git("rev-parse", "HEAD"),
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
+});
+
+test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  for (const name of [
+    "active",
+    "policy",
+    "ordered",
+    "after-quote",
+    "after-list",
+    "after-attribute",
+    "after-raw",
+    "after-lazy",
+    "after-nested-lazy",
+    "after-quoted-fence",
+    "after-list-fence",
+    "after-indented-delimiter",
+    "after-prose-backticks",
+    "after-quoted-prose-backticks",
+    "after-literal-tilde",
+    "after-backtick-raw",
+    "after-backtick-comment",
+    "escaped-tag",
+    "escaped-raw-tag",
+    "after-literal-title",
+    "after-escaped-label",
+    "after-literal-definition",
+    "after-code-label",
+    "after-comment-label",
+    "after-escaped-close",
+    "even-wrapped-close",
+    "after-opaque-comment",
+    "after-short-comment",
+    "after-short-dash-comment",
+    "after-short-inline-comment",
+    "after-short-dash-inline-comment",
+    "after-literal-comment-end",
+    "after-even-comment-escape",
+    "after-code-run-width",
+    "after-fence-run-width",
+    "after-raw-close",
+    "after-adjacent-fences",
+    "after-quoted-adjacent-fences",
+    "visible-definition",
+    "after-fenced-comment",
+    "after-opaque-raw",
+    "after-quoted-opaque-raw",
+    "after-quoted-opaque-fence",
+    "after-thematic-break",
+    "after-escaped-backtick",
+    "after-escaped-tick-run",
+    "after-empty-list",
+  ]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "<!--",
+      "[policy]: .agents/skills/ignored-definition/SKILL.md",
+      "-->",
+      "## Project specifics",
+      "",
+      "Prose <!-- [Retired](.agents/skills/ignored-inline/SKILL.md) --> [Read the policy][policy]",
+      "   <!-- [Indented](.agents/skills/ignored-indented/SKILL.md) -->",
+      "",
+      "[Invalid target](.agents/skills/ignored-comment-in-target/SKILL.md <!-- Invalid -->)",
+      "",
+      "<!--",
+      "## Other section",
+      "~~~",
+      "[Retired again](.agents/skills/ignored-multiline/SKILL.md)",
+      "-->",
+      "",
+      "The marker `<!--` is an example.",
+      "",
+      "~~~",
+      "<!--",
+      "[Fenced](.agents/skills/ignored-fence/SKILL.md)",
+      "~~~",
+      "",
+      "[Current rules](.agents/skills/active/SKILL.md)",
+      "",
+      "1. Ordinary item text",
+      "   preceding prose",
+      "    An unmatched inline opener <!-- stays in this item",
+      "2. [Current ordered rules](.agents/skills/ordered/SKILL.md)",
+      "3. <!-- Another comment closes here -->",
+      "",
+      "> <!-- A quoted block comment",
+      ">",
+      "> [Retired](.agents/skills/ignored-quoted/SKILL.md)",
+      "> -->",
+      "",
+      "> <!-- A quoted block comment with no closing marker in this quote",
+      "> [Retired again](.agents/skills/ignored-unclosed-quote/SKILL.md)",
+      "[Rules after the quote](.agents/skills/after-quote/SKILL.md)",
+      "",
+      "1. <!-- A list item block comment",
+      "   ",
+      "   [Retired in this list](.agents/skills/ignored-list-comment/SKILL.md)",
+      "2. [Rules after the first item](.agents/skills/after-list/SKILL.md)",
+      "",
+      "- > <!-- A quote nested in a list item",
+      "  >",
+      "  > [Retired](.agents/skills/ignored-quoted-list/SKILL.md)",
+      "  > -->",
+      "",
+      "<!-- A standalone comment",
+      "--> [Invalid label opener",
+      "continues here](.agents/skills/ignored-after-closer/SKILL.md)",
+      "",
+      '<span title="<!-- literal marker">text</span> [Active](.agents/skills/after-attribute/SKILL.md) <!-- Real comment -->',
+      "",
+      "> `An inline code example",
+      "[Retired](.agents/skills/ignored-lazy-quote-code/SKILL.md)`",
+      "",
+      "- `A list code example",
+      "[Retired](.agents/skills/ignored-lazy-list-code/SKILL.md)`",
+      "",
+      "1. Ordinary list item",
+      "A lazy inline opener <!-- that cannot cross the sibling",
+      "2. [Rules after the lazy opener](.agents/skills/after-lazy/SKILL.md)",
+      "3. <!-- A separate comment -->",
+      "",
+      "- Outer item",
+      "  1. Inner item",
+      "  A lazy inline opener <!-- that cannot cross the nested sibling",
+      "  2. [Rules after the nested opener](.agents/skills/after-nested-lazy/SKILL.md)",
+      "  3. <!-- A separate nested comment -->",
+      "",
+      '<textarea naïve="example">',
+      "<!-- A literal marker with no terminator",
+      "[Retired](.agents/skills/ignored-raw-text/SKILL.md)",
+      "</textarea>",
+      "",
+      "[Rules after raw text](.agents/skills/after-raw/SKILL.md)",
+      "",
+      "> ~~~markdown",
+      "> <!-- An example comment opener",
+      "> [Retired](.agents/skills/ignored-quoted-fence/SKILL.md)",
+      "> ~~~",
+      "> [Rules after the fence](.agents/skills/after-quoted-fence/SKILL.md)",
+      "",
+      "- ~~~markdown",
+      "  <!-- Another example comment opener",
+      "  [Retired](.agents/skills/ignored-list-fence/SKILL.md)",
+      "  ~~~",
+      "  [Rules after the list fence](.agents/skills/after-list-fence/SKILL.md)",
+      "",
+      "- An inline comment starts here <!--",
+      "[Retired on a lazy line](.agents/skills/ignored-lazy-inline-comment/SKILL.md) -->",
+      "",
+      "~~~",
+      "- An example that looks like a list",
+      "    ~~~",
+      "[Retired](.agents/skills/ignored-indented-closer/SKILL.md)",
+      "~~~",
+      "[Rules after the real closer](.agents/skills/after-indented-delimiter/SKILL.md)",
+      "",
+      "A prose ``` opener",
+      "~~~",
+      "```",
+      "[Retired](.agents/skills/ignored-fence-after-prose/SKILL.md)",
+      "~~~",
+      "[Rules after the fence](.agents/skills/after-prose-backticks/SKILL.md)",
+      "",
+      "> A quoted prose ``` opener",
+      "> ~~~",
+      "> ```",
+      "> [Retired](.agents/skills/ignored-quoted-fence-after-prose/SKILL.md)",
+      "> ~~~",
+      "> [Rules after the fence](.agents/skills/after-quoted-prose-backticks/SKILL.md)",
+      "",
+      "Literal " + "~".repeat(4096) + " [Rules](.agents/skills/after-literal-tilde/SKILL.md)",
+      "",
+      "An unmatched ` opener",
+      "<!-- A comment with a literal `",
+      "[Retired](.agents/skills/ignored-backtick-before-comment/SKILL.md)",
+      "-->",
+      "[Rules after the comment](.agents/skills/after-backtick-comment/SKILL.md)",
+      "",
+      "An unmatched ` opener",
+      "<textarea>",
+      "A literal `",
+      "<!-- A literal comment opener",
+      "</textarea>",
+      "",
+      "[Rules after the raw block](.agents/skills/after-backtick-raw/SKILL.md)",
+      "",
+      String.raw`\<span title="[Rules](.agents/skills/escaped-tag/SKILL.md)">`,
+      String.raw`\<textarea title="[Rules](.agents/skills/escaped-raw-tag/SKILL.md)">`,
+      String.raw`\\<span title="[Attribute](.agents/skills/ignored-even-backslashes/SKILL.md)">`,
+      "",
+      'Literal ](url "<!--") [Retired](.agents/skills/ignored-literal-title/SKILL.md) --> [Rules](.agents/skills/after-literal-title/SKILL.md)',
+      String.raw`\[example](url "<!--") [Retired](.agents/skills/ignored-escaped-label/SKILL.md) --> [Rules](.agents/skills/after-escaped-label/SKILL.md)`,
+      'Literal ]: url "<!--"',
+      "[Retired](.agents/skills/ignored-literal-definition/SKILL.md)",
+      "--> [Rules](.agents/skills/after-literal-definition/SKILL.md)",
+      "",
+      'Fake `[label` ](url "<!--") [Retired](.agents/skills/ignored-code-label/SKILL.md) --> [Rules](.agents/skills/after-code-label/SKILL.md)',
+      'Before <!-- [label --> ](url "<!--") [Retired](.agents/skills/ignored-comment-label/SKILL.md) --> [Rules](.agents/skills/after-comment-label/SKILL.md)',
+      String.raw`[label\](url "<!--") [Retired](.agents/skills/ignored-escaped-close/SKILL.md) --> [Rules](.agents/skills/after-escaped-close/SKILL.md)`,
+      "",
+      "<!--",
+      "- A list marker inside a comment",
+      "-->",
+      "[Rules immediately",
+      "after the comment](.agents/skills/after-opaque-comment/SKILL.md)",
+      "",
+      "<!-->",
+      "[Rules after a short block](.agents/skills/after-short-comment/SKILL.md)",
+      "",
+      "<!--->",
+      "[Rules after a short block](.agents/skills/after-short-dash-comment/SKILL.md)",
+      "",
+      "Text <!--> [Rules after a short inline comment](.agents/skills/after-short-inline-comment/SKILL.md) <!-- An actual comment -->",
+      "",
+      "Text <!---> [Rules after a short inline comment](.agents/skills/after-short-dash-inline-comment/SKILL.md) <!-- An actual comment -->",
+      "",
+      "<!--",
+      "--!>",
+      "[Retired](.agents/skills/ignored-nonliteral-comment-end/SKILL.md)",
+      "-->",
+      "[Rules after the literal end](.agents/skills/after-literal-comment-end/SKILL.md)",
+      "",
+      "Text \\\\<!-- [Retired](.agents/skills/ignored-even-comment-escape/SKILL.md) --> [Rules](.agents/skills/after-even-comment-escape/SKILL.md)",
+      "",
+      "An example `with two literal ticks `` [Retired](.agents/skills/ignored-code-run-width/SKILL.md)` [Rules](.agents/skills/after-code-run-width/SKILL.md)",
+      "",
+      "~~~~",
+      "~~~",
+      "[Retired](.agents/skills/ignored-fence-run-width/SKILL.md)",
+      "~~~~~",
+      "[Rules after the longer closer](.agents/skills/after-fence-run-width/SKILL.md)",
+      "",
+      "<TeXtArEa>",
+      "</textareax>",
+      "[Retired](.agents/skills/ignored-raw-close/SKILL.md)",
+      "</tExTaReA >",
+      "[Rules after raw text](.agents/skills/after-raw-close/SKILL.md)",
+      "",
+      "10.",
+      "    ~~~",
+      "    [A wrapped fenced",
+      "    example](.agents/skills/ignored-empty-list-fence/SKILL.md)",
+      "    ~~~",
+      "",
+      "[Rules after the list](.agents/skills/after-empty-list/SKILL.md)",
+      "",
+      "<textarea>",
+      "- A list marker inside raw text",
+      "</textarea>",
+      "[Rules immediately",
+      "after the raw block](.agents/skills/after-opaque-raw/SKILL.md)",
+      "",
+      "> <textarea>",
+      "> - A list marker inside quoted raw text",
+      "> </textarea>",
+      "> [Rules immediately",
+      "> after the quoted raw block](.agents/skills/after-quoted-opaque-raw/SKILL.md)",
+      "",
+      "> ~~~",
+      "> - A list marker inside quoted code",
+      "> ~~~",
+      "> [Rules immediately",
+      "> after the quoted fence](.agents/skills/after-quoted-opaque-fence/SKILL.md)",
+      "",
+      "<div>",
+      "<!-- An opaque comment does not end the HTML block -->",
+      "[A wrapped HTML",
+      "example](.agents/skills/ignored-ordinary-html/SKILL.md)",
+      "</div>",
+      "",
+      "> <div>",
+      "> <!--",
+      "> A multiline comment inside quoted HTML",
+      "> -->",
+      "> [A wrapped quoted HTML",
+      "> example](.agents/skills/ignored-quoted-ordinary-html/SKILL.md)",
+      "> </div>",
+      "",
+      "[An apparent wrapped label",
+      "with an escaped close\\](.agents/skills/ignored-escaped-wrapped-label/SKILL.md)",
+      "",
+      "[A valid wrapped label",
+      "with a literal slash\\\\](.agents/skills/even-wrapped-close/SKILL.md)",
+      "",
+      "Prose before a thematic break",
+      "* * *",
+      "[Rules directly",
+      "after the break](.agents/skills/after-thematic-break/SKILL.md)",
+      "",
+      "Escaped \\` <!-- literal ` [Retired](.agents/skills/ignored-escaped-backtick/SKILL.md) --> [Rules](.agents/skills/after-escaped-backtick/SKILL.md)",
+      "Escaped first tick \\```[Code](.agents/skills/ignored-escaped-tick-run/SKILL.md)`` [Rules](.agents/skills/after-escaped-tick-run/SKILL.md)",
+      "",
+      "~~~",
+      "- A literal list marker",
+      "  ~~~",
+      "  <!-- A standalone comment after the fence",
+      "[Retired](.agents/skills/ignored-comment-after-fence/SKILL.md)",
+      "-->",
+      "[Rules after the comment](.agents/skills/after-fenced-comment/SKILL.md)",
+      "",
+      "~~~",
+      "<div>",
+      "~~~",
+      "~~~",
+      "[Retired](.agents/skills/ignored-adjacent-fence/SKILL.md)",
+      "~~~",
+      "[Rules after the fences](.agents/skills/after-adjacent-fences/SKILL.md)",
+      "",
+      "<!--",
+      "~~~",
+      "-->",
+      "~~~",
+      "[Retired](.agents/skills/ignored-fence-after-literal-marker/SKILL.md)",
+      "~~~",
+      "",
+      "> ~~~",
+      "> <div>",
+      "> ~~~",
+      "> ~~~",
+      "> [Retired](.agents/skills/ignored-quoted-adjacent-fence/SKILL.md)",
+      "> ~~~",
+      "> [Rules after the quoted fences](.agents/skills/after-quoted-adjacent-fences/SKILL.md)",
+      "",
+      "<div>",
+      "[Real policy]: .agents/skills/ignored-html-definition/SKILL.md",
+      "</div>",
+      "",
+      "[Read the wrapped",
+      "policy][Real policy]",
+      "",
+      "<div>",
+      "~~~",
+      "[Retired](.agents/skills/ignored-fence-in-html/SKILL.md)",
+      "~~~",
+      "</div>",
+      "",
+      "[Real policy]: .agents/skills/visible-definition/SKILL.md",
+      "",
+      "## Other section",
+      "",
+      "<b>[policy]: .agents/skills/ignored-tag-prefix/SKILL.md",
+      "[policy]: .agents/skills/ignored-trailing-comment/SKILL.md <!-- Invalid definition -->",
+      "",
+      "[policy]: .agents/skills/policy/SKILL.md",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with inactive skill links in comments");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  assert.ok(files.includes(".agents/skills/active/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/policy/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/ordered/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quote/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-list/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-attribute/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-lazy/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-nested-lazy/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quoted-fence/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-list-fence/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-indented-delimiter/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-prose-backticks/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quoted-prose-backticks/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-tilde/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-backtick-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-backtick-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/escaped-tag/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/escaped-raw-tag/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-title/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-definition/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-code-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-comment-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-close/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/even-wrapped-close/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-opaque-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-dash-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-inline-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-dash-inline-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-comment-end/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-even-comment-escape/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-code-run-width/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-fence-run-width/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-raw-close/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-adjacent-fences/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quoted-adjacent-fences/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/visible-definition/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-fenced-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-opaque-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quoted-opaque-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-quoted-opaque-fence/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-thematic-break/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-backtick/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-tick-run/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-empty-list/SKILL.md"));
+  assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("literal comment markers leave later base skill links visible", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  for (const name of ["active", "inline-title", "reference-title", "next"]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  for (const literal of [
+    String.raw`The text \<!-- introduces an escaped marker.`,
+    "This unclosed inline opener <!-- is prose.",
+    '[Inline](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    '[Read `[help]`](.agents/skills/inline-title/SKILL.md "A literal <!-- marker") [Next](.agents/skills/next/SKILL.md) <!-- A real comment -->',
+    '[Inline with a\nwrapped label](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    String.raw`[Inline](.agents/skills/inline-title/SKILL.md "An escaped \" quote and <!-- marker")`,
+    '[Definition]: .agents/skills/reference-title/SKILL.md "A literal <!-- marker"\n\n[Definition]',
+  ]) {
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      "## Project specifics\n\n" +
+        literal +
+        "\n\n[Active](.agents/skills/active/SKILL.md)\n\n<!-- A real comment -->\n",
+    );
+    git("add", ".");
+    git("commit", "-m", "Base with a literal comment marker");
+    const baseRef = git("rev-parse", "HEAD");
+    const result = run("review", {
+      baseRef,
+      revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+      response: autoCoverage,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+    assert.ok(files.includes(".agents/skills/active/SKILL.md"), literal);
+    for (const name of ["inline-title", "reference-title", "next"]) {
+      if (literal.includes(name)) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), literal);
+    }
+  }
 });
 
 test("an empty scoped AGENTS.md makes coverage incomplete after ancillary traversal", (t) => {

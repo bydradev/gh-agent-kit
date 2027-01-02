@@ -476,6 +476,82 @@ for variant in edited embedded mixed partial-crlf unterminated; do
   done
 done
 
+it "launcher adoption preserves an unterminated final line, including a trailing CR"
+for variant in lf crlf bare-cr; do
+  case "$variant" in
+    lf)
+      printf 'first\nlast' > "$kit/$review_launcher"
+      printf 'first\r\nlast' > "$work/launcher-alternate"
+      rejected=$'first\r\nlast\r\n'
+      ;;
+    crlf)
+      printf 'first\r\nlast' > "$kit/$review_launcher"
+      printf 'first\nlast' > "$work/launcher-alternate"
+      rejected=$'first\nlast\n'
+      ;;
+    bare-cr)
+      printf 'first\nlast\r' > "$kit/$review_launcher"
+      printf 'first\r\nlast\r' > "$work/launcher-alternate"
+      rejected=$'first\r\nlast'
+      ;;
+  esac
+  new_target
+  mkdir -p "$t/.github/scripts"
+  cp "$work/launcher-alternate" "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+  check contains "$work/out" "unchanged  $review_launcher"
+  KIT_ALLOW_DIRTY=1 check install "$t"
+  check cmp -s "$work/launcher-alternate" "$t/$review_launcher"
+
+  printf '%s' "$rejected" > "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+done
+git -C "$kit" checkout -q "$head" -- "$review_launcher"
+
+it "launcher adoption rejects mixed conversions and preserves a CR inside a line"
+for variant in ambiguous mixed swapped embedded; do
+  new_target
+  mkdir -p "$t/.github/scripts"
+  case "$variant" in
+    ambiguous)
+      printf 'first\r\r\nlast\r\n' > "$kit/$review_launcher"
+      printf 'first\r\nlast\n' > "$t/$review_launcher"
+      ;;
+    mixed)
+      printf 'first\r\nlast\n' > "$kit/$review_launcher"
+      printf 'first\r\r\nlast\r\n' > "$t/$review_launcher"
+      ;;
+    swapped)
+      printf 'first\r\nlast\n' > "$kit/$review_launcher"
+      printf 'first\nlast\r\n' > "$t/$review_launcher"
+      ;;
+    embedded)
+      printf 'fi\rrst\r\nlast\r\n' > "$kit/$review_launcher"
+      printf 'fi\rrst\nlast\n' > "$t/$review_launcher"
+      ;;
+  esac
+  if [ "$variant" = embedded ]; then
+    check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+    check contains "$work/out" "unchanged  $review_launcher"
+    cp "$t/$review_launcher" "$work/launcher-alternate"
+    KIT_ALLOW_DIRTY=1 check install "$t"
+    check cmp -s "$work/launcher-alternate" "$t/$review_launcher"
+  else
+    snapshot "$t" > "$work/before"
+    for run in check_mode install; do
+      check test "$(KIT_ALLOW_DIRTY=1 "$run" "$t"; echo $?)" = 2
+      check contains "$work/out" "$review_launcher differs from the kit's copy"
+      snapshot "$t" > "$work/after"
+      check cmp -s "$work/before" "$work/after"
+    done
+  fi
+  cp "$kit/$review_launcher" "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+  check contains "$work/out" "unchanged  $review_launcher"
+done
+git -C "$kit" checkout -q "$head" -- "$review_launcher"
+
 it "an edited launcher is refused even when the current kit lock lists it"
 new_target
 check install "$t"

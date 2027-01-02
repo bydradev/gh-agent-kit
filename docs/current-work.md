@@ -14,6 +14,13 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
+### Weekly launcher check and local skill discovery (2027-01-02)
+
+The weekly check accepts a uniform LF or CRLF launcher with the locked
+mode. Local review follows skill links with soft-wrapped labels within
+a paragraph and ignores links inside HTML comments. Both changes reach
+targets when they install the updated kit.
+
 ### Supporting excerpts for local review and scan (2026-12-30)
 
 The [local pre-PR commands](setup.md#local-pre-pr-review-and-scan) add

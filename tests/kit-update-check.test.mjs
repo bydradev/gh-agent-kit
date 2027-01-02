@@ -13,6 +13,8 @@ const compareScript = stepScript("kit-update-check.yml", "Compare the lock with 
 const noticeScript = stepScript("kit-update-check.yml", "Open, update or close the notice");
 
 const SOURCE = "github.com/acme/kit";
+const LAUNCHER = ".github/scripts/review-local.mjs";
+const LAUNCHER_TEXT = fs.readFileSync(path.join(root, LAUNCHER), "utf8").replaceAll("\r\n", "\n");
 const WORKFLOW = ".github/workflows/example+workflow.yml";
 const SKILL = ".agents/skills/example/SKILL.md";
 const LINK = ".claude/skills/example";
@@ -38,6 +40,12 @@ const releaseReport = (...lines) => ["Release changes and Work tracking", ...lin
 const localReport = (...lines) => ["Local differences from the locked ref", ...lines, "", ""].join("\n");
 const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].join("\n");
 
+function preserveFixtureBytes(repo) {
+  const attributes = path.join(repo, ".git/info/attributes");
+  fs.mkdirSync(path.dirname(attributes), { recursive: true });
+  fs.appendFileSync(attributes, `\n/${LAUNCHER} -text -eol\n/keep.txt -text -eol\n`);
+}
+
 // A kit with two commits (three with moves or forms), each a release
 // (v0.1.0, v0.2.0, v0.3.0), served at https://github.com/acme/kit.git
 // through a url.insteadOf in a global git config of the test's own. after()
@@ -46,11 +54,11 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 // one, adds one and drops one, and v0.3.0 changes only a form.
 // With block, v0.2.0 adds docs/agents-md-block.md with the Work tracking
 // block between its markers (v0.1.0 has none).
-function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false, emptyLatest = false, trackedExtras = false } = {}) {
+function kitFixture(t, { moves = false, forms = false, block = false, blockDoc = BLOCK_DOC, many = false, workflow = WORKFLOW_TEXT, aliases = false, emptyLatest = false, trackedExtras = false, launcher } = {}) {
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
-  const git = (...args) =>
+  const gitRaw = (...args) =>
     execFileSync("git", args, {
       cwd: work,
       encoding: "utf8",
@@ -62,7 +70,8 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
         GIT_COMMITTER_NAME: "Test",
         GIT_COMMITTER_EMAIL: "test@example.com",
       },
-    }).trim();
+    });
+  const git = (...args) => gitRaw(...args).trim();
   const write = (file, content, mode = 0o644) => {
     if (aliases && file === "kit-manifest.txt") {
       content = content
@@ -77,14 +86,17 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   };
   write(WORKFLOW, workflow);
   write(SKILL, "# Example skill\n");
+  if (launcher !== undefined) write(LAUNCHER, launcher);
   if (trackedExtras) {
     write("docs/agents-md-block.md", "Baseline for a dirty-only managed file\n");
     write(".github/workflows/extra.yml", WORKFLOW_TEXT);
     write("extra-mode.sh", "#!/bin/sh\n", 0o755);
   }
-  git("init", "-q", "-b", "main");
+  git("init", "-q", "--template=", "-b", "main");
   git("config", "commit.gpgsign", "false");
-  const common = WORKFLOW + "\n" + SKILL + "\n";
+  git("config", "core.autocrlf", "false");
+  preserveFixtureBytes(work);
+  const common = WORKFLOW + "\n" + SKILL + "\n" + (launcher === undefined ? "" : LAUNCHER + "\n");
   write(
     "kit-manifest.txt",
     common + "# the kit's files\na.txt\nrun.sh\ngone.txt\nkeep.txt\nseed s1.md\nseed s2.md\n" +
@@ -130,6 +142,9 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   git("add", "-A");
   git("commit", "-q", "-m", "second");
   const second = git("rev-parse", "HEAD");
+  if (launcher !== undefined) {
+    assert.equal(gitRaw("cat-file", "blob", second + ":" + LAUNCHER), launcher);
+  }
   git("tag", "-a", "-m", "v0.2.0", "v0.2.0");
   let third;
   if (moves) {
@@ -166,7 +181,7 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   const dir = tempDir(t);
   const target = path.join(dir, "target");
   fs.mkdirSync(target);
-  const git = (...args) =>
+  const gitRaw = (...args) =>
     execFileSync("git", args, {
       cwd: target,
       encoding: "utf8",
@@ -178,14 +193,17 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
         GIT_COMMITTER_NAME: "Test",
         GIT_COMMITTER_EMAIL: "test@example.com",
       },
-    }).trim();
+    });
+  const git = (...args) => gitRaw(...args).trim();
   const put = (file, bytes) => {
     const full = path.join(target, file);
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, bytes);
   };
-  git("init", "-q", "-b", "main");
+  git("init", "-q", "--template=", "-b", "main");
   git("config", "commit.gpgsign", "false");
+  git("config", "core.autocrlf", "false");
+  preserveFixtureBytes(target);
   if (lock?.paths?.length) {
     git("fetch", "--quiet", "--no-tags", kit.bare, lock.ref);
     git("checkout", "--quiet", "--detach", "FETCH_HEAD");
@@ -232,7 +250,8 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   const report = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, "utf8") : "";
   const hasReleaseChanges = fs.existsSync(path.join(temp, "kit-release.out")) &&
     fs.statSync(path.join(temp, "kit-release.out")).size > 0;
-  return { ...r, outputs, report, hasReleaseChanges };
+  const committedBlob = (file) => gitRaw("cat-file", "blob", head + ":" + file);
+  return { ...r, outputs, report, hasReleaseChanges, committedBlob };
 }
 
 const FORMS = ".github/ISSUE_TEMPLATE";
@@ -620,6 +639,120 @@ test("local edits are reported at, before and past the latest release", (t) => {
   }
 });
 
+test("only uniform line endings are interchangeable for the stable launcher", (t) => {
+  const kit = kitFixture(t, { launcher: LAUNCHER_TEXT });
+  const lock = LOCK_AT(kit.second, true);
+  lock.paths.push(LAUNCHER);
+  const crlf = LAUNCHER_TEXT.replaceAll("\n", "\r\n");
+  const changed = localReport("changed    " + LAUNCHER);
+  for (const [name, text, mode, report] of [
+    ["LF", LAUNCHER_TEXT, 0o644, ""],
+    ["uniform CRLF", crlf, 0o644, ""],
+    ["mixed endings", crlf.replace("\r\n", "\n"), 0o644, changed],
+    ["edited content", crlf + "// Edit\r\n", 0o644, changed],
+    ["embedded CR", "\r" + crlf, 0o644, changed],
+    ["missing final newline", crlf.slice(0, -2), 0o644, changed],
+    ["different mode with LF", LAUNCHER_TEXT, 0o755, changed],
+    ["different mode with CRLF", crlf, 0o755, changed],
+  ]) {
+    const r = compare(t, kit, lock, undefined, {
+      edit(target) {
+        const file = path.join(target, LAUNCHER);
+        fs.writeFileSync(file, text);
+        fs.chmodSync(file, mode);
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.committedBlob(LAUNCHER), text, name);
+    assert.equal(r.report, report, name);
+    assert.equal(r.outputs.state, report ? "behind" : "current", name);
+  }
+  const nonLauncher = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, "keep.txt"), "keep\r\n");
+    },
+  });
+  assert.equal(nonLauncher.status, 0, nonLauncher.stderr);
+  assert.equal(nonLauncher.committedBlob("keep.txt"), "keep\r\n");
+  assert.equal(nonLauncher.report, localReport("changed    keep.txt"));
+  const crlfKit = kitFixture(t, { launcher: crlf });
+  const crlfLock = LOCK_AT(crlfKit.second, true);
+  crlfLock.paths.push(LAUNCHER);
+  const lfTarget = compare(t, crlfKit, crlfLock, undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, LAUNCHER), LAUNCHER_TEXT);
+    },
+  });
+  assert.equal(lfTarget.status, 0, lfTarget.stderr);
+  assert.equal(lfTarget.committedBlob(LAUNCHER), LAUNCHER_TEXT);
+  assert.equal(lfTarget.report, "");
+});
+
+test("launcher drift uses committed bytes when the checkout differs", (t) => {
+  const kit = kitFixture(t, { launcher: "first\r\nlast\r\n" });
+  const lock = LOCK_AT(kit.second, true);
+  lock.paths.push(LAUNCHER);
+  const committed = "first\r\nlast\n";
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, LAUNCHER), committed);
+    },
+    dirty(target) {
+      fs.writeFileSync(path.join(target, LAUNCHER), "first\nlast\n");
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.committedBlob(LAUNCHER), committed);
+  assert.equal(r.report, localReport("changed    " + LAUNCHER));
+  assert.equal(r.outputs.state, "behind");
+});
+
+test("launcher comparison preserves the final newline state of both blobs", (t) => {
+  for (const [before, alternate, addedEnding] of [
+    ["first\nlast", "first\r\nlast", "\r\n"],
+    ["first\r\nlast", "first\nlast", "\n"],
+  ]) {
+    const kit = kitFixture(t, { launcher: before });
+    const lock = LOCK_AT(kit.second, true);
+    lock.paths.push(LAUNCHER);
+    for (const [text, expected] of [
+      [before, ""],
+      [alternate, ""],
+      [alternate + addedEnding, localReport("changed    " + LAUNCHER)],
+    ]) {
+      const r = compare(t, kit, lock, undefined, {
+        edit(target) {
+          fs.writeFileSync(path.join(target, LAUNCHER), text);
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.report, expected, JSON.stringify({ before, text }));
+    }
+  }
+});
+
+test("launcher comparison rejects ambiguous CRCRLF conversion and preserves embedded CR", (t) => {
+  for (const [before, alternate, expected] of [
+    ["first\r\r\nlast\r\n", "first\r\nlast\n", localReport("changed    " + LAUNCHER)],
+    ["first\r\nlast\n", "first\r\r\nlast\r\n", localReport("changed    " + LAUNCHER)],
+    ["first\r\nlast\n", "first\nlast\r\n", localReport("changed    " + LAUNCHER)],
+    ["fi\rrst\r\nlast\r\n", "fi\rrst\nlast\n", ""],
+  ]) {
+    const kit = kitFixture(t, { launcher: before });
+    const lock = LOCK_AT(kit.second, true);
+    lock.paths.push(LAUNCHER);
+    for (const [text, report] of [[before, ""], [alternate, expected]]) {
+      const r = compare(t, kit, lock, undefined, {
+        edit(target) {
+          fs.writeFileSync(path.join(target, LAUNCHER), text);
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.report, report, JSON.stringify({ before, text }));
+    }
+  }
+});
+
 test("only real workflow SHA pins and their version annotations are ignored", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.second, true);
@@ -983,7 +1116,7 @@ test("a local-only notice uses a local-differences title", (t) => {
   assert.ok(r.writes[0].some((arg) => arg.includes("Correct executable-bit differences that persist after installation by hand.")));
 });
 
-test("a clean real installation and an action pin bump alone both stay current", (t) => {
+test("real installs stay current with action pin bumps or a uniform CRLF launcher", (t) => {
   const dir = tempDir(t);
   const clone = path.join(dir, "kit");
   const config = path.join(dir, "gitconfig");
@@ -1005,6 +1138,12 @@ test("a clean real installation and an action pin bump alone both stay current",
     const bumped = actual.replace(/(uses: actions\/checkout@)[0-9a-f]{40} # v[0-9.]+/, "$1" + "b".repeat(40) + " # v99.0.0");
     assert.notEqual(bumped, actual);
     fs.writeFileSync(file, bumped);
+  }, (target) => {
+    const file = path.join(target, LAUNCHER);
+    const crlf = fs.readFileSync(file, "utf8").replaceAll(/\r?\n/g, "\r\n");
+    fs.writeFileSync(file, crlf);
+    install(target);
+    assert.equal(fs.readFileSync(file, "utf8"), crlf);
   }]) {
     const r = compare(t, { config }, null, agentsWith(""), { install, edit });
     assert.equal(r.status, 0, r.stderr);
