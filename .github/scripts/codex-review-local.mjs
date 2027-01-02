@@ -406,6 +406,7 @@ function markdownLines(text, original = text) {
   let previous = { containers: [], block: true };
   for (const source of text.split("\n")) {
     const { columns: line, positions } = markdownColumns(source);
+    const sourceOffset = (column) => start + (positions[column] ?? column);
     let offset = 0;
     const containers = [];
     const prefixOffsets = [];
@@ -430,7 +431,7 @@ function markdownLines(text, original = text) {
       const rest = line.slice(offset);
       const quote = rest.match(markdownQuotePrefix);
       if (quote) {
-        containers.push({ quote: true });
+        containers.push({ quote: true, origin: sourceOffset(offset + rest.search(/\S/)) });
         offset += quote[0].length;
         prefixOffsets.push(offset);
         continue;
@@ -448,7 +449,7 @@ function markdownLines(text, original = text) {
       )
         break;
       const width = list[0].length - padding + (padding > 4 || !padding ? 1 : padding);
-      containers.push({ width });
+      containers.push({ width, origin: sourceOffset(offset + rest.search(/\S/)) });
       offset += width;
       prefixOffsets.push(offset);
     }
@@ -477,8 +478,8 @@ function markdownLines(text, original = text) {
       containers.length === inherited &&
       (droppedPrefix || previous.ambiguous);
     const paragraph = block ? undefined : ((continuation || ambiguous) && previous.paragraph) || {};
-    const marker = indent <= 3 ? start + (positions[offset + indent] ?? offset + indent) : -1;
-    const sourcePrefixEnds = prefixOffsets.map((prefix) => start + (positions[prefix] ?? prefix));
+    const marker = indent <= 3 ? sourceOffset(offset + indent) : -1;
+    const sourcePrefixEnds = prefixOffsets.map(sourceOffset);
     const prefixEnd = sourcePrefixEnds.at(-1) ?? start;
     previous = {
       end,
@@ -581,6 +582,23 @@ function opaqueMarkdownBlock(text, lines, opening, start, end) {
   return result + text.slice(contentStart, end).replace(/[^\n]/g, " ");
 }
 
+function visibleMarkdownLine(line, masked) {
+  // Delimiters already hidden by an opaque block cannot open a container.
+  const depth = line.containers.findIndex(({ origin }) => masked[origin] === " ");
+  if (depth < 0) return line;
+  const visiblePrefix = line.prefixOffsets[depth - 1] ?? 0;
+  const rest = line.line.slice(visiblePrefix);
+  const originalPrefix = line.prefixOffsets.at(-1) ?? 0;
+  const margin = rest.search(/\S/);
+  const atOriginalMarker =
+    visiblePrefix + margin === originalPrefix + line.line.slice(originalPrefix).search(/\S/);
+  return {
+    ...line,
+    marker: margin >= 0 && margin <= 3 && atOriginalMarker ? line.marker : -1,
+    containers: line.containers.slice(0, depth),
+  };
+}
+
 function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
@@ -606,7 +624,7 @@ function maskMarkdownExamples(text, lines) {
   const opaqueParts = [];
   let opaqueEnd = 0;
   for (let match; (match = examples.exec(text));) {
-    const line = markdownLineAt(text, lines, match.index);
+    const line = visibleMarkdownLine(markdownLineAt(text, lines, match.index), masked);
     const blockStart = line.marker === match.index;
     const run = match.groups.run;
     const fence = run && blockStart && line.fence;
@@ -669,7 +687,7 @@ function maskMarkdownExamples(text, lines) {
   return { masked: masked.join(""), paragraphText };
 }
 
-function projectSpecificsEnd(text, prose, lines, start) {
+function projectSpecificsEnd(text, prose, lines, definitionOffsets, start) {
   const atx = /^ {0,3}#{1,2}(?=[ \t]|$)/;
   const setext = /^ {0,3}(?:-+|=+)[ \t]*$/;
   let previousParagraph;
@@ -678,11 +696,13 @@ function projectSpecificsEnd(text, prose, lines, start) {
     if (offset < start) continue;
     const source = text.slice(offset, line.end);
     const visible = prose.slice(offset, line.end);
-    if (atx.test(source) && atx.test(visible)) return offset;
-    if (!line.containers.length && previousParagraph && setext.test(source) && source === visible) {
+    const topLevel = !line.containers.length && !line.ordinaryHtml;
+    if (topLevel && atx.test(source) && atx.test(visible)) return offset;
+    if (topLevel && previousParagraph && setext.test(source) && source === visible) {
       return paragraphStart;
     }
-    const paragraph = line.containers.length ? undefined : line.wrap;
+    // Consumed reference definitions cannot form a Setext heading title.
+    const paragraph = topLevel && !definitionOffsets.has(offset) ? line.wrap : undefined;
     if (paragraph !== previousParagraph) paragraphStart = offset;
     previousParagraph = paragraph;
   }
@@ -696,6 +716,7 @@ function linkedReviewSkills(filename, rules) {
   const { masked, paragraphText } = maskMarkdownExamples(text, lines);
   if (paragraphText !== text) lines = markdownLines(paragraphText, text);
   const references = new Map();
+  const definitionOffsets = new Set();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
   const definitionTail = String.raw`:[ \t]*${markdownLinkDestination}(?:[ \t]+${markdownLinkTitle})?[ \t]*$`;
   const definitionPattern = new RegExp(String.raw`^ {0,3}\[([^\[\]\n]+)\]${definitionTail}`, "gm");
@@ -710,12 +731,14 @@ function linkedReviewSkills(filename, rules) {
       return definition;
     const id = referenceId(text.slice(start, start + label.length));
     if (!references.has(id)) references.set(id, quoted ?? bare);
+    definitionOffsets.add(offset);
     return " ".repeat(definition.length);
   });
   const heading = /^## Project specifics[^\S\n]*\n/m.exec(prose);
   if (!heading) return [];
   const projectStart = heading.index + heading[0].length;
-  const project = prose.slice(projectStart, projectSpecificsEnd(text, prose, lines, projectStart));
+  const end = projectSpecificsEnd(text, prose, lines, definitionOffsets, projectStart);
+  const project = prose.slice(projectStart, end);
   const linkPattern = new RegExp(
     String.raw`(?<![!\\])\[([^\[\]]+)\](?:${markdownInlineTarget}|\[([^\[\]\n]*)\]|(?![([]))`,
     "dg",

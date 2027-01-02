@@ -1905,6 +1905,7 @@ test("level-one and level-two headings end Project specifics", (t) => {
     " # An ATX section\n",
     "  ## An ATX subsection\n",
     "A Setext section\nwith a continued title\n===\n",
+    "`Code-only Setext heading`\n---\n",
     "[A link inside\nthe Setext title](.agents/skills/missing-title/SKILL.md)\n---\n",
   ]) {
     writeFileSync(
@@ -1933,6 +1934,50 @@ test("level-one and level-two headings end Project specifics", (t) => {
     assert.equal(result.status, 0, boundary + result.stderr);
     assert.ok(evidence(invocation().input).baseGuidance.some(({ filename }) => filename === skill));
   }
+});
+
+test("reference definitions and list headings preserve the rest of Project specifics", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const names = ["reference-rules", "list-rules", "after-html", "following-prose"];
+  for (const name of names) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "## Project specifics",
+      "",
+      "[Policy]: .agents/skills/reference-rules/SKILL.md",
+      "---",
+      "[Read the policy][Policy]",
+      "",
+      "- Item",
+      "  ## Local heading",
+      "  [Read the rules](.agents/skills/list-rules/SKILL.md)",
+      "",
+      "<div>",
+      "## Heading-like text in HTML",
+      "</div>",
+      "",
+      "[Rules after the HTML](.agents/skills/after-html/SKILL.md)",
+      "",
+      "The runner also accepts a one-line definition directly after prose.",
+      "[After prose]: .agents/skills/following-prose/SKILL.md",
+      "[Read the adjacent definition][After prose]",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a separator and nested heading");
+  const result = run("review", {
+    baseRef: git("rev-parse", "HEAD"),
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  for (const name of names) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), name);
 });
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
@@ -1964,6 +2009,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
     "after-comment-label",
     "after-escaped-close",
     "after-opaque-comment",
+    "after-fenced-comment",
     "after-opaque-raw",
     "after-quoted-opaque-raw",
     "after-quoted-opaque-fence",
@@ -2178,10 +2224,19 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "Escaped \\` <!-- literal ` [Retired](.agents/skills/ignored-escaped-backtick/SKILL.md) --> [Rules](.agents/skills/after-escaped-backtick/SKILL.md)",
       "Escaped first tick \\```[Code](.agents/skills/ignored-escaped-tick-run/SKILL.md)`` [Rules](.agents/skills/after-escaped-tick-run/SKILL.md)",
       "",
+      "~~~",
+      "- A literal list marker",
+      "  ~~~",
+      "  <!-- A standalone comment after the fence",
+      "[Retired](.agents/skills/ignored-comment-after-fence/SKILL.md)",
+      "-->",
+      "[Rules after the comment](.agents/skills/after-fenced-comment/SKILL.md)",
+      "",
       "## Other section",
       "",
       "<b>[policy]: .agents/skills/ignored-tag-prefix/SKILL.md",
       "[policy]: .agents/skills/ignored-trailing-comment/SKILL.md <!-- Invalid definition -->",
+      "",
       "[policy]: .agents/skills/policy/SKILL.md",
       "",
     ].join("\n"),
@@ -2222,6 +2277,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-comment-label/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-escaped-close/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-opaque-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-fenced-comment/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-opaque-raw/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-opaque-raw/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-opaque-fence/SKILL.md"));
