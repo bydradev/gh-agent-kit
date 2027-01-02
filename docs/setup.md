@@ -950,13 +950,14 @@ list items with aligned or hanging continuation indentation (using four-column
 tab stops) and block quotes with explicit `>` prefixes. The runner recognizes full,
 collapsed and shortcut reference links with destinations defined on a single
 line elsewhere in the same file. A definition line starts with `[label]:`
-after up to three spaces and can directly follow prose without a blank line. Collapsed and shortcut reference labels can also
-wrap within those paragraphs. It ignores links inside HTML comments, code
-spans, fenced code blocks and raw-text HTML blocks such as
-`<textarea>`. A single-line link can be recognized on an indented line or
-inside ordinary HTML. Put inactive examples in fenced code blocks, and put
-wrapped links and reference definitions outside ordinary HTML blocks such as
-`<div>`. Register a required skill in the committed base
+after up to three spaces and can directly follow prose without a blank line.
+Collapsed and shortcut reference labels can also wrap within those paragraphs.
+The runner ignores links inside HTML comments in Markdown, code spans, fenced
+code blocks and raw-text HTML blocks such as `<textarea>`. A single-line link
+can be recognized on an indented line or inside ordinary HTML. Multiline
+comments embedded in ordinary HTML are outside the supported subset. Put
+fenced examples, wrapped links and reference definitions in Markdown outside
+ordinary HTML blocks such as `<div>`. Register a required skill in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
 `--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode when using other Markdown forms.
 Check the list before running. Each selected skill includes its nonempty

@@ -40,6 +40,11 @@ const releaseReport = (...lines) => ["Release changes and Work tracking", ...lin
 const localReport = (...lines) => ["Local differences from the locked ref", ...lines, "", ""].join("\n");
 const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].join("\n");
 
+function preserveFixtureBytes(repo) {
+  const attributes = path.join(repo, ".git/info/attributes");
+  fs.appendFileSync(attributes, `\n/${LAUNCHER} -text -eol\n/keep.txt -text -eol\n`);
+}
+
 // A kit with two commits (three with moves or forms), each a release
 // (v0.1.0, v0.2.0, v0.3.0), served at https://github.com/acme/kit.git
 // through a url.insteadOf in a global git config of the test's own. after()
@@ -89,6 +94,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "core.autocrlf", "false");
+  preserveFixtureBytes(work);
   const common = WORKFLOW + "\n" + SKILL + "\n" + (launcher === undefined ? "" : LAUNCHER + "\n");
   write(
     "kit-manifest.txt",
@@ -196,6 +202,7 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "core.autocrlf", "false");
+  preserveFixtureBytes(target);
   if (lock?.paths?.length) {
     git("fetch", "--quiet", "--no-tags", kit.bare, lock.ref);
     git("checkout", "--quiet", "--detach", "FETCH_HEAD");
@@ -678,6 +685,25 @@ test("only uniform line endings are interchangeable for the stable launcher", (t
   assert.equal(lfTarget.status, 0, lfTarget.stderr);
   assert.equal(lfTarget.committedBlob(LAUNCHER), LAUNCHER_TEXT);
   assert.equal(lfTarget.report, "");
+});
+
+test("launcher drift uses committed bytes when the checkout differs", (t) => {
+  const kit = kitFixture(t, { launcher: "first\r\nlast\r\n" });
+  const lock = LOCK_AT(kit.second, true);
+  lock.paths.push(LAUNCHER);
+  const committed = "first\r\nlast\n";
+  const r = compare(t, kit, lock, undefined, {
+    edit(target) {
+      fs.writeFileSync(path.join(target, LAUNCHER), committed);
+    },
+    dirty(target) {
+      fs.writeFileSync(path.join(target, LAUNCHER), "first\nlast\n");
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.committedBlob(LAUNCHER), committed);
+  assert.equal(r.report, localReport("changed    " + LAUNCHER));
+  assert.equal(r.outputs.state, "behind");
 });
 
 test("launcher comparison preserves the final newline state of both blobs", (t) => {
