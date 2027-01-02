@@ -440,7 +440,13 @@ function markdownLines(text, original = text) {
       const sibling = previous.containers[containers.length]?.width || previous.ambiguous;
       if (!list) break;
       const padding = list[3].length;
-      if (!sibling && !previous.block && (!padding || (!list[1] && Number(list[2]) !== 1))) break;
+      if (
+        !sibling &&
+        containers.length === inherited &&
+        !previous.block &&
+        (!padding || (!list[1] && Number(list[2]) !== 1))
+      )
+        break;
       const width = list[0].length - padding + (padding > 4 || !padding ? 1 : padding);
       containers.push({ width });
       offset += width;
@@ -581,14 +587,15 @@ function maskMarkdownExamples(text, lines) {
   const unescaped = /(?<=(?<!\\)(?:\\\\)*)/.source;
   const inlineTitle = String.raw`(?=\])${unescaped}\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)`;
   const definitionTitle = String.raw`(?=\]:)(?<=^ {0,3}\[[^\[\]\n]+)${unescaped}\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
-  const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
+  const escaped = /(?<=(?<!\\)(?:\\\\)*\\)/.source;
+  const codeSpan = String.raw`(?=\x60)(?:(?<!\x60)${unescaped}|(?<=${escaped}\x60))(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
   const htmlTag =
     /<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>\x60]+))?)*[ \t\n]*\/?>/
       .source;
   const comment = /(?<comment><!--)/.source;
   const rawText =
     /<(?<raw>script|pre|style|textarea)(?=[ \t\n>]|$)(?:(?:"[^"]*"|'[^']*'|[^"'<>])*>)?/.source;
-  const fenceRun = /(?<run>\x60{3,}|~{3,})/.source;
+  const fenceRun = String.raw`(?<run>(?=\x60)${unescaped}\x60{3,}|~{3,})`;
   const examples = new RegExp(
     String.raw`${fenceRun}|(?<inlineTitle>${inlineTitle})|(?<definitionTitle>${definitionTitle})|(?=<)${unescaped}(?:${rawText}|${htmlTag}|${comment})|${codeSpan}`,
     "gim",
@@ -662,6 +669,26 @@ function maskMarkdownExamples(text, lines) {
   return { masked: masked.join(""), paragraphText };
 }
 
+function projectSpecificsEnd(text, prose, lines, start) {
+  const atx = /^ {0,3}#{1,2}(?=[ \t]|$)/;
+  const setext = /^ {0,3}(?:-+|=+)[ \t]*$/;
+  let previousParagraph;
+  let paragraphStart;
+  for (const [offset, line] of lines) {
+    if (offset < start) continue;
+    const source = text.slice(offset, line.end);
+    const visible = prose.slice(offset, line.end);
+    if (atx.test(source) && atx.test(visible)) return offset;
+    if (!line.containers.length && previousParagraph && setext.test(source) && source === visible) {
+      return paragraphStart;
+    }
+    const paragraph = line.containers.length ? undefined : line.wrap;
+    if (paragraph !== previousParagraph) paragraphStart = offset;
+    previousParagraph = paragraph;
+  }
+  return text.length;
+}
+
 function linkedReviewSkills(filename, rules) {
   // Keep offsets into the unmasked text so reference labels retain their code spans.
   const text = rules.replace(/\r\n/g, "\n");
@@ -685,16 +712,17 @@ function linkedReviewSkills(filename, rules) {
     if (!references.has(id)) references.set(id, quoted ?? bare);
     return " ".repeat(definition.length);
   });
-  const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/dm.exec(prose);
-  if (!project) return [];
-  const projectStart = project.indices[1][0];
+  const heading = /^## Project specifics[^\S\n]*\n/m.exec(prose);
+  if (!heading) return [];
+  const projectStart = heading.index + heading[0].length;
+  const project = prose.slice(projectStart, projectSpecificsEnd(text, prose, lines, projectStart));
   const linkPattern = new RegExp(
     String.raw`(?<![!\\])\[([^\[\]]+)\](?:${markdownInlineTarget}|\[([^\[\]\n]*)\]|(?![([]))`,
     "dg",
   );
   const sourceInlineTarget = new RegExp(String.raw`^${markdownInlineTarget}$`);
   const skills = [];
-  for (let link; (link = linkPattern.exec(project[1]));) {
+  for (let link; (link = linkPattern.exec(project));) {
     const [, , quoted, bare, reference] = link;
     // Check the entire link against source blocks before trusting masked syntax.
     const [linkStart, linkEnd] = link.indices[0].map((offset) => projectStart + offset);

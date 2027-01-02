@@ -1848,6 +1848,10 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "[Rules for",
       "2. prose cases](.agents/skills/numbered-continuation/SKILL.md)",
       "",
+      "A paragraph before a new quote",
+      "> 10. [Across",
+      "> 11. sibling items](.agents/skills/missing-quoted-ordered-items/SKILL.md)",
+      "",
       "[Across",
       "<div>",
       "an HTML block](.agents/skills/missing-html-break/SKILL.md)",
@@ -1892,6 +1896,45 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   assert.ok(files.includes(".agents/skills/after-undefined-reference/SKILL.md"));
 });
 
+test("level-one and level-two headings end Project specifics", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  const skill = ".agents/skills/current/SKILL.md";
+  mkdirSync(join(repo, ".agents/skills/current"));
+  writeFileSync(join(repo, skill), "Current rules\n");
+  for (const boundary of [
+    " # An ATX section\n",
+    "  ## An ATX subsection\n",
+    "A Setext section\nwith a continued title\n===\n",
+    "[A link inside\nthe Setext title](.agents/skills/missing-title/SKILL.md)\n---\n",
+  ]) {
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      [
+        "## Project specifics",
+        "",
+        "### Skill links",
+        "",
+        "[Current",
+        "rules](" + skill + ")",
+        "",
+        boundary,
+        "[Outside",
+        "Project specifics](.agents/skills/missing-later/SKILL.md)",
+        "",
+      ].join("\n"),
+    );
+    git("add", ".");
+    git("commit", "-m", "Base with a section boundary");
+    const result = run("review", {
+      baseRef: git("rev-parse", "HEAD"),
+      revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+      response: autoCoverage,
+    });
+    assert.equal(result.status, 0, boundary + result.stderr);
+    assert.ok(evidence(invocation().input).baseGuidance.some(({ filename }) => filename === skill));
+  }
+});
+
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
   const { repo, git, run, invocation } = fixture(t);
   for (const name of [
@@ -1925,6 +1968,8 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
     "after-quoted-opaque-raw",
     "after-quoted-opaque-fence",
     "after-thematic-break",
+    "after-escaped-backtick",
+    "after-escaped-tick-run",
     "after-empty-list",
   ]) {
     mkdirSync(join(repo, ".agents/skills", name));
@@ -2130,6 +2175,9 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "[Rules directly",
       "after the break](.agents/skills/after-thematic-break/SKILL.md)",
       "",
+      "Escaped \\` <!-- literal ` [Retired](.agents/skills/ignored-escaped-backtick/SKILL.md) --> [Rules](.agents/skills/after-escaped-backtick/SKILL.md)",
+      "Escaped first tick \\```[Code](.agents/skills/ignored-escaped-tick-run/SKILL.md)`` [Rules](.agents/skills/after-escaped-tick-run/SKILL.md)",
+      "",
       "## Other section",
       "",
       "<b>[policy]: .agents/skills/ignored-tag-prefix/SKILL.md",
@@ -2178,6 +2226,8 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-quoted-opaque-raw/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-opaque-fence/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-thematic-break/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-backtick/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-tick-run/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-empty-list/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
