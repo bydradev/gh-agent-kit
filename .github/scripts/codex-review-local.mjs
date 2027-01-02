@@ -378,7 +378,7 @@ const markdownHtmlBlockStart =
   / {0,3}<(?:!--|!\[CDATA\[|![a-z]|\?|(?:script|pre|style|textarea)(?=[ \t>]|$)|\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>/]|$))/
     .source;
 const markdownBlockStartPattern = new RegExp(
-  String.raw`^(?:${markdownFenceStart}|${markdownBlockStart}|${markdownHtmlBlockStart}|[ \t]*$)`,
+  String.raw`^(?:${markdownBlockStart}|${markdownHtmlBlockStart}|[ \t]*$)`,
   "i",
 );
 const markdownQuotePrefix = /^ {0,3}>[ \t]?/;
@@ -397,6 +397,8 @@ function markdownColumns(line) {
   return { columns, positions };
 }
 
+const fenceOpening = new RegExp("^" + markdownFenceStart);
+
 function markdownLines(text) {
   const lines = new Map();
   let start = 0;
@@ -405,6 +407,7 @@ function markdownLines(text) {
     const { columns: line, positions } = markdownColumns(source);
     let offset = 0;
     const containers = [];
+    const prefixOffsets = [];
     // Carry the current quote and item prefixes forward in nesting order.
     // The item's marker width stays fixed even when prose indentation varies.
     for (const container of previous.containers) {
@@ -418,6 +421,7 @@ function markdownLines(text) {
         offset += container.width;
       }
       containers.push(container);
+      prefixOffsets.push(offset);
     }
     const droppedPrefix = containers.length < previous.containers.length;
     const inherited = containers.length;
@@ -427,6 +431,7 @@ function markdownLines(text) {
       if (quote) {
         containers.push({ quote: true });
         offset += quote[0].length;
+        prefixOffsets.push(offset);
         continue;
       }
       const list = rest.match(markdownListPrefix);
@@ -436,11 +441,17 @@ function markdownLines(text) {
       const width = list[0].length - padding + (padding > 4 ? 1 : padding);
       containers.push({ width });
       offset += width;
+      prefixOffsets.push(offset);
     }
     const end = start + source.length;
     const content = line.slice(offset);
     const indent = content.match(/^ */)[0].length;
-    const block = markdownBlockStartPattern.test(content) || indent >= 4;
+    const continuation = !droppedPrefix && containers.length === previous.containers.length;
+    const fence = indent <= 3 && fenceOpening.test(content);
+    const block =
+      fence ||
+      markdownBlockStartPattern.test(content) ||
+      (indent >= 4 && !(continuation && previous.paragraph));
     // A dropped prefix can continue the original paragraph for masking,
     // without assigning it an eligible group for positive soft wraps.
     const ambiguous =
@@ -448,17 +459,20 @@ function markdownLines(text) {
       !previous.block &&
       containers.length === inherited &&
       (droppedPrefix || previous.ambiguous);
-    const continuation = !droppedPrefix && containers.length === previous.containers.length;
     const paragraph = block ? undefined : ((continuation || ambiguous) && previous.paragraph) || {};
     const marker = indent <= 3 ? start + (positions[offset + indent] ?? offset + indent) : -1;
+    const prefixEnd = start + (positions[offset] ?? offset);
     previous = {
       end,
-      content,
+      line,
       marker,
+      prefixEnd,
+      prefixOffsets,
       containers,
       block,
       ambiguous,
       paragraph,
+      fence,
       wrap: ambiguous ? undefined : paragraph,
     };
     lines.set(start, previous);
@@ -497,10 +511,23 @@ function endOfMarkdownFence(lines, opening, marker, end) {
   for (let offset = opening.end + 1; offset < end;) {
     const next = lines.get(offset);
     if (!insideMarkdownContainer(next, opening)) return offset;
-    if (close.test(next.content)) return next.end;
+    // Markers in code are literal. Strip only the opening containers.
+    const prefix = next.prefixOffsets[opening.containers.length - 1] ?? 0;
+    if (close.test(next.line.slice(prefix))) return next.end;
     offset = next.end + 1;
   }
   return end;
+}
+
+function markdownLabel(text, lines, start, end) {
+  const opening = markdownLineAt(text, lines, start);
+  let label = text.slice(start, Math.min(end, opening.end));
+  for (let offset = opening.end + 1; offset < end;) {
+    const line = lines.get(offset);
+    label += "\n" + text.slice(line.prefixEnd, Math.min(end, line.end));
+    offset = line.end + 1;
+  }
+  return label;
 }
 
 function maskMarkdownExamples(text, lines) {
@@ -514,25 +541,39 @@ function maskMarkdownExamples(text, lines) {
   const comment = /(?<comment>(?<=(?<!\\)(?:\\\\)*)<!--)/.source;
   const rawText =
     /<(?<raw>script|pre|style|textarea)(?=[ \t\n>]|$)(?:(?:"[^"]*"|'[^']*'|[^"'<>])*>)?/.source;
+  const fenceRun = /(?<run>\x60{3,}|~{3,})/.source;
   const examples = new RegExp(
-    String.raw`(?<fence>${markdownFence})|(?<title>${linkTitle})|${rawText}|${htmlTag}|${comment}|${codeSpan}`,
+    String.raw`${fenceRun}|(?<title>${linkTitle})|${rawText}|${htmlTag}|${comment}|${codeSpan}`,
     "gim",
   );
-  const inlineCode = new RegExp(codeSpan, "y");
+  const inlineCode = new RegExp(codeSpan, "my");
+  const fenceOffsets = [...lines.values()].filter((line) => line.fence).map((line) => line.marker);
+  let nextFence = 0;
   let masked = "";
   let start = 0;
   for (let match; (match = examples.exec(text));) {
     const line = markdownLineAt(text, lines, match.index);
     const blockStart = line.marker === match.index;
-    if (match.groups.fence && !blockStart) {
-      // A delimiter run away from the margin can still open a code span.
+    const run = match.groups.run;
+    const fence = run && blockStart && line.fence;
+    if (run && !fence) {
+      // Skip rejected delimiter runs in one step. Only backticks can open
+      // an inline code span at a position where no fence is allowed.
+      if (run[0] === "~") continue;
       inlineCode.lastIndex = match.index;
       const span = inlineCode.exec(text);
-      examples.lastIndex = span ? inlineCode.lastIndex : match.index + 1;
       if (!span) continue;
+      examples.lastIndex = inlineCode.lastIndex;
       match = span;
     }
-    const { fence, comment, raw, title, ticks } = match.groups;
+    const { comment, raw, title, ticks } = match.groups;
+    if (ticks) {
+      while (fenceOffsets[nextFence] < match.index) nextFence++;
+      if (fenceOffsets[nextFence] < examples.lastIndex) {
+        examples.lastIndex = match.index + ticks.length;
+        continue;
+      }
+    }
     if (comment) {
       const closing = text.indexOf("-->", examples.lastIndex);
       if (blockStart) {
@@ -559,10 +600,7 @@ function maskMarkdownExamples(text, lines) {
       continue;
     }
     if (title) continue;
-    if (fence) {
-      const marker = fence.match(/^(?:\x60+|~+)/)[0];
-      examples.lastIndex = endOfMarkdownFence(lines, line, marker, text.length);
-    }
+    if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, run, text.length);
     masked += text.slice(start, match.index);
     masked += text.slice(match.index, examples.lastIndex).replace(/[^\n]/g, " ");
     start = examples.lastIndex;
@@ -614,11 +652,14 @@ function linkedReviewSkills(filename, rules) {
       linkPattern.lastIndex = link.index + 1;
       continue;
     }
-    const label = text.slice(projectStart + labelStart, labelStop);
-    const id = reference
-      ? text.slice(projectStart + link.indices[4][0], projectStart + link.indices[4][1])
-      : label;
-    const target = (quoted ?? bare ?? references.get(referenceId(id)))?.split("#")[0];
+    let destination = quoted ?? bare;
+    if (!destination) {
+      const id = reference
+        ? text.slice(projectStart + link.indices[4][0], projectStart + link.indices[4][1])
+        : markdownLabel(text, lines, projectStart + labelStart, labelStop);
+      destination = references.get(referenceId(id));
+    }
+    const target = destination?.split("#")[0];
     if (
       !target?.endsWith("/SKILL.md") ||
       !target.split("/").includes(".agents") ||

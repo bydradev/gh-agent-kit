@@ -945,10 +945,11 @@ setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*. Inline links can have
 optional titles and soft-wrapped labels within one paragraph. This includes
-list items with aligned continuation indentation (using four-column tab
-stops) and block quotes with explicit `>` prefixes. The runner recognizes full,
+list items with aligned or hanging continuation indentation (using four-column
+tab stops) and block quotes with explicit `>` prefixes. The runner recognizes full,
 collapsed and shortcut reference links with destinations defined on one line
-elsewhere in the same file. It ignores links inside HTML comments, code
+elsewhere in the same file. Collapsed and shortcut reference labels can also
+wrap within those paragraphs. It ignores links inside HTML comments, code
 spans, fenced code blocks and raw-text HTML blocks such as
 `<textarea>`. Register a required skill in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
