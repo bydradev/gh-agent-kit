@@ -132,30 +132,21 @@ contributors follow its commit and PR conventions and
 
 ### This repository runs its own kit
 
-The files `kit-manifest.txt` lists are the product and sit at the paths they
-take in a target repository, so the workflows, the MCP server and the skills
-here review and triage this repository too. A change to one of them is a
-change to the kit: keep `docs/setup.md` and `docs/labels.md` in step, and
-check it against a target installed with `install.sh`.
+`kit-manifest.txt` lists the product files at their installation paths.
+This repository uses its own workflows, MCP server and skills for review and
+triage. For changes to listed files, keep `docs/setup.md` and `docs/labels.md`
+in sync and verify the change in a target installed with `install.sh`.
 
 ### Tests
 
-`tests/` holds the MCP server's, the workflow steps' and the installer's
-tests, and the `test` workflow runs them; run them before pushing a change
-to any of those:
+Before pushing MCP server, workflow step or installer changes, run
+`node --test tests/*.test.mjs` and `bash tests/install.test.sh`. Commit first
+for the installer test, which installs from committed history. Add a test for
+changes to server tools or `install.sh`.
 
-```sh
-node --test tests/*.test.mjs
-bash tests/install.test.sh   # installs from committed history: commit first
-```
-
-The workflow also checks the JavaScript and YAML files `kit-manifest.txt`
-lists with Prettier, with the settings a target formats them with
-(gh-repo-bootstrapper's Next.js settings, repeated in
-`.github/prettierrc.json`); run that step's command before pushing a change
-to one.
-
-A change to the server's tools or to `install.sh` comes with a test.
+Before pushing changes to JavaScript or YAML listed in `kit-manifest.txt`,
+run the `test` workflow's Prettier command with `.github/prettierrc.json`,
+which mirrors the target's gh-repo-bootstrapper Next.js settings.
 
 ### Public repository content
 
@@ -165,34 +156,25 @@ limits on naming other repositories.
 
 - Omit session, project and thread IDs, `Claude-Session:` trailers and all
   claude.ai links except `https://claude.ai/code`.
-- Keep `Co-Authored-By:` with `ID+login@users.noreply.github.com` or the
-  tool's `noreply@` address. Never use a personal or harness-supplied
-  account address. Use only noreply addresses, `example.com` for examples,
-  and the exact exception below. URL user information is distinct from email.
-- Omit local, project-storage and scratch paths. Example paths use `you`
+- Keep `Co-Authored-By:` with GitHub's `ID+login@users.noreply.github.com`
+  or the tool's `noreply@` address. Never use personal or harness-supplied
+  account addresses. Use only noreply addresses, `example.com` examples
+  and the exact footer below. URL user information is exempt from the email rule.
+- Omit local, project-storage and scratch paths. Use `you` in example paths
   (`/Users/you/`). Cite reports only by public repository paths.
-- Only PR bodies may open with the harness attribution block (hidden
-  `claude-projects-attribution` marker and “Requested by” line). Check the
-  exact squash message with that block removed, including title, body and
-  applicable trailers.
+- Only PR bodies may open with the hidden `claude-projects-attribution`
+  marker and its “Requested by” line. Omit both from the squash message.
 
-Run `node .github/scripts/public-content.mjs` before publication.
-Reword findings and rerun. Never bypass or weaken this check.
+Follow [public-content-check](.agents/skills/public-content-check/SKILL.md)
+before committing, pushing, posting or editing GitHub content, or merging.
+Run `node .github/scripts/public-content.mjs` at the skill's checkpoints,
+including on the exact squash title, body and applicable trailers together.
+Fix findings and recheck. Never bypass or weaken the checker. The checker,
+workflow and publication skill stay outside the installation manifest.
 
-| Before | Arguments |
-| --- | --- |
-| Commit or other text, including comments and the final squash | `--text=<file>` |
-| Push | `--range=origin/main..HEAD --files=origin/main..HEAD` |
-| PR or issue | `--title=<title>` and `--pr-body=<file>` (issue body uses `--text=<file>`) |
-
-`--files` checks added lines except in the checker and its tests. The
-`public-content` workflow checks PRs and pushes to `main` after publication.
-Neither ships to targets. Keep checker changes in sync with the
-bootstrapper's `check_public_content.py`.
-
-The sole additional email and sign-off exception is this literal
-`Signed-off-by:` line, standalone with exact case and spacing (LF or CRLF).
-It proves no identity and exempts no surrounding content in any checked text.
+The only allowed `Signed-off-by:` line and use of its address is this exact
+standalone line (case and spacing match, LF or CRLF). It proves no identity
+and exempts no surrounding content in any checked text.
 
 ```text
 Signed-off-by: dependabot[bot] <support@github.com>

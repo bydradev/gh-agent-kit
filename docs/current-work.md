@@ -14,13 +14,6 @@ itself. The files the kit installs in other repositories are unchanged.
 
 ## In progress
 
-### Publication rules transition (2027-01-02)
-
-Keep the publication rules in `AGENTS.md` and `public-content-check` in sync.
-Check the review workflow’s skill selection against the merged base before
-shortening `AGENTS.md`. Confirm restoration in the follow-up PR’s log and
-remove this entry in that PR. (Preparation PR [#259](https://github.com/bydradev/gh-agent-kit/pull/259).)
-
 ### Supporting excerpts for local review and scan (2026-12-30)
 
 The [local pre-PR commands](setup.md#local-pre-pr-review-and-scan) add
