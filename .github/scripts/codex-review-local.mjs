@@ -364,7 +364,8 @@ function validSkillPath(filename) {
   );
 }
 
-const markdownFenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
+const markdownFence = /(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
+const markdownFenceStart = " {0,3}" + markdownFence;
 const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
 const markdownLinkTitle =
   /(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))/.source;
@@ -383,11 +384,25 @@ const markdownBlockStartPattern = new RegExp(
 const markdownQuotePrefix = /^ {0,3}>[ \t]?/;
 const markdownListPrefix = /^ {0,3}(?:([-+*])|(\d{1,9})[.)])( +)/;
 
+function markdownColumns(line) {
+  if (!line.includes("\t")) return { columns: line, positions: [] };
+  let columns = "";
+  const positions = [0];
+  for (let index = 0; index < line.length; index++) {
+    const character = line[index];
+    const expansion = character === "\t" ? " ".repeat(4 - (columns.length % 4)) : character;
+    columns += expansion;
+    for (let count = 0; count < expansion.length; count++) positions.push(index + 1);
+  }
+  return { columns, positions };
+}
+
 function markdownLines(text) {
   const lines = new Map();
   let start = 0;
   let previous = { containers: [], block: true };
-  for (const line of text.split("\n")) {
+  for (const source of text.split("\n")) {
+    const { columns: line, positions } = markdownColumns(source);
     let offset = 0;
     const containers = [];
     // Carry the current quote and item prefixes forward in nesting order.
@@ -422,19 +437,30 @@ function markdownLines(text) {
       containers.push({ width });
       offset += width;
     }
-    const end = start + line.length;
+    const end = start + source.length;
     const content = line.slice(offset);
-    const block = markdownBlockStartPattern.test(content) || /^(?: {4}| *\t)/.test(content);
-    // A dropped container prefix might be a lazy continuation. Leave it
-    // unclassified for soft wraps and comments until an explicit boundary.
+    const indent = content.match(/^ */)[0].length;
+    const block = markdownBlockStartPattern.test(content) || indent >= 4;
+    // A dropped prefix can continue the original paragraph for masking,
+    // without assigning it an eligible group for positive soft wraps.
     const ambiguous =
       !block &&
       !previous.block &&
       containers.length === inherited &&
       (droppedPrefix || previous.ambiguous);
     const continuation = !droppedPrefix && containers.length === previous.containers.length;
-    const paragraph = block || ambiguous ? undefined : (continuation && previous.paragraph) || {};
-    previous = { start, end, offset, containers, block, ambiguous, paragraph };
+    const paragraph = block ? undefined : ((continuation || ambiguous) && previous.paragraph) || {};
+    const marker = indent <= 3 ? start + (positions[offset + indent] ?? offset + indent) : -1;
+    previous = {
+      end,
+      content,
+      marker,
+      containers,
+      block,
+      ambiguous,
+      paragraph,
+      wrap: ambiguous ? undefined : paragraph,
+    };
     lines.set(start, previous);
     start = end + 1;
   }
@@ -449,10 +475,11 @@ function insideMarkdownContainer(line, opening) {
   return opening.containers.every((container, index) => line.containers[index] === container);
 }
 
-function insideMarkdownParagraph(text, lines, start, end) {
+function insideMarkdownParagraph(text, lines, start, end, forWrapping = false) {
   const opening = markdownLineAt(text, lines, start);
   const closing = markdownLineAt(text, lines, end - 1);
-  return opening === closing || (opening.paragraph && opening.paragraph === closing.paragraph);
+  const key = forWrapping ? "wrap" : "paragraph";
+  return opening === closing || (opening[key] && opening[key] === closing[key]);
 }
 
 function endOfMarkdownContainer(lines, opening, end) {
@@ -460,6 +487,17 @@ function endOfMarkdownContainer(lines, opening, end) {
   for (let offset = opening.end + 1; offset < end;) {
     const next = lines.get(offset);
     if (!insideMarkdownContainer(next, opening)) return offset;
+    offset = next.end + 1;
+  }
+  return end;
+}
+
+function endOfMarkdownFence(lines, opening, marker, end) {
+  const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+  for (let offset = opening.end + 1; offset < end;) {
+    const next = lines.get(offset);
+    if (!insideMarkdownContainer(next, opening)) return offset;
+    if (close.test(next.content)) return next.end;
     offset = next.end + 1;
   }
   return end;
@@ -477,15 +515,24 @@ function maskMarkdownExamples(text, lines) {
   const rawText =
     /<(?<raw>script|pre|style|textarea)(?=[ \t\n>]|$)(?:(?:"[^"]*"|'[^']*'|[^"'<>])*>)?/.source;
   const examples = new RegExp(
-    String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${rawText}|${htmlTag}|${comment}|${codeSpan}`,
+    String.raw`(?<fence>${markdownFence})|(?<title>${linkTitle})|${rawText}|${htmlTag}|${comment}|${codeSpan}`,
     "gim",
   );
+  const inlineCode = new RegExp(codeSpan, "y");
   let masked = "";
   let start = 0;
   for (let match; (match = examples.exec(text));) {
+    const line = markdownLineAt(text, lines, match.index);
+    const blockStart = line.marker === match.index;
+    if (match.groups.fence && !blockStart) {
+      // A delimiter run away from the margin can still open a code span.
+      inlineCode.lastIndex = match.index;
+      const span = inlineCode.exec(text);
+      examples.lastIndex = span ? inlineCode.lastIndex : match.index + 1;
+      if (!span) continue;
+      match = span;
+    }
     const { fence, comment, raw, title, ticks } = match.groups;
-    const line = (comment || raw) && markdownLineAt(text, lines, match.index);
-    const blockStart = line && /^ {0,3}$/.test(text.slice(line.start + line.offset, match.index));
     if (comment) {
       const closing = text.indexOf("-->", examples.lastIndex);
       if (blockStart) {
@@ -513,10 +560,8 @@ function maskMarkdownExamples(text, lines) {
     }
     if (title) continue;
     if (fence) {
-      const marker = fence.trimStart().match(/^(?:\x60+|~+)/)[0];
-      const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[^\S\n]*$`, "gm");
-      close.lastIndex = examples.lastIndex;
-      examples.lastIndex = close.exec(text) ? close.lastIndex : text.length;
+      const marker = fence.match(/^(?:\x60+|~+)/)[0];
+      examples.lastIndex = endOfMarkdownFence(lines, line, marker, text.length);
     }
     masked += text.slice(start, match.index);
     masked += text.slice(match.index, examples.lastIndex).replace(/[^\n]/g, " ");
@@ -537,8 +582,9 @@ function linkedReviewSkills(filename, rules) {
   const sourceDefinitionTail = new RegExp(String.raw`^${definitionTail}`);
   const prose = masked.replace(definitionPattern, (definition, label, quoted, bare, offset) => {
     const start = offset + definition.indexOf("[") + 1;
-    // A masked trailing comment cannot turn an invalid line into a definition.
+    // Masked text on either side of the label cannot create a definition.
     if (
+      !/^ {0,3}\[$/.test(text.slice(offset, start)) ||
       !sourceDefinitionTail.test(text.slice(start + label.length + 1, offset + definition.length))
     )
       return definition;
@@ -554,14 +600,20 @@ function linkedReviewSkills(filename, rules) {
     "dg",
   );
   const sourceInlineTarget = new RegExp(String.raw`^${markdownInlineTarget}$`);
-  return [...project[1].matchAll(linkPattern)].flatMap((link) => {
+  const skills = [];
+  for (let link; (link = linkPattern.exec(project[1]));) {
     const [, , quoted, bare, reference] = link;
     // Check the entire link against source blocks before trusting masked syntax.
     const [linkStart, linkEnd] = link.indices[0].map((offset) => projectStart + offset);
-    if (!insideMarkdownParagraph(text, lines, linkStart, linkEnd)) return [];
     const [labelStart, labelEnd] = link.indices[1];
     const labelStop = projectStart + labelEnd;
-    if ((quoted || bare) && !sourceInlineTarget.test(text.slice(labelStop + 1, linkEnd))) return [];
+    if (
+      !insideMarkdownParagraph(text, lines, linkStart, linkEnd, true) ||
+      ((quoted || bare) && !sourceInlineTarget.test(text.slice(labelStop + 1, linkEnd)))
+    ) {
+      linkPattern.lastIndex = link.index + 1;
+      continue;
+    }
     const label = text.slice(projectStart + labelStart, labelStop);
     const id = reference
       ? text.slice(projectStart + link.indices[4][0], projectStart + link.indices[4][1])
@@ -572,13 +624,14 @@ function linkedReviewSkills(filename, rules) {
       !target.split("/").includes(".agents") ||
       /^[a-z][a-z+.-]*:|^\/\//i.test(target)
     )
-      return [];
+      continue;
     const resolved = target.startsWith("/")
       ? path.posix.normalize(target.slice(1))
       : path.posix.join(path.posix.dirname(filename), target);
     requireCondition(validSkillPath(resolved), "a base AGENTS.md review skill link is invalid");
-    return [resolved];
-  });
+    skills.push(resolved);
+  }
+  return skills;
 }
 
 function baseGuidance(git, mode, base, explicitSkills) {
