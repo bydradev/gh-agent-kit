@@ -236,6 +236,45 @@ const gone = (pid) => {
 };
 const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function readReadyPids(file) {
+  let record;
+  try {
+    record = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!/^[1-9][0-9]* [1-9][0-9]*\n$/.test(record)) return null;
+  const pids = record.trimEnd().split(" ").map(Number);
+  // process.kill takes a signed 32-bit PID. Zero or a negative PID names a group.
+  return pids.every((pid) => pid <= 0x7fffffff) ? pids : null;
+}
+
+test("PID readiness requires a published record with two valid PIDs", (t) => {
+  const pids = path.join(tempDir(t), "pids");
+  const staged = pids + ".new";
+  assert.equal(readReadyPids(pids), null, "absent");
+
+  fs.writeFileSync(staged, "123 456\n");
+  assert.equal(readReadyPids(pids), null, "staged");
+  fs.renameSync(staged, pids);
+  assert.deepEqual(readReadyPids(pids), [123, 456], "published");
+
+  for (const record of [
+    "",
+    "123 ",
+    "123 4",
+    "123 NaN\n",
+    "123 456 789\n",
+    "123 0\n",
+    "123 -1\n",
+    "123 2147483648\n",
+  ]) {
+    fs.writeFileSync(pids, record);
+    assert.equal(readReadyPids(pids), null, JSON.stringify(record));
+  }
+});
+
 // A stub CLI (Claude Code, or OpenCode's run) that answers v2's model list
 // on `serve`, or starts a child and waits, writing its own pid and the
 // child's to `pids`. On SIGTERM it stops (mode stop), stops a second later
@@ -302,8 +341,7 @@ ${hold}
   );
   return {
     stub,
-    pids: () =>
-      fs.existsSync(pids) ? fs.readFileSync(pids, "utf8").trim().split(" ").map(Number) : null,
+    pids: () => readReadyPids(pids),
   };
 }
 
@@ -493,7 +531,9 @@ const hold = () => {
   process.on("SIGTERM", () => { ${onTerm} });
   const child = spawn("/bin/sleep", ["60"], { detached: true, stdio: "ignore" });
   child.unref();
-  fs.writeFileSync(${JSON.stringify(pids)}, process.pid + " " + child.pid);
+  const pids = ${JSON.stringify(pids)};
+  fs.writeFileSync(pids + ".new", process.pid + " " + child.pid + "\\n");
+  fs.renameSync(pids + ".new", pids);
 };
 if (command === "serve") {
   if (at === "models") {
@@ -538,10 +578,7 @@ if (command === "serve") {
       KIT_SECURITY_MAX_TURNS: "40",
       KIT_SECURITY_TIMEOUT_MINUTES: "30",
     },
-    ready: () =>
-      fs.existsSync(pids)
-        ? fs.readFileSync(pids, "utf8").trim().split(" ").map(Number)
-        : null,
+    ready: () => readReadyPids(pids),
   };
 }
 
