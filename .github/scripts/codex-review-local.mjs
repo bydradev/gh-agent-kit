@@ -366,9 +366,10 @@ function validSkillPath(filename) {
 
 const markdownFenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
 const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
-const markdownLinkTitle = /(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))/.source;
+const markdownLinkTitle =
+  /(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))/.source;
 const markdownBlockStart =
-  / {0,3}(?:#{1,6}(?=[ \t]|$)|>|(?:[-+*]|\d{1,9}[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
+  / {0,3}(?:#{1,6}(?=[ \t]|$)|>|<!--|(?:[-+*]|1[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
     .source;
 const markdownBlockBreak = new RegExp(
   String.raw`\n(?:${markdownFenceStart}|${markdownBlockStart}|[ \t]*$)`,
@@ -408,12 +409,16 @@ function linkedReviewSkills(filename, rules) {
   const masked = maskMarkdownExamples(text);
   const references = new Map();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
-  const definitionPattern = new RegExp(
-    String.raw`^ {0,3}\[([^\[\]\n]+)\]:[ \t]*${markdownLinkDestination}(?:[ \t]+${markdownLinkTitle})?[ \t]*$`,
-    "gm",
-  );
+  const definitionTail = String.raw`:[ \t]*${markdownLinkDestination}(?:[ \t]+${markdownLinkTitle})?[ \t]*$`;
+  const definitionPattern = new RegExp(String.raw`^ {0,3}\[([^\[\]\n]+)\]${definitionTail}`, "gm");
+  const sourceDefinitionTail = new RegExp(String.raw`^${definitionTail}`);
   const prose = masked.replace(definitionPattern, (definition, label, quoted, bare, offset) => {
     const start = offset + definition.indexOf("[") + 1;
+    // A masked trailing comment cannot turn an invalid line into a definition.
+    if (
+      !sourceDefinitionTail.test(text.slice(start + label.length + 1, offset + definition.length))
+    )
+      return definition;
     const id = referenceId(text.slice(start, start + label.length));
     if (!references.has(id)) references.set(id, quoted ?? bare);
     return " ".repeat(definition.length);

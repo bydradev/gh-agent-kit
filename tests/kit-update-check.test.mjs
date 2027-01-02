@@ -14,7 +14,7 @@ const noticeScript = stepScript("kit-update-check.yml", "Open, update or close t
 
 const SOURCE = "github.com/acme/kit";
 const LAUNCHER = ".github/scripts/review-local.mjs";
-const LAUNCHER_TEXT = fs.readFileSync(path.join(root, LAUNCHER), "utf8");
+const LAUNCHER_TEXT = fs.readFileSync(path.join(root, LAUNCHER), "utf8").replaceAll("\r\n", "\n");
 const WORKFLOW = ".github/workflows/example+workflow.yml";
 const SKILL = ".agents/skills/example/SKILL.md";
 const LINK = ".claude/skills/example";
@@ -693,6 +693,27 @@ test("launcher comparison preserves the final newline state of both blobs", (t) 
   }
 });
 
+test("launcher comparison rejects ambiguous CRCRLF conversion and preserves embedded CR", (t) => {
+  for (const [before, alternate, expected] of [
+    ["first\r\r\nlast\r\n", "first\r\nlast\n", localReport("changed    " + LAUNCHER)],
+    ["first\r\nlast\n", "first\r\r\nlast\r\n", localReport("changed    " + LAUNCHER)],
+    ["fi\rrst\r\nlast\r\n", "fi\rrst\nlast\n", ""],
+  ]) {
+    const kit = kitFixture(t, { launcher: before });
+    const lock = LOCK_AT(kit.second, true);
+    lock.paths.push(LAUNCHER);
+    for (const [text, report] of [[before, ""], [alternate, expected]]) {
+      const r = compare(t, kit, lock, undefined, {
+        edit(target) {
+          fs.writeFileSync(path.join(target, LAUNCHER), text);
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.report, report, JSON.stringify({ before, text }));
+    }
+  }
+});
+
 test("only real workflow SHA pins and their version annotations are ignored", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.second, true);
@@ -1080,7 +1101,7 @@ test("real installs stay current with action pin bumps or a uniform CRLF launche
     fs.writeFileSync(file, bumped);
   }, (target) => {
     const file = path.join(target, LAUNCHER);
-    const crlf = fs.readFileSync(file, "utf8").replaceAll("\n", "\r\n");
+    const crlf = fs.readFileSync(file, "utf8").replaceAll(/\r?\n/g, "\r\n");
     fs.writeFileSync(file, crlf);
     install(target);
     assert.equal(fs.readFileSync(file, "utf8"), crlf);

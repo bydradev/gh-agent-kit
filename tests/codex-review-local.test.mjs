@@ -1754,8 +1754,10 @@ test("titled and reference-style base skill links load while Markdown code examp
 
 test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  mkdirSync(join(repo, ".agents/skills/wrapped"));
-  writeFileSync(join(repo, ".agents/skills/wrapped/SKILL.md"), "Wrapped rules\n");
+  for (const name of ["wrapped", "numbered-continuation"]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
   writeFileSync(
     join(repo, "AGENTS.md"),
     [
@@ -1776,6 +1778,16 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "[Across",
       "- Another item](.agents/skills/missing-list/SKILL.md)",
       "",
+      "[Across",
+      "1. Another item](.agents/skills/missing-ordered-item/SKILL.md)",
+      "",
+      "[Across",
+      "<!-- A standalone comment -->",
+      "blocks](.agents/skills/missing-comment-break/SKILL.md)",
+      "",
+      "[Rules for",
+      "2. prose cases](.agents/skills/numbered-continuation/SKILL.md)",
+      "",
     ].join("\r\n"),
   );
   git("add", ".");
@@ -1789,6 +1801,7 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   assert.equal(result.status, 0, result.stderr);
   const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
   assert.ok(files.includes(".agents/skills/wrapped/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/numbered-continuation/SKILL.md"));
 });
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
@@ -1824,6 +1837,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "",
       "## Other section",
       "",
+      "[policy]: .agents/skills/ignored-trailing-comment/SKILL.md <!-- Invalid definition -->",
       "[policy]: .agents/skills/policy/SKILL.md",
       "",
     ].join("\n"),
@@ -1852,11 +1866,14 @@ test("literal comment markers leave later base skill links visible", (t) => {
   for (const literal of [
     String.raw`The text \<!-- introduces an escaped marker.`,
     '[Inline](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    String.raw`[Inline](.agents/skills/inline-title/SKILL.md "An escaped \" quote and <!-- marker")`,
     '[Definition]: .agents/skills/reference-title/SKILL.md "A literal <!-- marker"\n\n[Definition]',
   ]) {
     writeFileSync(
       join(repo, "AGENTS.md"),
-      "## Project specifics\n\n" + literal + "\n\n[Active](.agents/skills/active/SKILL.md)\n",
+      "## Project specifics\n\n" +
+        literal +
+        "\n\n[Active](.agents/skills/active/SKILL.md)\n\n<!-- A real comment -->\n",
     );
     git("add", ".");
     git("commit", "-m", "Base with a literal comment marker");

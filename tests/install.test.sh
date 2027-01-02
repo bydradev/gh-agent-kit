@@ -501,6 +501,37 @@ for newline in lf crlf; do
 done
 git -C "$kit" checkout -q "$head" -- "$review_launcher"
 
+it "launcher adoption rejects mixed conversions and preserves a CR inside a line"
+for variant in ambiguous mixed embedded; do
+  new_target
+  mkdir -p "$t/.github/scripts"
+  case "$variant" in
+    ambiguous)
+      printf 'first\r\r\nlast\r\n' > "$kit/$review_launcher"
+      printf 'first\r\nlast\n' > "$t/$review_launcher"
+      ;;
+    mixed)
+      printf 'first\r\nlast\n' > "$kit/$review_launcher"
+      printf 'first\r\r\nlast\r\n' > "$t/$review_launcher"
+      ;;
+    embedded)
+      printf 'fi\rrst\r\nlast\r\n' > "$kit/$review_launcher"
+      printf 'fi\rrst\nlast\n' > "$t/$review_launcher"
+      ;;
+  esac
+  if [ "$variant" = embedded ]; then
+    check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+    check contains "$work/out" "unchanged  $review_launcher"
+  else
+    check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 2
+    check contains "$work/out" "$review_launcher differs from the kit's copy"
+  fi
+  cp "$kit/$review_launcher" "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+  check contains "$work/out" "unchanged  $review_launcher"
+done
+git -C "$kit" checkout -q "$head" -- "$review_launcher"
+
 it "an edited launcher is refused even when the current kit lock lists it"
 new_target
 check install "$t"

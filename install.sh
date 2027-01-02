@@ -304,16 +304,17 @@ matches_kit_file() {
   fi
   # Git may render the stable launcher with LF or CRLF. Append one LF so
   # awk can tell the last (possibly empty) unterminated record apart.
+  # A CR left at a CRLF line boundary would make the alternate ambiguous.
   [ "$1" = "$review_launcher" ] &&
     { cat -- "$kit/$1" && printf '\n'; } | LC_ALL=C awk '
       NR > 1 {
         crlf = sub(/\r$/, "", previous)
         if (NR == 2) original_crlf = crlf
-        if (crlf != original_crlf) { mixed = 1; exit 1 }
+        if (crlf != original_crlf || (crlf && previous ~ /\r$/)) { invalid = 1; exit 1 }
         printf "%s%s", previous, crlf ? "\n" : "\r\n"
       }
       { previous = $0 }
-      END { if (!mixed) printf "%s", previous }
+      END { if (!invalid) printf "%s", previous }
     ' | cmp -s -- - "$target/$1"
 }
 install_path() {
