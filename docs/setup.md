@@ -951,7 +951,8 @@ collapsed and shortcut reference links with destinations defined on one line
 elsewhere in the same file. Collapsed and shortcut reference labels can also
 wrap within those paragraphs. It ignores links inside HTML comments, code
 spans, fenced code blocks and raw-text HTML blocks such as
-`<textarea>`. Register a required skill in the committed base
+`<textarea>`. Wrapped links in ordinary HTML blocks such as `<div>` are
+unsupported. Register a required skill in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
 `--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode when using other Markdown forms.
 Check the list before running. Each selected skill includes its nonempty

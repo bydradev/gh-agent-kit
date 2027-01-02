@@ -708,6 +708,7 @@ test("launcher comparison rejects ambiguous CRCRLF conversion and preserves embe
   for (const [before, alternate, expected] of [
     ["first\r\r\nlast\r\n", "first\r\nlast\n", localReport("changed    " + LAUNCHER)],
     ["first\r\nlast\n", "first\r\r\nlast\r\n", localReport("changed    " + LAUNCHER)],
+    ["first\r\nlast\n", "first\nlast\r\n", localReport("changed    " + LAUNCHER)],
     ["fi\rrst\r\nlast\r\n", "fi\rrst\nlast\n", ""],
   ]) {
     const kit = kitFixture(t, { launcher: before });

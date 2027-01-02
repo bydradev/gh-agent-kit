@@ -1917,6 +1917,11 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
     "after-literal-title",
     "after-escaped-label",
     "after-literal-definition",
+    "after-code-label",
+    "after-comment-label",
+    "after-escaped-close",
+    "after-opaque-comment",
+    "after-empty-list",
   ]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
@@ -2066,6 +2071,30 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "[Retired](.agents/skills/ignored-literal-definition/SKILL.md)",
       "--> [Rules](.agents/skills/after-literal-definition/SKILL.md)",
       "",
+      'Fake `[label` ](url "<!--") [Retired](.agents/skills/ignored-code-label/SKILL.md) --> [Rules](.agents/skills/after-code-label/SKILL.md)',
+      'Before <!-- [label --> ](url "<!--") [Retired](.agents/skills/ignored-comment-label/SKILL.md) --> [Rules](.agents/skills/after-comment-label/SKILL.md)',
+      String.raw`[label\](url "<!--") [Retired](.agents/skills/ignored-escaped-close/SKILL.md) --> [Rules](.agents/skills/after-escaped-close/SKILL.md)`,
+      "",
+      "<!--",
+      "- A list marker inside a comment",
+      "-->",
+      "[Rules immediately",
+      "after the comment](.agents/skills/after-opaque-comment/SKILL.md)",
+      "",
+      "10.",
+      "    ~~~",
+      "    [A wrapped fenced",
+      "    example](.agents/skills/ignored-empty-list-fence/SKILL.md)",
+      "    ~~~",
+      "",
+      "[Rules after the list](.agents/skills/after-empty-list/SKILL.md)",
+      "",
+      "<div>",
+      "<!-- An opaque comment does not end the HTML block -->",
+      "[A wrapped HTML",
+      "example](.agents/skills/ignored-ordinary-html/SKILL.md)",
+      "</div>",
+      "",
       "## Other section",
       "",
       "<b>[policy]: .agents/skills/ignored-tag-prefix/SKILL.md",
@@ -2106,12 +2135,17 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-literal-title/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-escaped-label/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-literal-definition/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-code-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-comment-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-close/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-opaque-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-empty-list/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
 
 test("literal comment markers leave later base skill links visible", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["active", "inline-title", "reference-title"]) {
+  for (const name of ["active", "inline-title", "reference-title", "next"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -2119,6 +2153,7 @@ test("literal comment markers leave later base skill links visible", (t) => {
     String.raw`The text \<!-- introduces an escaped marker.`,
     "This unclosed inline opener <!-- is prose.",
     '[Inline](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    '[Read `[help]`](.agents/skills/inline-title/SKILL.md "A literal <!-- marker") [Next](.agents/skills/next/SKILL.md) <!-- A real comment -->',
     '[Inline with a\nwrapped label](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
     String.raw`[Inline](.agents/skills/inline-title/SKILL.md "An escaped \" quote and <!-- marker")`,
     '[Definition]: .agents/skills/reference-title/SKILL.md "A literal <!-- marker"\n\n[Definition]',
@@ -2140,7 +2175,7 @@ test("literal comment markers leave later base skill links visible", (t) => {
     assert.equal(result.status, 0, result.stderr);
     const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
     assert.ok(files.includes(".agents/skills/active/SKILL.md"), literal);
-    for (const name of ["inline-title", "reference-title"]) {
+    for (const name of ["inline-title", "reference-title", "next"]) {
       if (literal.includes(name)) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), literal);
     }
   }
