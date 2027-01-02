@@ -1754,7 +1754,7 @@ test("titled and reference-style base skill links load while Markdown code examp
 
 test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation"]) {
+  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1788,6 +1788,19 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "   preceding prose",
       "    [A continuation label across",
       "2. sibling items](.agents/skills/missing-ordered-continuation/SKILL.md)",
+      "",
+      "1. Intro for a lazy continuation",
+      "[An example label crosses",
+      "2. sibling items](.agents/skills/missing-ordered-lazy/SKILL.md)",
+      "",
+      "A paragraph outside the list.",
+      "",
+      "    [An indented code example",
+      "    spans lines](.agents/skills/missing-indented-code/SKILL.md)",
+      "",
+      "- List item with single-line skill links",
+      "  [Space indentation](.agents/skills/space-single/SKILL.md)",
+      "\t[Tab indentation](.agents/skills/tab-single/SKILL.md)",
       "",
       "[Across",
       "<!-- A standalone comment -->",
@@ -1828,11 +1841,13 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   assert.ok(files.includes(".agents/skills/wrapped/SKILL.md"));
   assert.ok(files.includes(".agents/skills/numbered-continuation/SKILL.md"));
   assert.ok(files.includes(".agents/skills/quoted-continuation/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/space-single/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/tab-single/SKILL.md"));
 });
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["active", "policy", "ordered", "after-quote", "after-list", "after-attribute"]) {
+  for (const name of ["active", "policy", "ordered", "after-quote", "after-list", "after-attribute", "after-raw", "after-lazy"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1895,6 +1910,21 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "",
       '<span title="<!-- literal marker">text</span> [Active](.agents/skills/after-attribute/SKILL.md) <!-- Real comment -->',
       "",
+      "> `An inline code example",
+      "[Retired](.agents/skills/ignored-lazy-quote-code/SKILL.md)`",
+      "",
+      "1. Ordinary list item",
+      "A lazy inline opener <!-- that cannot cross the sibling",
+      "2. [Rules after the lazy opener](.agents/skills/after-lazy/SKILL.md)",
+      "3. <!-- A separate comment -->",
+      "",
+      "<textarea>",
+      "<!-- A literal marker with no terminator",
+      "[Retired](.agents/skills/ignored-raw-text/SKILL.md)",
+      "</textarea>",
+      "",
+      "[Rules after raw text](.agents/skills/after-raw/SKILL.md)",
+      "",
       "## Other section",
       "",
       "[policy]: .agents/skills/ignored-trailing-comment/SKILL.md <!-- Invalid definition -->",
@@ -1918,6 +1948,8 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-quote/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-list/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-attribute/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-lazy/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
 

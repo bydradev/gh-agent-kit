@@ -945,8 +945,8 @@ setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*. Inline links can have
 optional titles and soft-wrapped labels within one paragraph. This includes
-list items whose continuations use the item's indentation and block quotes
-with explicit `>` prefixes. The runner also recognizes full, collapsed
+list items whose continuations use spaces to match the item's indentation
+and block quotes with explicit `>` prefixes. The runner also recognizes full, collapsed
 and shortcut reference links with destinations defined on one line elsewhere
 in the same file. It ignores links inside HTML comments, code spans and
 top-level fenced code blocks. For other Markdown forms, register each required
