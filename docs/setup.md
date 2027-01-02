@@ -944,10 +944,11 @@ Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*. It recognizes inline links
-with optional titles and labels that wrap within a paragraph. It also
-recognizes full, collapsed or shortcut reference links with a destination
-defined on one line elsewhere in the same file. It ignores links inside
-HTML comments, code spans and top-level fenced code blocks. Register required
+with optional titles and labels that wrap within a paragraph, including
+paragraphs in list items or block quotes. It also recognizes full, collapsed
+or shortcut reference links with a destination defined on one line elsewhere
+in the same file. It ignores links inside HTML comments, code spans and
+top-level fenced code blocks. Register required
 skills expressed in any other form in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
 `--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.

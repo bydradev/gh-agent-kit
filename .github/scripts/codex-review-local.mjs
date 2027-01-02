@@ -382,27 +382,62 @@ const markdownBlockStartPattern = new RegExp(
 );
 const markdownQuotePrefix = /^(?: {0,3}>[ \t]?)*/;
 
+function markdownLine(line) {
+  const quote = line.match(markdownQuotePrefix)[0];
+  const content = line.slice(quote.length);
+  const indent = content.match(/^[ \t]*/)[0].length;
+  const item = content.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0].length ?? 0;
+  return { depth: quote.match(/>/g)?.length ?? 0, content, indent, item };
+}
+
+function markdownContext(text, start) {
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  const first = markdownLine(text.slice(lineStart, start));
+  let item = first.item;
+  // A label or comment can start on a continuation line of its list item.
+  for (let end = lineStart - 1; !item && first.indent >= 2 && end > 0;) {
+    const previousStart = text.lastIndexOf("\n", end - 1) + 1;
+    const previous = markdownLine(text.slice(previousStart, end));
+    if (previous.depth !== first.depth) break;
+    if (previous.item && previous.item <= first.indent) item = previous.item;
+    if (previous.content.trim() && previous.indent < first.indent) break;
+    end = previousStart - 1;
+  }
+  return {
+    depth: first.depth,
+    indent: item || first.indent,
+    item,
+    before: first.content.slice(item),
+  };
+}
+
 function crossesMarkdownBlock(text, start, end) {
   const newline = text.indexOf("\n", start);
   if (newline < 0 || newline >= end) return false;
-  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
   const lineEnd = text.indexOf("\n", end);
-  const [first, ...continuations] = text
-    .slice(lineStart, lineEnd < 0 ? text.length : lineEnd)
-    .split("\n");
-  const firstQuote = first.match(markdownQuotePrefix)[0];
-  const depth = (quote) => quote.match(/>/g)?.length ?? 0;
-  const firstDepth = depth(firstQuote);
-  const indent = first
-    .slice(firstQuote.length)
-    .match(/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*/)[0].length;
-  return continuations.some((line) => {
-    const quote = line.match(markdownQuotePrefix)[0];
-    if (depth(quote) > firstDepth) return true;
-    const content = line.slice(quote.length);
-    const relativeIndent = Math.min(indent, content.match(/^[ \t]*/)[0].length);
-    return markdownBlockStartPattern.test(content.slice(relativeIndent));
-  });
+  const context = markdownContext(text, start);
+  return text
+    .slice(newline + 1, lineEnd < 0 ? text.length : lineEnd)
+    .split("\n")
+    .some((line) => {
+      const { depth, content, indent, item } = markdownLine(line);
+      if (depth > context.depth || (context.item && item && indent < context.item)) return true;
+      return markdownBlockStartPattern.test(content.slice(Math.min(context.indent, indent)));
+    });
+}
+
+function endOfMarkdownContainer(text, start, end, context) {
+  if (!context.depth && !context.item) return end;
+  for (let newline = text.indexOf("\n", start); newline >= 0 && newline < end;) {
+    const lineStart = newline + 1;
+    newline = text.indexOf("\n", lineStart);
+    const { depth, content, indent } = markdownLine(
+      text.slice(lineStart, newline < 0 ? text.length : newline),
+    );
+    if (depth < context.depth || (context.item && indent < context.item && content.trim()))
+      return lineStart;
+  }
+  return end;
 }
 
 function maskMarkdownExamples(text) {
@@ -410,7 +445,7 @@ function maskMarkdownExamples(text) {
   // titles protect literal markup and stay available to the link matcher.
   const linkTitle = String.raw`\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)|\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
   const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
-  const comment = /(?<comment>(?<=(?<!\\)(?:\\\\)*)<!--[\s\S]*?-->|(?<=^ {0,3})<!--[\s\S]*)/.source;
+  const comment = /(?<comment>(?<=(?<!\\)(?:\\\\)*)<!--)/.source;
   const examples = new RegExp(
     String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${comment}|${codeSpan}`,
     "gm",
@@ -419,16 +454,19 @@ function maskMarkdownExamples(text) {
   let start = 0;
   for (let match; (match = examples.exec(text));) {
     const { fence, comment, title, ticks } = match.groups;
-    const standaloneComment =
-      comment &&
-      /^ {0,3}$/.test(text.slice(text.lastIndexOf("\n", match.index - 1) + 1, match.index));
-    if (
-      !fence &&
-      !standaloneComment &&
-      crossesMarkdownBlock(text, match.index, examples.lastIndex)
-    ) {
+    if (comment) {
+      const closing = text.indexOf("-->", examples.lastIndex);
+      const context = markdownContext(text, match.index);
+      if (/^ {0,3}$/.test(context.before)) {
+        const end = closing < 0 ? text.length : closing + 3;
+        examples.lastIndex = endOfMarkdownContainer(text, match.index, end, context);
+      } else {
+        if (closing < 0 || crossesMarkdownBlock(text, match.index, closing + 3)) continue;
+        examples.lastIndex = closing + 3;
+      }
+    } else if (!fence && crossesMarkdownBlock(text, match.index, examples.lastIndex)) {
       // Resume after the opener so a later block can be scanned independently.
-      examples.lastIndex = match.index + (ticks?.length ?? (comment ? 4 : 1));
+      examples.lastIndex = match.index + (ticks?.length ?? 1);
       continue;
     }
     if (title) continue;
