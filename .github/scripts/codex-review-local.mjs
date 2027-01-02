@@ -427,7 +427,13 @@ function markdownLines(text, original = text) {
     }
     const droppedPrefix = containers.length < previous.containers.length;
     const inherited = containers.length;
-    for (;;) {
+    const end = start + source.length;
+    // Within an ordinary HTML block, list and fence markers are just text.
+    const continuesOrdinaryHtml =
+      !droppedPrefix &&
+      previous.ordinaryHtml &&
+      (Boolean(line.slice(offset).trim()) || original.slice(start, end) !== source);
+    while (!continuesOrdinaryHtml) {
       const rest = line.slice(offset);
       const quote = rest.match(markdownQuotePrefix);
       if (quote) {
@@ -453,20 +459,14 @@ function markdownLines(text, original = text) {
       offset += width;
       prefixOffsets.push(offset);
     }
-    const end = start + source.length;
     const content = line.slice(offset);
     const indent = content.match(/^ */)[0].length;
     const continuation = !droppedPrefix && containers.length === previous.containers.length;
-    const fence = indent <= 3 && fenceOpening.test(content);
-    const startsOrdinaryHtml = ordinaryHtmlBlockStart.test(content);
-    const ordinaryHtml =
-      startsOrdinaryHtml ||
-      (continuation &&
-        previous.ordinaryHtml &&
-        (Boolean(content.trim()) || original.slice(start, end) !== source));
+    const ordinaryHtml = continuesOrdinaryHtml || ordinaryHtmlBlockStart.test(content);
+    const fence = !ordinaryHtml && indent <= 3 && fenceOpening.test(content);
     const block =
       fence ||
-      startsOrdinaryHtml ||
+      ordinaryHtml ||
       markdownThematicBreak.test(content) ||
       markdownBlockStartPattern.test(content) ||
       (indent >= 4 && !(continuation && previous.paragraph));
@@ -687,6 +687,21 @@ function maskMarkdownExamples(text, lines) {
   return { masked: masked.join(""), paragraphText };
 }
 
+function projectSpecificsStart(text, prose, lines) {
+  const heading = /^## Project specifics[^\S\n]*$/;
+  for (const [offset, line] of lines) {
+    if (
+      !line.containers.length &&
+      !line.ordinaryHtml &&
+      heading.test(text.slice(offset, line.end)) &&
+      heading.test(prose.slice(offset, line.end))
+    ) {
+      return line.end + 1;
+    }
+  }
+  return -1;
+}
+
 function projectSpecificsEnd(text, prose, lines, definitionOffsets, start) {
   const atx = /^ {0,3}#{1,2}(?=[ \t]|$)/;
   const setext = /^ {0,3}(?:-+|=+)[ \t]*$/;
@@ -734,9 +749,8 @@ function linkedReviewSkills(filename, rules) {
     definitionOffsets.add(offset);
     return " ".repeat(definition.length);
   });
-  const heading = /^## Project specifics[^\S\n]*\n/m.exec(prose);
-  if (!heading) return [];
-  const projectStart = heading.index + heading[0].length;
+  const projectStart = projectSpecificsStart(text, prose, lines);
+  if (projectStart < 0 || projectStart >= text.length) return [];
   const end = projectSpecificsEnd(text, prose, lines, definitionOffsets, projectStart);
   const project = prose.slice(projectStart, end);
   const linkPattern = new RegExp(
@@ -745,13 +759,17 @@ function linkedReviewSkills(filename, rules) {
   );
   const sourceInlineTarget = new RegExp(String.raw`^${markdownInlineTarget}$`);
   const skills = [];
+  const definitionStarts = [...definitionOffsets];
+  let nextDefinition = 0;
   for (let link; (link = linkPattern.exec(project));) {
     const [, , quoted, bare, reference] = link;
     // Check the entire link against source blocks before trusting masked syntax.
     const [linkStart, linkEnd] = link.indices[0].map((offset) => projectStart + offset);
     const [labelStart, labelEnd] = link.indices[1];
     const labelStop = projectStart + labelEnd;
+    while (definitionStarts[nextDefinition] < linkStart) nextDefinition++;
     if (
+      definitionStarts[nextDefinition] < linkEnd ||
       !insideMarkdownParagraph(text, lines, linkStart, linkEnd, true) ||
       ((quoted || bare) && !sourceInlineTarget.test(text.slice(labelStop + 1, linkEnd)))
     ) {

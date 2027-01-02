@@ -949,8 +949,8 @@ labels within one paragraph. This includes
 list items with aligned or hanging continuation indentation (using four-column
 tab stops) and block quotes with explicit `>` prefixes. The runner recognizes full,
 collapsed and shortcut reference links with destinations defined on a single
-line elsewhere in the same file. A definition on its own line can directly
-follow prose without a blank line. Collapsed and shortcut reference labels can also
+line elsewhere in the same file. A definition line starts with `[label]:`
+after up to three spaces and can directly follow prose without a blank line. Collapsed and shortcut reference labels can also
 wrap within those paragraphs. It ignores links inside HTML comments, code
 spans, fenced code blocks and raw-text HTML blocks such as
 `<textarea>`. Wrapped links in ordinary HTML blocks such as `<div>` are

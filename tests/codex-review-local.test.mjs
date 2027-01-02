@@ -1938,7 +1938,14 @@ test("level-one and level-two headings end Project specifics", (t) => {
 
 test("reference definitions and list headings preserve the rest of Project specifics", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  const names = ["reference-rules", "list-rules", "after-html", "following-prose"];
+  const names = [
+    "reference-rules",
+    "list-rules",
+    "after-html",
+    "following-prose",
+    "after-quoted-html",
+    "outside-quote",
+  ];
   for (const name of names) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
@@ -1946,6 +1953,11 @@ test("reference definitions and list headings preserve the rest of Project speci
   writeFileSync(
     join(repo, "AGENTS.md"),
     [
+      "<div>",
+      "- A literal list marker before the heading-like text",
+      "## Project specifics",
+      "</div>",
+      "",
       "## Project specifics",
       "",
       "[Policy]: .agents/skills/reference-rules/SKILL.md",
@@ -1957,6 +1969,7 @@ test("reference definitions and list headings preserve the rest of Project speci
       "  [Read the rules](.agents/skills/list-rules/SKILL.md)",
       "",
       "<div>",
+      "- A literal list marker inside the HTML block",
       "## Heading-like text in HTML",
       "</div>",
       "",
@@ -1965,6 +1978,23 @@ test("reference definitions and list headings preserve the rest of Project speci
       "The runner also accepts a one-line definition directly after prose.",
       "[After prose]: .agents/skills/following-prose/SKILL.md",
       "[Read the adjacent definition][After prose]",
+      "",
+      "[Do not join this",
+      "[Boundary]: .agents/skills/following-prose/SKILL.md",
+      "across the definition](.agents/skills/missing-across-definition/SKILL.md)",
+      "",
+      "> <div>",
+      "> - A literal list marker",
+      "> ~~~",
+      "> </div>",
+      ">",
+      "> [Rules after the",
+      "> quoted HTML](.agents/skills/after-quoted-html/SKILL.md)",
+      "",
+      "> <div>",
+      "> ~~~",
+      "> </div>",
+      "[Rules after the quote](.agents/skills/outside-quote/SKILL.md)",
       "",
     ].join("\n"),
   );
