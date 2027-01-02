@@ -944,10 +944,10 @@ Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*, up to the next level-one or
-level-two heading. Inline links can have optional titles and soft-wrapped
-labels within one paragraph. This includes
-list items with aligned or hanging continuation indentation (using four-column
-tab stops) and block quotes with explicit `>` prefixes. The runner recognizes full,
+level-two heading. Inline links can have optional titles. Simple labels without
+nested brackets can wrap within one paragraph, including list items with
+aligned or hanging continuation indentation (using four-column tab stops) and
+block quotes with explicit `>` prefixes. The runner recognizes full,
 collapsed and shortcut reference links with destinations defined on a single
 line elsewhere in the same file. A definition line starts with `[label]:`
 after up to three spaces and can directly follow prose without a blank line.

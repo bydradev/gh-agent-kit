@@ -42,6 +42,7 @@ const linksReport = (...lines) => ["Claude Code skill links", ...lines, "", ""].
 
 function preserveFixtureBytes(repo) {
   const attributes = path.join(repo, ".git/info/attributes");
+  fs.mkdirSync(path.dirname(attributes), { recursive: true });
   fs.appendFileSync(attributes, `\n/${LAUNCHER} -text -eol\n/keep.txt -text -eol\n`);
 }
 
@@ -91,7 +92,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
     write(".github/workflows/extra.yml", WORKFLOW_TEXT);
     write("extra-mode.sh", "#!/bin/sh\n", 0o755);
   }
-  git("init", "-q", "-b", "main");
+  git("init", "-q", "--template=", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "core.autocrlf", "false");
   preserveFixtureBytes(work);
@@ -199,7 +200,7 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, bytes);
   };
-  git("init", "-q", "-b", "main");
+  git("init", "-q", "--template=", "-b", "main");
   git("config", "commit.gpgsign", "false");
   git("config", "core.autocrlf", "false");
   preserveFixtureBytes(target);
