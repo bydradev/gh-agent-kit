@@ -944,9 +944,10 @@ Review loads skills listed in the committed base `KIT_REVIEW_SKILLS`
 setting. Hosted overrides do not apply locally. The runner also follows
 local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*. It recognizes inline links
-with optional titles and full, collapsed or shortcut reference links with
-a destination defined on one line elsewhere in the same file. It ignores
-links inside code spans and top-level fenced code blocks. Register required
+with optional titles and labels that wrap within a paragraph. It also
+recognizes full, collapsed or shortcut reference links with a destination
+defined on one line elsewhere in the same file. It ignores links inside
+HTML comments, code spans and top-level fenced code blocks. Register required
 skills expressed in any other form in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
 `--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.
@@ -2592,6 +2593,10 @@ to a seed counts when the kit adds it or moves it between seed and managed.
 With the lock's `issue_forms` set to `own`, paths under
 `.github/ISSUE_TEMPLATE/` are out of both comparisons. If the locked ref is
 unavailable, the notice says local differences could not be checked.
+
+For `.github/scripts/review-local.mjs`, the check accepts identical content
+with LF or uniform CRLF endings when the committed Git modes match.
+Mixed endings and other content differences still count.
 
 Missing or altered `.claude/skills/<name>` links appear in a separate
 section. An install can recreate a missing link under ordinary directories.

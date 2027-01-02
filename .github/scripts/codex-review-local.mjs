@@ -364,37 +364,42 @@ function validSkillPath(filename) {
   );
 }
 
-function withoutMarkdownFences(text) {
-  let fence = "";
-  return text
-    .split("\n")
-    .map((line) => {
-      const marker = /^ {0,3}(\x60{3,}|~{3,})([^\n]*)$/.exec(line);
-      if (fence) {
-        if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = "";
-        return "";
-      }
-      if (!marker || (marker[1][0] === "\x60" && marker[2].includes("\x60"))) return line;
-      fence = marker[1];
-      return "";
-    })
-    .join("\n");
+function maskMarkdownExamples(text) {
+  const fenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
+  // Recognize fence openings, comments and complete code spans in source
+  // order so syntax inside one cannot open another. Spans stay in prose.
+  const examples = new RegExp(
+    String.raw`(?<fence>^${fenceStart})|<!--[\s\S]*?(?:-->|(?![\s\S]))|` +
+      String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${fenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`,
+    "gm",
+  );
+  let masked = "";
+  let start = 0;
+  for (let match; (match = examples.exec(text));) {
+    if (match.groups.fence) {
+      const marker = match.groups.fence.trimStart().match(/^(?:\x60+|~+)/)[0];
+      const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[^\S\n]*$`, "gm");
+      close.lastIndex = examples.lastIndex;
+      examples.lastIndex = close.exec(text) ? close.lastIndex : text.length;
+    }
+    masked += text.slice(start, match.index);
+    masked += text.slice(match.index, examples.lastIndex).replace(/[^\n]/g, " ");
+    start = examples.lastIndex;
+  }
+  return masked + text.slice(start);
 }
 
 function linkedReviewSkills(filename, rules) {
-  const unfenced = withoutMarkdownFences(rules);
   // Keep offsets into the unmasked text so reference labels retain their code spans.
-  const masked = unfenced.replace(
-    /(?<!\x60)(\x60+)(?!\x60)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!\x60)\1(?!\x60)/g,
-    (span) => span.replace(/[^\n]/g, " "),
-  );
+  const text = rules.replace(/\r\n/g, "\n");
+  const masked = maskMarkdownExamples(text);
   const references = new Map();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
   const prose = masked.replace(
     /^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^<>\s]+)>|([^\s<>()]+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t\r]*$/gm,
     (definition, label, quoted, bare, offset) => {
       const start = offset + definition.indexOf("[") + 1;
-      const id = referenceId(unfenced.slice(start, start + label.length));
+      const id = referenceId(text.slice(start, start + label.length));
       if (!references.has(id)) references.set(id, quoted ?? bare);
       return " ".repeat(definition.length);
     },
@@ -403,12 +408,12 @@ function linkedReviewSkills(filename, rules) {
   if (!project) return [];
   const projectStart = project.indices[1][0];
   const links = project[1].matchAll(
-    /(?<![!\\])\[([^\[\]\n]+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/dg,
+    /(?<![!\\])\[((?:[^\[\]\n]|\n(?![ \t]*\n))+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/dg,
   );
   return [...links].flatMap((link) => {
     const [, , quoted, bare, reference] = link;
     const [start, end] = link.indices[reference ? 4 : 1];
-    const label = unfenced.slice(projectStart + start, projectStart + end);
+    const label = text.slice(projectStart + start, projectStart + end);
     const target = (quoted ?? bare ?? references.get(referenceId(label)))?.split("#")[0];
     if (
       !target?.endsWith("/SKILL.md") ||

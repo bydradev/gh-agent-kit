@@ -1752,6 +1752,89 @@ test("titled and reference-style base skill links load while Markdown code examp
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
 
+test("soft-wrapped base skill links load only within a paragraph", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  mkdirSync(join(repo, ".agents/skills/wrapped"));
+  writeFileSync(join(repo, ".agents/skills/wrapped/SKILL.md"), "Wrapped rules\n");
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "## Project specifics",
+      "",
+      "Read [the rules for",
+      "locally reviewing changes](.agents/skills/wrapped/SKILL.md).",
+      "",
+      "[Across",
+      "  ",
+      "paragraphs](.agents/skills/missing/SKILL.md)",
+      "",
+    ].join("\r\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with a soft-wrapped skill link");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  assert.ok(files.includes(".agents/skills/wrapped/SKILL.md"));
+});
+
+test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  for (const name of ["active", "policy"]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  writeFileSync(
+    join(repo, "AGENTS.md"),
+    [
+      "<!--",
+      "[policy]: .agents/skills/ignored-definition/SKILL.md",
+      "-->",
+      "## Project specifics",
+      "",
+      "<!-- [Retired](.agents/skills/ignored-inline/SKILL.md) --> [Read the policy][policy]",
+      "",
+      "<!--",
+      "## Other section",
+      "~~~",
+      "[Retired again](.agents/skills/ignored-multiline/SKILL.md)",
+      "-->",
+      "",
+      "The marker `<!--` is an example.",
+      "",
+      "~~~",
+      "<!--",
+      "[Fenced](.agents/skills/ignored-fence/SKILL.md)",
+      "~~~",
+      "",
+      "[Current rules](.agents/skills/active/SKILL.md)",
+      "",
+      "## Other section",
+      "",
+      "[policy]: .agents/skills/policy/SKILL.md",
+      "",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "Base with inactive skill links in comments");
+  const baseRef = git("rev-parse", "HEAD");
+  const result = run("review", {
+    baseRef,
+    revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+    response: autoCoverage,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+  assert.ok(files.includes(".agents/skills/active/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/policy/SKILL.md"));
+  assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
 test("an empty scoped AGENTS.md makes coverage incomplete after ancillary traversal", (t) => {
   const { repo, git, run } = fixture(t);
   const references = ".agents/skills/local-review/references";

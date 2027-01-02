@@ -433,6 +433,17 @@ jobs:
           exit(same ? 0 : 1)
           RUBY
           }
+          same_launcher() {
+            # Mirror install.sh: convert uniform endings only and preserve
+            # every other byte. Git entries are mode-checked by the caller.
+            kit cat-file blob "$1" | LC_ALL=C awk '
+              { crlf = sub(/\r$/, "") }
+              NR == 1 { original_crlf = crlf }
+              crlf != original_crlf { exit 1 }
+              { printf "%s%s", $0, crlf ? "\n" : "\r\n" }
+            ' > "$RUNNER_TEMP/kit-launcher-alternate" || return 1
+            target cat-file blob "$2" | cmp -s -- - "$RUNNER_TEMP/kit-launcher-alternate"
+          }
           compare_local_file() {
             local p=$1 line=$2 have want workflow
             have=$(entry target HEAD "$p")
@@ -458,6 +469,11 @@ jobs:
               printf 'unchecked  %s (absent from the locked kit)\n' "$p" >> "$local_edits"
             elif [ "$want" != "$have" ]; then
               case "$p:$have" in
+                .github/scripts/review-local.mjs:100???\ blob\ *)
+                  if [[ "${want% *}" = "${have% *}" ]] &&
+                    same_launcher "${want##* }" "${have##* }"; then
+                    return
+                  fi ;;
                 .github/workflows/*.yml:100???\ blob\ * | .github/workflows/*.yaml:100???\ blob\ *)
                   workflow=${p#.github/workflows/}
                   if [[ "$workflow" != */* && "${want% *}" = "${have% *}" ]] &&
