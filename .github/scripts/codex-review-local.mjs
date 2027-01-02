@@ -364,18 +364,31 @@ function validSkillPath(filename) {
   );
 }
 
+const markdownFenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
+const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
+const markdownLinkTitle = /(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))/.source;
+const markdownBlockStart =
+  / {0,3}(?:#{1,6}(?=[ \t]|$)|>|(?:[-+*]|\d{1,9}[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
+    .source;
+const markdownBlockBreak = new RegExp(
+  String.raw`\n(?:${markdownFenceStart}|${markdownBlockStart}|[ \t]*$)`,
+  "m",
+);
+
 function maskMarkdownExamples(text) {
-  const fenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
-  // Recognize fence openings, comments and complete code spans in source
-  // order so syntax inside one cannot open another. Spans stay in prose.
+  // Match in source order. Fences and code spans hide their contents, while
+  // titles protect literal markup and stay available to the link matcher.
+  const linkTitle = String.raw`\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)|\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
+  const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
+  const comment = /(?<=(?<!\\)(?:\\\\)*)<!--[\s\S]*?-->|^ {0,3}<!--[\s\S]*/.source;
   const examples = new RegExp(
-    String.raw`(?<fence>^${fenceStart})|<!--[\s\S]*?(?:-->|(?![\s\S]))|` +
-      String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${fenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`,
+    String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${comment}|${codeSpan}`,
     "gm",
   );
   let masked = "";
   let start = 0;
   for (let match; (match = examples.exec(text));) {
+    if (match.groups.title) continue;
     if (match.groups.fence) {
       const marker = match.groups.fence.trimStart().match(/^(?:\x60+|~+)/)[0];
       const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[^\S\n]*$`, "gm");
@@ -395,26 +408,41 @@ function linkedReviewSkills(filename, rules) {
   const masked = maskMarkdownExamples(text);
   const references = new Map();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
-  const prose = masked.replace(
-    /^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:<([^<>\s]+)>|([^\s<>()]+))(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t\r]*$/gm,
-    (definition, label, quoted, bare, offset) => {
-      const start = offset + definition.indexOf("[") + 1;
-      const id = referenceId(text.slice(start, start + label.length));
-      if (!references.has(id)) references.set(id, quoted ?? bare);
-      return " ".repeat(definition.length);
-    },
+  const definitionPattern = new RegExp(
+    String.raw`^ {0,3}\[([^\[\]\n]+)\]:[ \t]*${markdownLinkDestination}(?:[ \t]+${markdownLinkTitle})?[ \t]*$`,
+    "gm",
   );
+  const prose = masked.replace(definitionPattern, (definition, label, quoted, bare, offset) => {
+    const start = offset + definition.indexOf("[") + 1;
+    const id = referenceId(text.slice(start, start + label.length));
+    if (!references.has(id)) references.set(id, quoted ?? bare);
+    return " ".repeat(definition.length);
+  });
   const project = /^## Project specifics[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/dm.exec(prose);
   if (!project) return [];
   const projectStart = project.indices[1][0];
-  const links = project[1].matchAll(
-    /(?<![!\\])\[((?:[^\[\]\n]|\n(?![ \t]*\n))+)\](?:\(\s*(?:<([^<>\s]+)>|([^\s<>()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)|\[([^\[\]\n]*)\]|(?![([]))/dg,
+  const linkPattern = new RegExp(
+    String.raw`(?<![!\\])\[([^\[\]]+)\](?:\(\s*${markdownLinkDestination}(?:\s+${markdownLinkTitle})?\s*\)|\[([^\[\]\n]*)\]|(?![([]))`,
+    "dg",
   );
-  return [...links].flatMap((link) => {
+  return [...project[1].matchAll(linkPattern)].flatMap((link) => {
     const [, , quoted, bare, reference] = link;
-    const [start, end] = link.indices[reference ? 4 : 1];
-    const label = text.slice(projectStart + start, projectStart + end);
-    const target = (quoted ?? bare ?? references.get(referenceId(label)))?.split("#")[0];
+    // Use source lines so a code span on its own line within a label does
+    // not create a false paragraph break after masking.
+    const [labelStart, labelEnd] = link.indices[1];
+    const labelStop = projectStart + labelEnd;
+    const lineEnd = text.indexOf("\n", labelStop);
+    if (
+      markdownBlockBreak.test(
+        text.slice(projectStart + labelStart, lineEnd < 0 ? text.length : lineEnd),
+      )
+    )
+      return [];
+    const label = text.slice(projectStart + labelStart, labelStop);
+    const id = reference
+      ? text.slice(projectStart + link.indices[4][0], projectStart + link.indices[4][1])
+      : label;
+    const target = (quoted ?? bare ?? references.get(referenceId(id)))?.split("#")[0];
     if (
       !target?.endsWith("/SKILL.md") ||
       !target.split("/").includes(".agents") ||

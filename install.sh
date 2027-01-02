@@ -302,14 +302,19 @@ matches_kit_file() {
   if cmp -s -- "$kit/$1" "$target/$1"; then
     return 0
   fi
-  # Git may render the stable launcher with LF or CRLF. Compare the
-  # alternate uniform rendering, preserving any CR within a line.
-  [ "$1" = "$review_launcher" ] && LC_ALL=C awk '
-    { crlf = sub(/\r$/, "") }
-    NR == 1 { original_crlf = crlf }
-    crlf != original_crlf { exit 1 }
-    { printf "%s%s", $0, crlf ? "\n" : "\r\n" }
-  ' "$kit/$1" | cmp -s -- - "$target/$1"
+  # Git may render the stable launcher with LF or CRLF. Append one LF so
+  # awk can tell the last (possibly empty) unterminated record apart.
+  [ "$1" = "$review_launcher" ] &&
+    { cat -- "$kit/$1" && printf '\n'; } | LC_ALL=C awk '
+      NR > 1 {
+        crlf = sub(/\r$/, "", previous)
+        if (NR == 2) original_crlf = crlf
+        if (crlf != original_crlf) { mixed = 1; exit 1 }
+        printf "%s%s", previous, crlf ? "\n" : "\r\n"
+      }
+      { previous = $0 }
+      END { if (!mixed) printf "%s", previous }
+    ' | cmp -s -- - "$target/$1"
 }
 install_path() {
   local p=$1 dir

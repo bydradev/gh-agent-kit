@@ -2596,7 +2596,8 @@ unavailable, the notice says local differences could not be checked.
 
 For `.github/scripts/review-local.mjs`, the check accepts identical content
 with LF or uniform CRLF endings when the committed Git modes match.
-Mixed endings and other content differences still count.
+Mixed endings, adding or removing the final newline and other content
+differences still count.
 
 Missing or altered `.claude/skills/<name>` links appear in a separate
 section. An install can recreate a missing link under ordinary directories.

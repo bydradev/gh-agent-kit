@@ -1762,11 +1762,19 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "## Project specifics",
       "",
       "Read [the rules for",
-      "locally reviewing changes](.agents/skills/wrapped/SKILL.md).",
+      "`local-review`",
+      "changes](.agents/skills/wrapped/SKILL.md).",
       "",
       "[Across",
       "  ",
       "paragraphs](.agents/skills/missing/SKILL.md)",
+      "",
+      "[Across",
+      "### Another heading",
+      "sections](.agents/skills/missing-heading/SKILL.md)",
+      "",
+      "[Across",
+      "- Another item](.agents/skills/missing-list/SKILL.md)",
       "",
     ].join("\r\n"),
   );
@@ -1833,6 +1841,38 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/active/SKILL.md"));
   assert.ok(files.includes(".agents/skills/policy/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
+});
+
+test("literal comment markers leave later base skill links visible", (t) => {
+  const { repo, git, run, invocation } = fixture(t);
+  for (const name of ["active", "inline-title", "reference-title"]) {
+    mkdirSync(join(repo, ".agents/skills", name));
+    writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
+  }
+  for (const literal of [
+    String.raw`The text \<!-- introduces an escaped marker.`,
+    '[Inline](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    '[Definition]: .agents/skills/reference-title/SKILL.md "A literal <!-- marker"\n\n[Definition]',
+  ]) {
+    writeFileSync(
+      join(repo, "AGENTS.md"),
+      "## Project specifics\n\n" + literal + "\n\n[Active](.agents/skills/active/SKILL.md)\n",
+    );
+    git("add", ".");
+    git("commit", "-m", "Base with a literal comment marker");
+    const baseRef = git("rev-parse", "HEAD");
+    const result = run("review", {
+      baseRef,
+      revision: git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Review commit message"),
+      response: autoCoverage,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
+    assert.ok(files.includes(".agents/skills/active/SKILL.md"), literal);
+    for (const name of ["inline-title", "reference-title"]) {
+      if (literal.includes(name)) assert.ok(files.includes(".agents/skills/" + name + "/SKILL.md"), literal);
+    }
+  }
 });
 
 test("an empty scoped AGENTS.md makes coverage incomplete after ancillary traversal", (t) => {

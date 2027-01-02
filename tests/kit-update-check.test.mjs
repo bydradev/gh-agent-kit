@@ -669,6 +669,30 @@ test("only uniform line endings are interchangeable for the stable launcher", (t
   assert.equal(lfTarget.report, "");
 });
 
+test("launcher comparison preserves the final newline state of both blobs", (t) => {
+  for (const [before, alternate, addedEnding] of [
+    ["first\nlast", "first\r\nlast", "\r\n"],
+    ["first\r\nlast", "first\nlast", "\n"],
+  ]) {
+    const kit = kitFixture(t, { launcher: before });
+    const lock = LOCK_AT(kit.second, true);
+    lock.paths.push(LAUNCHER);
+    for (const [text, expected] of [
+      [before, ""],
+      [alternate, ""],
+      [alternate + addedEnding, localReport("changed    " + LAUNCHER)],
+    ]) {
+      const r = compare(t, kit, lock, undefined, {
+        edit(target) {
+          fs.writeFileSync(path.join(target, LAUNCHER), text);
+        },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.report, expected, JSON.stringify({ before, text }));
+    }
+  }
+});
+
 test("only real workflow SHA pins and their version annotations are ignored", (t) => {
   const kit = kitFixture(t);
   const lock = LOCK_AT(kit.second, true);

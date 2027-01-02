@@ -476,6 +476,31 @@ for variant in edited embedded mixed partial-crlf unterminated; do
   done
 done
 
+it "launcher adoption preserves the absence of a final newline on either rendering"
+for newline in lf crlf; do
+  if [ "$newline" = lf ]; then
+    printf 'first\nlast' > "$kit/$review_launcher"
+    printf 'first\r\nlast' > "$work/launcher-alternate"
+    ending=$'\r\n'
+  else
+    printf 'first\r\nlast' > "$kit/$review_launcher"
+    printf 'first\nlast' > "$work/launcher-alternate"
+    ending=$'\n'
+  fi
+  new_target
+  mkdir -p "$t/.github/scripts"
+  cp "$work/launcher-alternate" "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
+  check contains "$work/out" "unchanged  $review_launcher"
+  KIT_ALLOW_DIRTY=1 check install "$t"
+  check cmp -s "$work/launcher-alternate" "$t/$review_launcher"
+
+  printf '%s' "$ending" >> "$t/$review_launcher"
+  check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 2
+  check contains "$work/out" "$review_launcher differs from the kit's copy"
+done
+git -C "$kit" checkout -q "$head" -- "$review_launcher"
+
 it "an edited launcher is refused even when the current kit lock lists it"
 new_target
 check install "$t"
