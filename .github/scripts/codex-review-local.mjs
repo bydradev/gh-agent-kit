@@ -400,6 +400,20 @@ function markdownColumns(line) {
 
 const fenceOpening = new RegExp("^" + markdownFenceStart);
 
+function markdownFenceCloser(marker) {
+  return new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+}
+
+function markdownRawCloser(tag, flags = "i") {
+  return new RegExp(String.raw`</${tag}[ \t]*>`, flags);
+}
+
+function htmlLiteralCloser(content) {
+  if (/^ {0,3}<!--/.test(content)) return /-->/;
+  const raw = /^ {0,3}<(script|pre|style|textarea)(?=[ \t>]|$)/i.exec(content);
+  return raw ? markdownRawCloser(raw[1]) : undefined;
+}
+
 function markdownLines(text, original = text) {
   const lines = new Map();
   let start = 0;
@@ -428,16 +442,17 @@ function markdownLines(text, original = text) {
     const droppedPrefix = containers.length < previous.containers.length;
     const inherited = containers.length;
     const end = start + source.length;
-    // Within an ordinary HTML block, list and fence markers are just text.
+    // Literal blocks can have enclosing prefixes, but never open containers.
+    const continuesLiteral = !droppedPrefix && previous.literalClose;
     const continuesOrdinaryHtml =
       !droppedPrefix &&
       previous.ordinaryHtml &&
       (Boolean(line.slice(offset).trim()) || original.slice(start, end) !== source);
-    while (!continuesOrdinaryHtml) {
+    while (!continuesLiteral && !continuesOrdinaryHtml) {
       const rest = line.slice(offset);
       const quote = rest.match(markdownQuotePrefix);
       if (quote) {
-        containers.push({ quote: true, origin: sourceOffset(offset + rest.search(/\S/)) });
+        containers.push({ quote: true });
         offset += quote[0].length;
         prefixOffsets.push(offset);
         continue;
@@ -455,17 +470,28 @@ function markdownLines(text, original = text) {
       )
         break;
       const width = list[0].length - padding + (padding > 4 || !padding ? 1 : padding);
-      containers.push({ width, origin: sourceOffset(offset + rest.search(/\S/)) });
+      containers.push({ width });
       offset += width;
       prefixOffsets.push(offset);
     }
     const content = line.slice(offset);
     const indent = content.match(/^ */)[0].length;
     const continuation = !droppedPrefix && containers.length === previous.containers.length;
-    const ordinaryHtml = continuesOrdinaryHtml || ordinaryHtmlBlockStart.test(content);
-    const fence = !ordinaryHtml && indent <= 3 && fenceOpening.test(content);
+    const ordinaryHtml =
+      !continuesLiteral && (continuesOrdinaryHtml || ordinaryHtmlBlockStart.test(content));
+    const fence = !continuesLiteral && !ordinaryHtml && indent <= 3 && fenceOpening.test(content);
+    let literalClose;
+    if (continuesLiteral) {
+      if (!continuesLiteral.test(content)) literalClose = continuesLiteral;
+    } else if (fence) {
+      literalClose = markdownFenceCloser(content.slice(indent).match(/^(?:\x60+|~+)/)[0]);
+    } else if (!ordinaryHtml) {
+      const close = htmlLiteralCloser(content);
+      if (close && !close.test(content)) literalClose = close;
+    }
     const block =
       fence ||
+      Boolean(continuesLiteral || literalClose) ||
       ordinaryHtml ||
       markdownThematicBreak.test(content) ||
       markdownBlockStartPattern.test(content) ||
@@ -493,6 +519,7 @@ function markdownLines(text, original = text) {
       ambiguous,
       paragraph,
       fence,
+      literalClose,
       ordinaryHtml,
       wrap: ambiguous || ordinaryHtml ? undefined : paragraph,
     };
@@ -527,8 +554,8 @@ function endOfMarkdownContainer(lines, opening, end) {
   return end;
 }
 
-function endOfMarkdownFence(lines, opening, marker, end) {
-  const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+function endOfMarkdownFence(lines, opening, end) {
+  const close = opening.literalClose;
   for (let offset = opening.end + 1; offset < end;) {
     const next = lines.get(offset);
     if (!insideMarkdownContainer(next, opening)) return offset;
@@ -582,23 +609,6 @@ function opaqueMarkdownBlock(text, lines, opening, start, end) {
   return result + text.slice(contentStart, end).replace(/[^\n]/g, " ");
 }
 
-function visibleMarkdownLine(line, masked) {
-  // Delimiters already hidden by an opaque block cannot open a container.
-  const depth = line.containers.findIndex(({ origin }) => masked[origin] === " ");
-  if (depth < 0) return line;
-  const visiblePrefix = line.prefixOffsets[depth - 1] ?? 0;
-  const rest = line.line.slice(visiblePrefix);
-  const originalPrefix = line.prefixOffsets.at(-1) ?? 0;
-  const margin = rest.search(/\S/);
-  const atOriginalMarker =
-    visiblePrefix + margin === originalPrefix + line.line.slice(originalPrefix).search(/\S/);
-  return {
-    ...line,
-    marker: margin >= 0 && margin <= 3 && atOriginalMarker ? line.marker : -1,
-    containers: line.containers.slice(0, depth),
-  };
-}
-
 function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
@@ -624,7 +634,7 @@ function maskMarkdownExamples(text, lines) {
   const opaqueParts = [];
   let opaqueEnd = 0;
   for (let match; (match = examples.exec(text));) {
-    const line = visibleMarkdownLine(markdownLineAt(text, lines, match.index), masked);
+    const line = markdownLineAt(text, lines, match.index);
     const blockStart = line.marker === match.index;
     const run = match.groups.run;
     const fence = run && blockStart && line.fence;
@@ -653,7 +663,7 @@ function maskMarkdownExamples(text, lines) {
         examples.lastIndex = closing + 3;
       }
     } else if (raw && blockStart) {
-      const close = new RegExp(String.raw`</${raw}[ \t]*>`, "ig");
+      const close = markdownRawCloser(raw, "ig");
       close.lastIndex = examples.lastIndex;
       const closing = close.exec(text);
       const end = closing ? markdownLineAt(text, lines, close.lastIndex).end : text.length;
@@ -670,7 +680,7 @@ function maskMarkdownExamples(text, lines) {
       titleBoundary = examples.lastIndex;
       continue;
     }
-    if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, run, text.length);
+    if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, text.length);
     if (fence || (blockStart && (comment || raw))) {
       opaqueParts.push(
         text.slice(opaqueEnd, match.index),
@@ -745,7 +755,9 @@ function linkedReviewSkills(filename, rules) {
     )
       return definition;
     const id = referenceId(text.slice(start, start + label.length));
-    if (!references.has(id)) references.set(id, quoted ?? bare);
+    if (!lines.get(offset)?.ordinaryHtml && !references.has(id)) {
+      references.set(id, quoted ?? bare);
+    }
     definitionOffsets.add(offset);
     return " ".repeat(definition.length);
   });

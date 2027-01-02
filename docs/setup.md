@@ -953,8 +953,8 @@ line elsewhere in the same file. A definition line starts with `[label]:`
 after up to three spaces and can directly follow prose without a blank line. Collapsed and shortcut reference labels can also
 wrap within those paragraphs. It ignores links inside HTML comments, code
 spans, fenced code blocks and raw-text HTML blocks such as
-`<textarea>`. Wrapped links in ordinary HTML blocks such as `<div>` are
-unsupported. Register a required skill in the committed base
+`<textarea>`. Put wrapped links and reference definitions outside ordinary
+HTML blocks such as `<div>`. Register a required skill in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
 `--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode when using other Markdown forms.
 Check the list before running. Each selected skill includes its nonempty
