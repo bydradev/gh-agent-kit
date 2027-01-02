@@ -380,74 +380,102 @@ const markdownBlockStartPattern = new RegExp(
   String.raw`^(?:${markdownFenceStart}|${markdownBlockStart}|${markdownHtmlBlockStart}|[ \t]*$)`,
   "i",
 );
-const markdownQuotePrefix = /^(?: {0,3}>[ \t]?)*/;
+const markdownQuotePrefix = /^ {0,3}>[ \t]?/;
+const markdownListPrefix = /^ {0,3}(?:([-+*])|(\d{1,9})[.)])[ \t]+/;
 
-function markdownLine(line) {
-  const quote = line.match(markdownQuotePrefix)[0];
-  const content = line.slice(quote.length);
-  const indent = content.match(/^[ \t]*/)[0].length;
-  const item = content.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/)?.[0].length ?? 0;
-  return { depth: quote.match(/>/g)?.length ?? 0, content, indent, item };
-}
-
-function markdownContext(text, start) {
-  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
-  const first = markdownLine(text.slice(lineStart, start));
-  let item = first.item;
-  // A label or comment can start on a continuation line of its list item.
-  for (let end = lineStart - 1; !item && first.indent >= 2 && end > 0;) {
-    const previousStart = text.lastIndexOf("\n", end - 1) + 1;
-    const previous = markdownLine(text.slice(previousStart, end));
-    if (previous.depth !== first.depth) break;
-    if (previous.item && previous.item <= first.indent) item = previous.item;
-    if (previous.content.trim() && previous.indent < first.indent) break;
-    end = previousStart - 1;
+function markdownLines(text) {
+  const lines = new Map();
+  let start = 0;
+  let previous = { containers: [], block: true };
+  for (const line of text.split("\n")) {
+    let offset = 0;
+    const containers = [];
+    // Carry the current quote and item prefixes forward in nesting order.
+    // The item's marker width stays fixed even when prose indentation varies.
+    for (const container of previous.containers) {
+      const rest = line.slice(offset);
+      if (container.quote) {
+        const quote = rest.match(markdownQuotePrefix);
+        if (!quote) break;
+        offset += quote[0].length;
+      } else if (rest.trim()) {
+        if (rest.match(/^[ \t]*/)[0].length < container.width) break;
+        offset += container.width;
+      }
+      containers.push(container);
+    }
+    for (;;) {
+      const rest = line.slice(offset);
+      const quote = rest.match(markdownQuotePrefix);
+      if (quote) {
+        containers.push({ quote: true });
+        offset += quote[0].length;
+        continue;
+      }
+      const list = rest.match(markdownListPrefix);
+      const sibling = previous.containers[containers.length]?.width;
+      if (!list || (!sibling && !previous.block && !list[1] && Number(list[2]) !== 1)) break;
+      containers.push({ width: list[0].length });
+      offset += list[0].length;
+    }
+    const end = start + line.length;
+    previous = {
+      start,
+      end,
+      offset,
+      containers,
+      block: markdownBlockStartPattern.test(line.slice(offset)),
+    };
+    lines.set(start, previous);
+    start = end + 1;
   }
-  return {
-    depth: first.depth,
-    indent: item || first.indent,
-    item,
-    before: first.content.slice(item),
-  };
+  return lines;
 }
 
-function crossesMarkdownBlock(text, start, end) {
-  const newline = text.indexOf("\n", start);
-  if (newline < 0 || newline >= end) return false;
-  const lineEnd = text.indexOf("\n", end);
-  const context = markdownContext(text, start);
-  return text
-    .slice(newline + 1, lineEnd < 0 ? text.length : lineEnd)
-    .split("\n")
-    .some((line) => {
-      const { depth, content, indent, item } = markdownLine(line);
-      if (depth > context.depth || (context.item && item && indent < context.item)) return true;
-      return markdownBlockStartPattern.test(content.slice(Math.min(context.indent, indent)));
-    });
+function markdownLineAt(text, lines, offset) {
+  return lines.get(offset > 0 ? text.lastIndexOf("\n", offset - 1) + 1 : 0);
 }
 
-function endOfMarkdownContainer(text, start, end, context) {
-  if (!context.depth && !context.item) return end;
-  for (let newline = text.indexOf("\n", start); newline >= 0 && newline < end;) {
-    const lineStart = newline + 1;
-    newline = text.indexOf("\n", lineStart);
-    const { depth, content, indent } = markdownLine(
-      text.slice(lineStart, newline < 0 ? text.length : newline),
-    );
-    if (depth < context.depth || (context.item && indent < context.item && content.trim()))
-      return lineStart;
+function insideMarkdownContainer(line, opening) {
+  return opening.containers.every((container, index) => line.containers[index] === container);
+}
+
+function crossesMarkdownBlock(text, lines, start, end) {
+  const opening = markdownLineAt(text, lines, start);
+  for (let offset = opening.end + 1; offset < end;) {
+    const next = lines.get(offset);
+    if (
+      next.block ||
+      next.containers.length !== opening.containers.length ||
+      !insideMarkdownContainer(next, opening)
+    )
+      return true;
+    offset = next.end + 1;
+  }
+  return false;
+}
+
+function endOfMarkdownContainer(lines, opening, end) {
+  if (!opening.containers.length) return end;
+  for (let offset = opening.end + 1; offset < end;) {
+    const next = lines.get(offset);
+    if (!insideMarkdownContainer(next, opening)) return offset;
+    offset = next.end + 1;
   }
   return end;
 }
 
-function maskMarkdownExamples(text) {
+function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
   const linkTitle = String.raw`\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)|\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
   const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
+  const htmlTag =
+    /<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>\x60]+))?)*[ \t\n]*\/?>/
+      .source;
   const comment = /(?<comment>(?<=(?<!\\)(?:\\\\)*)<!--)/.source;
   const examples = new RegExp(
-    String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${comment}|${codeSpan}`,
+    String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${htmlTag}|${comment}|${codeSpan}`,
     "gm",
   );
   let masked = "";
@@ -456,15 +484,15 @@ function maskMarkdownExamples(text) {
     const { fence, comment, title, ticks } = match.groups;
     if (comment) {
       const closing = text.indexOf("-->", examples.lastIndex);
-      const context = markdownContext(text, match.index);
-      if (/^ {0,3}$/.test(context.before)) {
-        const end = closing < 0 ? text.length : closing + 3;
-        examples.lastIndex = endOfMarkdownContainer(text, match.index, end, context);
+      const line = markdownLineAt(text, lines, match.index);
+      if (/^ {0,3}$/.test(text.slice(line.start + line.offset, match.index))) {
+        const end = closing < 0 ? text.length : markdownLineAt(text, lines, closing + 3).end;
+        examples.lastIndex = endOfMarkdownContainer(lines, line, end);
       } else {
-        if (closing < 0 || crossesMarkdownBlock(text, match.index, closing + 3)) continue;
+        if (closing < 0 || crossesMarkdownBlock(text, lines, match.index, closing + 3)) continue;
         examples.lastIndex = closing + 3;
       }
-    } else if (!fence && crossesMarkdownBlock(text, match.index, examples.lastIndex)) {
+    } else if (!fence && crossesMarkdownBlock(text, lines, match.index, examples.lastIndex)) {
       // Resume after the opener so a later block can be scanned independently.
       examples.lastIndex = match.index + (ticks?.length ?? 1);
       continue;
@@ -486,7 +514,8 @@ function maskMarkdownExamples(text) {
 function linkedReviewSkills(filename, rules) {
   // Keep offsets into the unmasked text so reference labels retain their code spans.
   const text = rules.replace(/\r\n/g, "\n");
-  const masked = maskMarkdownExamples(text);
+  const lines = markdownLines(text);
+  const masked = maskMarkdownExamples(text, lines);
   const references = new Map();
   const referenceId = (label) => label.trim().replace(/\s+/g, " ").toLowerCase();
   const definitionTail = String.raw`:[ \t]*${markdownLinkDestination}(?:[ \t]+${markdownLinkTitle})?[ \t]*$`;
@@ -515,7 +544,7 @@ function linkedReviewSkills(filename, rules) {
     const [, , quoted, bare, reference] = link;
     // Check the entire link against source blocks before trusting masked syntax.
     const [linkStart, linkEnd] = link.indices[0].map((offset) => projectStart + offset);
-    if (crossesMarkdownBlock(text, linkStart, linkEnd)) return [];
+    if (crossesMarkdownBlock(text, lines, linkStart, linkEnd)) return [];
     const [labelStart, labelEnd] = link.indices[1];
     const labelStop = projectStart + labelEnd;
     if ((quoted || bare) && !sourceInlineTarget.test(text.slice(labelStop + 1, linkEnd))) return [];

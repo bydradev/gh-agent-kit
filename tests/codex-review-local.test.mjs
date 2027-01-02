@@ -1785,7 +1785,8 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "2. sibling items](.agents/skills/missing-ordered-sibling/SKILL.md)",
       "",
       "1. Intro",
-      "   [A continuation label across",
+      "   preceding prose",
+      "    [A continuation label across",
       "2. sibling items](.agents/skills/missing-ordered-continuation/SKILL.md)",
       "",
       "[Across",
@@ -1831,7 +1832,7 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["active", "policy", "ordered", "after-quote", "after-list"]) {
+  for (const name of ["active", "policy", "ordered", "after-quote", "after-list", "after-attribute"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1843,7 +1844,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "-->",
       "## Project specifics",
       "",
-      "<!-- [Retired](.agents/skills/ignored-inline/SKILL.md) --> [Read the policy][policy]",
+      "Prose <!-- [Retired](.agents/skills/ignored-inline/SKILL.md) --> [Read the policy][policy]",
       "   <!-- [Indented](.agents/skills/ignored-indented/SKILL.md) -->",
       "",
       "[Invalid target](.agents/skills/ignored-comment-in-target/SKILL.md <!-- Invalid -->)",
@@ -1863,7 +1864,9 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "",
       "[Current rules](.agents/skills/active/SKILL.md)",
       "",
-      "1. An unmatched inline opener <!-- stays in this item",
+      "1. Ordinary item text",
+      "   preceding prose",
+      "    An unmatched inline opener <!-- stays in this item",
       "2. [Current ordered rules](.agents/skills/ordered/SKILL.md)",
       "3. <!-- Another comment closes here -->",
       "",
@@ -1880,6 +1883,17 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "   ",
       "   [Retired in this list](.agents/skills/ignored-list-comment/SKILL.md)",
       "2. [Rules after the first item](.agents/skills/after-list/SKILL.md)",
+      "",
+      "- > <!-- A quote nested in a list item",
+      "  >",
+      "  > [Retired](.agents/skills/ignored-quoted-list/SKILL.md)",
+      "  > -->",
+      "",
+      "<!-- A standalone comment",
+      "--> [Invalid label opener",
+      "continues here](.agents/skills/ignored-after-closer/SKILL.md)",
+      "",
+      '<span title="<!-- literal marker">text</span> [Active](.agents/skills/after-attribute/SKILL.md) <!-- Real comment -->',
       "",
       "## Other section",
       "",
@@ -1903,6 +1917,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/ordered/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quote/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-list/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-attribute/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
 
