@@ -2084,6 +2084,11 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
     "after-escaped-close",
     "even-wrapped-close",
     "after-opaque-comment",
+    "after-short-comment",
+    "after-short-dash-comment",
+    "after-short-inline-comment",
+    "after-short-dash-inline-comment",
+    "after-literal-comment-end",
     "after-adjacent-fences",
     "after-quoted-adjacent-fences",
     "visible-definition",
@@ -2254,6 +2259,22 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "[Rules immediately",
       "after the comment](.agents/skills/after-opaque-comment/SKILL.md)",
       "",
+      "<!-->",
+      "[Rules after a short block](.agents/skills/after-short-comment/SKILL.md)",
+      "",
+      "<!--->",
+      "[Rules after a short block](.agents/skills/after-short-dash-comment/SKILL.md)",
+      "",
+      "Text <!--> [Rules after a short inline comment](.agents/skills/after-short-inline-comment/SKILL.md) <!-- An actual comment -->",
+      "",
+      "Text <!---> [Rules after a short inline comment](.agents/skills/after-short-dash-inline-comment/SKILL.md) <!-- An actual comment -->",
+      "",
+      "<!--",
+      "--!>",
+      "[Retired](.agents/skills/ignored-nonliteral-comment-end/SKILL.md)",
+      "-->",
+      "[Rules after the literal end](.agents/skills/after-literal-comment-end/SKILL.md)",
+      "",
       "10.",
       "    ~~~",
       "    [A wrapped fenced",
@@ -2400,6 +2421,11 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-escaped-close/SKILL.md"));
   assert.ok(files.includes(".agents/skills/even-wrapped-close/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-opaque-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-dash-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-inline-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-short-dash-inline-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-comment-end/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-adjacent-fences/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-adjacent-fences/SKILL.md"));
   assert.ok(files.includes(".agents/skills/visible-definition/SKILL.md"));

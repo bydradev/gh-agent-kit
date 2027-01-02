@@ -402,17 +402,27 @@ function markdownColumns(line) {
 const fenceOpening = new RegExp("^" + markdownFenceStart);
 
 function markdownFenceCloser(marker) {
-  return new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+  const close = new RegExp(String.raw`^ {0,3}${marker[0]}{${marker.length},}[ \t]*$`);
+  return (line) => close.test(line);
 }
 
 function markdownRawCloser(tag, flags = "i") {
   return new RegExp(String.raw`</${tag}[ \t]*>`, flags);
 }
 
+function markdownCommentEnd(text, start = 0) {
+  // Markdown uses the literal "-->". Start at the opener so the end can
+  // overlap it in "<!-->" and "<!--->".
+  const closing = text.indexOf("-->", start);
+  return closing < 0 ? -1 : closing + 3;
+}
+
 function htmlLiteralCloser(content) {
-  if (/^ {0,3}<!--/.test(content)) return /-->/;
+  if (/^ {0,3}<!--/.test(content)) return (line) => markdownCommentEnd(line) >= 0;
   const raw = /^ {0,3}<(script|pre|style|textarea)(?=[ \t>]|$)/i.exec(content);
-  return raw ? markdownRawCloser(raw[1]) : undefined;
+  if (!raw) return undefined;
+  const close = markdownRawCloser(raw[1]);
+  return (line) => close.test(line);
 }
 
 function markdownLines(text, original = text) {
@@ -488,12 +498,12 @@ function markdownLines(text, original = text) {
     const fence = !continuesLiteral && !ordinaryHtml && indent <= 3 && fenceOpening.test(content);
     let literalClose;
     if (continuesLiteral) {
-      if (!continuesLiteral.test(content)) literalClose = continuesLiteral;
+      if (!continuesLiteral(content)) literalClose = continuesLiteral;
     } else if (fence) {
       literalClose = markdownFenceCloser(content.slice(indent).match(/^(?:\x60+|~+)/)[0]);
     } else if (!ordinaryHtml) {
       const close = htmlLiteralCloser(content);
-      if (close && !close.test(content)) literalClose = close;
+      if (close && !close(content)) literalClose = close;
     }
     const block =
       fence ||
@@ -569,7 +579,7 @@ function endOfMarkdownFence(lines, opening, marker, end) {
     }
     // Markers in code are literal. Strip only the opening containers.
     const prefix = next.prefixOffsets[opening.containers.length - 1] ?? 0;
-    if (close.test(next.line.slice(prefix))) return next.end;
+    if (close(next.line.slice(prefix))) return next.end;
     offset = next.end + 1;
   }
   return end;
@@ -664,14 +674,13 @@ function maskMarkdownExamples(text, lines) {
       ? titleLabelStart(masked, match.index, titleBoundary)
       : match.index;
     if (comment) {
-      const closing = text.indexOf("-->", examples.lastIndex);
+      const end = markdownCommentEnd(text, match.index);
       if (blockStart) {
-        const end = closing < 0 ? text.length : markdownLineAt(text, lines, closing + 3).end;
-        examples.lastIndex = endOfMarkdownContainer(lines, line, end);
+        const blockEnd = end < 0 ? text.length : markdownLineAt(text, lines, end).end;
+        examples.lastIndex = endOfMarkdownContainer(lines, line, blockEnd);
       } else {
-        if (closing < 0 || !insideMarkdownParagraph(text, lines, match.index, closing + 3))
-          continue;
-        examples.lastIndex = closing + 3;
+        if (end < 0 || !insideMarkdownParagraph(text, lines, match.index, end)) continue;
+        examples.lastIndex = end;
       }
     } else if (raw && blockStart) {
       const close = markdownRawCloser(raw, "ig");
