@@ -370,9 +370,8 @@ const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
 const markdownLinkTitle =
   /(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))/.source;
 const markdownInlineTarget = String.raw`\(\s*${markdownLinkDestination}(?:\s+${markdownLinkTitle})?\s*\)`;
-const markdownBlockStart =
-  / {0,3}(?:#{1,6}(?=[ \t]|$)|(?:[-+*]|1[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
-    .source;
+const markdownBlockStart = / {0,3}(?:#{1,6}(?=[ \t]|$)|(?:[-+*]|1[.)])[ \t]|(?:=+|-+)[ \t]*$)/
+  .source;
 // Use the interrupting HTML block openers also recognized by pr-issue-link.
 const markdownHtmlBlockStart =
   / {0,3}<(?:!--|!\[CDATA\[|![a-z]|\?|(?:script|pre|style|textarea)(?=[ \t>]|$))/.source;
@@ -383,6 +382,7 @@ const markdownBlockStartPattern = new RegExp(
   "i",
 );
 const markdownQuotePrefix = /^ {0,3}>[ \t]?/;
+const markdownThematicBreak = /^ {0,3}(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$/;
 const markdownListPrefix = /^ {0,3}(?:([-+*])|(\d{1,9})[.)])( +|$)/;
 
 function markdownColumns(line) {
@@ -435,6 +435,7 @@ function markdownLines(text, original = text) {
         prefixOffsets.push(offset);
         continue;
       }
+      if (markdownThematicBreak.test(rest)) break;
       const list = rest.match(markdownListPrefix);
       const sibling = previous.containers[containers.length]?.width || previous.ambiguous;
       if (!list) break;
@@ -459,6 +460,7 @@ function markdownLines(text, original = text) {
     const block =
       fence ||
       startsOrdinaryHtml ||
+      markdownThematicBreak.test(content) ||
       markdownBlockStartPattern.test(content) ||
       (indent >= 4 && !(continuation && previous.paragraph));
     // A dropped prefix can continue the original paragraph for masking,
@@ -470,13 +472,15 @@ function markdownLines(text, original = text) {
       (droppedPrefix || previous.ambiguous);
     const paragraph = block ? undefined : ((continuation || ambiguous) && previous.paragraph) || {};
     const marker = indent <= 3 ? start + (positions[offset + indent] ?? offset + indent) : -1;
-    const prefixEnd = start + (positions[offset] ?? offset);
+    const sourcePrefixEnds = prefixOffsets.map((prefix) => start + (positions[prefix] ?? prefix));
+    const prefixEnd = sourcePrefixEnds.at(-1) ?? start;
     previous = {
       end,
       line,
       marker,
       prefixEnd,
       prefixOffsets,
+      sourcePrefixEnds,
       containers,
       block,
       ambiguous,
@@ -553,6 +557,24 @@ function titleLabelStart(masked, closing, boundary) {
   return -1;
 }
 
+function opaqueMarkdownBlock(text, lines, opening, start, end) {
+  // Preserve the opening containers on each line and blank their contents.
+  const depth = opening.containers.length;
+  let result = "";
+  let contentStart = start;
+  if (depth) {
+    for (let offset = opening.end + 1; offset < end;) {
+      const line = lines.get(offset);
+      const prefixEnd = Math.min(end, line.sourcePrefixEnds[depth - 1] ?? offset);
+      result += text.slice(contentStart, offset).replace(/[^\n]/g, " ");
+      result += text.slice(offset, prefixEnd);
+      contentStart = prefixEnd;
+      offset = line.end + 1;
+    }
+  }
+  return result + text.slice(contentStart, end).replace(/[^\n]/g, " ");
+}
+
 function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
@@ -574,8 +596,8 @@ function maskMarkdownExamples(text, lines) {
   const inlineCode = new RegExp(codeSpan, "my");
   const masked = text.split("");
   let titleBoundary = 0;
-  const commentParts = [];
-  let commentEnd = 0;
+  const opaqueParts = [];
+  let opaqueEnd = 0;
   for (let match; (match = examples.exec(text));) {
     const line = markdownLineAt(text, lines, match.index);
     const blockStart = line.marker === match.index;
@@ -600,11 +622,6 @@ function maskMarkdownExamples(text, lines) {
       if (blockStart) {
         const end = closing < 0 ? text.length : markdownLineAt(text, lines, closing + 3).end;
         examples.lastIndex = endOfMarkdownContainer(lines, line, end);
-        commentParts.push(
-          text.slice(commentEnd, match.index),
-          text.slice(match.index, examples.lastIndex).replace(/[^\n]/g, " "),
-        );
-        commentEnd = examples.lastIndex;
       } else {
         if (closing < 0 || !insideMarkdownParagraph(text, lines, match.index, closing + 3))
           continue;
@@ -629,12 +646,19 @@ function maskMarkdownExamples(text, lines) {
       continue;
     }
     if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, run, text.length);
+    if (fence || (blockStart && (comment || raw))) {
+      opaqueParts.push(
+        text.slice(opaqueEnd, match.index),
+        opaqueMarkdownBlock(text, lines, line, match.index, examples.lastIndex),
+      );
+      opaqueEnd = examples.lastIndex;
+    }
     for (let index = match.index; index < examples.lastIndex; index++) {
       if (masked[index] !== "\n") masked[index] = " ";
     }
   }
-  // Block comment contents cannot create list or paragraph boundaries.
-  const paragraphText = commentParts.length ? commentParts.join("") + text.slice(commentEnd) : text;
+  // Opaque block contents cannot create list or paragraph boundaries.
+  const paragraphText = opaqueParts.length ? opaqueParts.join("") + text.slice(opaqueEnd) : text;
   return { masked: masked.join(""), paragraphText };
 }
 
