@@ -1754,7 +1754,7 @@ test("titled and reference-style base skill links load while Markdown code examp
 
 test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single", "fragment-paragraph", "fragment-list", "tab-wrap", "hanging-wrap", "quoted-reference", "nested-reference", "after-open-bracket"]) {
+  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single", "fragment-paragraph", "fragment-list", "tab-wrap", "hanging-wrap", "quoted-reference", "nested-reference", "after-open-bracket", "after-undefined-reference"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1829,6 +1829,9 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "",
       "][A new link](.agents/skills/after-open-bracket/SKILL.md)",
       "",
+      "Read [the bracketed",
+      "prose][Actual rules](.agents/skills/after-undefined-reference/SKILL.md)",
+      "",
       "> Read [the quoted",
       "> reference][]",
       "",
@@ -1886,11 +1889,35 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   assert.ok(files.includes(".agents/skills/quoted-reference/SKILL.md"));
   assert.ok(files.includes(".agents/skills/nested-reference/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-open-bracket/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-undefined-reference/SKILL.md"));
 });
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["active", "policy", "ordered", "after-quote", "after-list", "after-attribute", "after-raw", "after-lazy", "after-nested-lazy", "after-quoted-fence", "after-list-fence", "after-indented-delimiter", "after-prose-backticks", "after-quoted-prose-backticks", "after-literal-tilde"]) {
+  for (const name of [
+    "active",
+    "policy",
+    "ordered",
+    "after-quote",
+    "after-list",
+    "after-attribute",
+    "after-raw",
+    "after-lazy",
+    "after-nested-lazy",
+    "after-quoted-fence",
+    "after-list-fence",
+    "after-indented-delimiter",
+    "after-prose-backticks",
+    "after-quoted-prose-backticks",
+    "after-literal-tilde",
+    "after-backtick-raw",
+    "after-backtick-comment",
+    "escaped-tag",
+    "escaped-raw-tag",
+    "after-literal-title",
+    "after-escaped-label",
+    "after-literal-definition",
+  ]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -2015,6 +2042,30 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "",
       "Literal " + "~".repeat(4096) + " [Rules](.agents/skills/after-literal-tilde/SKILL.md)",
       "",
+      "An unmatched ` opener",
+      "<!-- A comment with a literal `",
+      "[Retired](.agents/skills/ignored-backtick-before-comment/SKILL.md)",
+      "-->",
+      "[Rules after the comment](.agents/skills/after-backtick-comment/SKILL.md)",
+      "",
+      "An unmatched ` opener",
+      "<textarea>",
+      "A literal `",
+      "<!-- A literal comment opener",
+      "</textarea>",
+      "",
+      "[Rules after the raw block](.agents/skills/after-backtick-raw/SKILL.md)",
+      "",
+      String.raw`\<span title="[Rules](.agents/skills/escaped-tag/SKILL.md)">`,
+      String.raw`\<textarea title="[Rules](.agents/skills/escaped-raw-tag/SKILL.md)">`,
+      String.raw`\\<span title="[Attribute](.agents/skills/ignored-even-backslashes/SKILL.md)">`,
+      "",
+      'Literal ](url "<!--") [Retired](.agents/skills/ignored-literal-title/SKILL.md) --> [Rules](.agents/skills/after-literal-title/SKILL.md)',
+      String.raw`\[example](url "<!--") [Retired](.agents/skills/ignored-escaped-label/SKILL.md) --> [Rules](.agents/skills/after-escaped-label/SKILL.md)`,
+      'Literal ]: url "<!--"',
+      "[Retired](.agents/skills/ignored-literal-definition/SKILL.md)",
+      "--> [Rules](.agents/skills/after-literal-definition/SKILL.md)",
+      "",
       "## Other section",
       "",
       "<b>[policy]: .agents/skills/ignored-tag-prefix/SKILL.md",
@@ -2048,6 +2099,13 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-prose-backticks/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-prose-backticks/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-literal-tilde/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-backtick-comment/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-backtick-raw/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/escaped-tag/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/escaped-raw-tag/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-title/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-escaped-label/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/after-literal-definition/SKILL.md"));
   assert.ok(files.every((filename) => !filename.includes("/ignored-")));
 });
 
@@ -2061,6 +2119,7 @@ test("literal comment markers leave later base skill links visible", (t) => {
     String.raw`The text \<!-- introduces an escaped marker.`,
     "This unclosed inline opener <!-- is prose.",
     '[Inline](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
+    '[Inline with a\nwrapped label](.agents/skills/inline-title/SKILL.md "A literal <!-- marker")',
     String.raw`[Inline](.agents/skills/inline-title/SKILL.md "An escaped \" quote and <!-- marker")`,
     '[Definition]: .agents/skills/reference-title/SKILL.md "A literal <!-- marker"\n\n[Definition]',
   ]) {

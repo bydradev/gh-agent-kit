@@ -52,7 +52,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   const dir = tempDir(t);
   const work = path.join(dir, "kit");
   fs.mkdirSync(work);
-  const git = (...args) =>
+  const gitRaw = (...args) =>
     execFileSync("git", args, {
       cwd: work,
       encoding: "utf8",
@@ -64,7 +64,8 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
         GIT_COMMITTER_NAME: "Test",
         GIT_COMMITTER_EMAIL: "test@example.com",
       },
-    }).trim();
+    });
+  const git = (...args) => gitRaw(...args).trim();
   const write = (file, content, mode = 0o644) => {
     if (aliases && file === "kit-manifest.txt") {
       content = content
@@ -87,6 +88,7 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   }
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
+  git("config", "core.autocrlf", "false");
   const common = WORKFLOW + "\n" + SKILL + "\n" + (launcher === undefined ? "" : LAUNCHER + "\n");
   write(
     "kit-manifest.txt",
@@ -133,6 +135,9 @@ function kitFixture(t, { moves = false, forms = false, block = false, blockDoc =
   git("add", "-A");
   git("commit", "-q", "-m", "second");
   const second = git("rev-parse", "HEAD");
+  if (launcher !== undefined) {
+    assert.equal(gitRaw("cat-file", "blob", second + ":" + LAUNCHER), launcher);
+  }
   git("tag", "-a", "-m", "v0.2.0", "v0.2.0");
   let third;
   if (moves) {
@@ -169,7 +174,7 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   const dir = tempDir(t);
   const target = path.join(dir, "target");
   fs.mkdirSync(target);
-  const git = (...args) =>
+  const gitRaw = (...args) =>
     execFileSync("git", args, {
       cwd: target,
       encoding: "utf8",
@@ -181,7 +186,8 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
         GIT_COMMITTER_NAME: "Test",
         GIT_COMMITTER_EMAIL: "test@example.com",
       },
-    }).trim();
+    });
+  const git = (...args) => gitRaw(...args).trim();
   const put = (file, bytes) => {
     const full = path.join(target, file);
     fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -189,6 +195,7 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   };
   git("init", "-q", "-b", "main");
   git("config", "commit.gpgsign", "false");
+  git("config", "core.autocrlf", "false");
   if (lock?.paths?.length) {
     git("fetch", "--quiet", "--no-tags", kit.bare, lock.ref);
     git("checkout", "--quiet", "--detach", "FETCH_HEAD");
@@ -235,7 +242,8 @@ function compare(t, kit, lock, agents, { linkLock = false, edit, dirty, install 
   const report = fs.existsSync(reportFile) ? fs.readFileSync(reportFile, "utf8") : "";
   const hasReleaseChanges = fs.existsSync(path.join(temp, "kit-release.out")) &&
     fs.statSync(path.join(temp, "kit-release.out")).size > 0;
-  return { ...r, outputs, report, hasReleaseChanges };
+  const committedBlob = (file) => gitRaw("cat-file", "blob", head + ":" + file);
+  return { ...r, outputs, report, hasReleaseChanges, committedBlob };
 }
 
 const FORMS = ".github/ISSUE_TEMPLATE";
@@ -647,6 +655,7 @@ test("only uniform line endings are interchangeable for the stable launcher", (t
       },
     });
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.committedBlob(LAUNCHER), text, name);
     assert.equal(r.report, report, name);
     assert.equal(r.outputs.state, report ? "behind" : "current", name);
   }
@@ -656,6 +665,7 @@ test("only uniform line endings are interchangeable for the stable launcher", (t
     },
   });
   assert.equal(nonLauncher.status, 0, nonLauncher.stderr);
+  assert.equal(nonLauncher.committedBlob("keep.txt"), "keep\r\n");
   assert.equal(nonLauncher.report, localReport("changed    keep.txt"));
   const crlfKit = kitFixture(t, { launcher: crlf });
   const crlfLock = LOCK_AT(crlfKit.second, true);
@@ -666,6 +676,7 @@ test("only uniform line endings are interchangeable for the stable launcher", (t
     },
   });
   assert.equal(lfTarget.status, 0, lfTarget.stderr);
+  assert.equal(lfTarget.committedBlob(LAUNCHER), LAUNCHER_TEXT);
   assert.equal(lfTarget.report, "");
 });
 

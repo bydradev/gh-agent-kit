@@ -533,22 +533,22 @@ function markdownLabel(text, lines, start, end) {
 function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
-  const linkTitle = String.raw`\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)|\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
+  const unescaped = /(?<=(?<!\\)(?:\\\\)*)/.source;
+  const inlineTitle = String.raw`(?=\])(?<=(?<titleLabel>${unescaped}\[[^\[\]]+))\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)`;
+  const definitionTitle = String.raw`(?=\]:)(?<=^ {0,3}\[[^\[\]\n]+)\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
   const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
   const htmlTag =
     /<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>\x60]+))?)*[ \t\n]*\/?>/
       .source;
-  const comment = /(?<comment>(?<=(?<!\\)(?:\\\\)*)<!--)/.source;
+  const comment = /(?<comment><!--)/.source;
   const rawText =
     /<(?<raw>script|pre|style|textarea)(?=[ \t\n>]|$)(?:(?:"[^"]*"|'[^']*'|[^"'<>])*>)?/.source;
   const fenceRun = /(?<run>\x60{3,}|~{3,})/.source;
   const examples = new RegExp(
-    String.raw`${fenceRun}|(?<title>${linkTitle})|${rawText}|${htmlTag}|${comment}|${codeSpan}`,
+    String.raw`${fenceRun}|(?<title>${inlineTitle}|${definitionTitle})|(?=<)${unescaped}(?:${rawText}|${htmlTag}|${comment})|${codeSpan}`,
     "gim",
   );
   const inlineCode = new RegExp(codeSpan, "my");
-  const fenceOffsets = [...lines.values()].filter((line) => line.fence).map((line) => line.marker);
-  let nextFence = 0;
   let masked = "";
   let start = 0;
   for (let match; (match = examples.exec(text));) {
@@ -566,14 +566,7 @@ function maskMarkdownExamples(text, lines) {
       examples.lastIndex = inlineCode.lastIndex;
       match = span;
     }
-    const { comment, raw, title, ticks } = match.groups;
-    if (ticks) {
-      while (fenceOffsets[nextFence] < match.index) nextFence++;
-      if (fenceOffsets[nextFence] < examples.lastIndex) {
-        examples.lastIndex = match.index + ticks.length;
-        continue;
-      }
-    }
+    const { comment, raw, title, titleLabel, ticks } = match.groups;
     if (comment) {
       const closing = text.indexOf("-->", examples.lastIndex);
       if (blockStart) {
@@ -592,11 +585,15 @@ function maskMarkdownExamples(text, lines) {
       examples.lastIndex = endOfMarkdownContainer(lines, line, end);
     } else if (
       !fence &&
-      !ticks &&
-      !insideMarkdownParagraph(text, lines, match.index, examples.lastIndex)
+      !insideMarkdownParagraph(
+        text,
+        lines,
+        match.index - (titleLabel?.length ?? 0),
+        examples.lastIndex,
+      )
     ) {
       // Resume after the opener so a later paragraph can be scanned separately.
-      examples.lastIndex = match.index + 1;
+      examples.lastIndex = match.index + (ticks?.length ?? 1);
       continue;
     }
     if (title) continue;
@@ -658,6 +655,10 @@ function linkedReviewSkills(filename, rules) {
         ? text.slice(projectStart + link.indices[4][0], projectStart + link.indices[4][1])
         : markdownLabel(text, lines, projectStart + labelStart, labelStop);
       destination = references.get(referenceId(id));
+      if (!destination && reference) {
+        // An undefined full reference can be followed by a real link.
+        linkPattern.lastIndex = link.indices[4][0] - 1;
+      }
     }
     const target = destination?.split("#")[0];
     if (
