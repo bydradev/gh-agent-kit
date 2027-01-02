@@ -368,12 +368,17 @@ const markdownFenceStart = / {0,3}(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
 const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
 const markdownLinkTitle =
   /(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))/.source;
+const markdownInlineTarget = String.raw`\(\s*${markdownLinkDestination}(?:\s+${markdownLinkTitle})?\s*\)`;
 const markdownBlockStart =
-  / {0,3}(?:#{1,6}(?=[ \t]|$)|>|<!--|(?:[-+*]|1[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
+  / {0,3}(?:#{1,6}(?=[ \t]|$)|>|(?:[-+*]|1[.)])[ \t]|(?:=+|-+)[ \t]*$|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/
+    .source;
+// Use the interrupting HTML block openers also recognized by pr-issue-link.
+const markdownHtmlBlockStart =
+  / {0,3}<(?:!--|!\[CDATA\[|![a-z]|\?|(?:script|pre|style|textarea)(?=[ \t>]|$)|\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>/]|$))/
     .source;
 const markdownBlockBreak = new RegExp(
-  String.raw`\n(?:${markdownFenceStart}|${markdownBlockStart}|[ \t]*$)`,
-  "m",
+  String.raw`\n(?:${markdownFenceStart}|${markdownBlockStart}|${markdownHtmlBlockStart}|[ \t]*$)`,
+  "im",
 );
 
 function maskMarkdownExamples(text) {
@@ -381,7 +386,7 @@ function maskMarkdownExamples(text) {
   // titles protect literal markup and stay available to the link matcher.
   const linkTitle = String.raw`\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)|\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
   const codeSpan = String.raw`(?<!\x60)(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
-  const comment = /(?<=(?<!\\)(?:\\\\)*)<!--[\s\S]*?-->|^ {0,3}<!--[\s\S]*/.source;
+  const comment = /(?<=(?<!\\)(?:\\\\)*)<!--[\s\S]*?-->|(?<=^ {0,3})<!--[\s\S]*/.source;
   const examples = new RegExp(
     String.raw`(?<fence>^${markdownFenceStart})|(?<title>${linkTitle})|${comment}|${codeSpan}`,
     "gm",
@@ -427,9 +432,10 @@ function linkedReviewSkills(filename, rules) {
   if (!project) return [];
   const projectStart = project.indices[1][0];
   const linkPattern = new RegExp(
-    String.raw`(?<![!\\])\[([^\[\]]+)\](?:\(\s*${markdownLinkDestination}(?:\s+${markdownLinkTitle})?\s*\)|\[([^\[\]\n]*)\]|(?![([]))`,
+    String.raw`(?<![!\\])\[([^\[\]]+)\](?:${markdownInlineTarget}|\[([^\[\]\n]*)\]|(?![([]))`,
     "dg",
   );
+  const sourceInlineTarget = new RegExp(String.raw`^${markdownInlineTarget}$`);
   return [...project[1].matchAll(linkPattern)].flatMap((link) => {
     const [, , quoted, bare, reference] = link;
     // Use source lines so a code span on its own line within a label does
@@ -441,6 +447,11 @@ function linkedReviewSkills(filename, rules) {
       markdownBlockBreak.test(
         text.slice(projectStart + labelStart, lineEnd < 0 ? text.length : lineEnd),
       )
+    )
+      return [];
+    if (
+      (quoted || bare) &&
+      !sourceInlineTarget.test(text.slice(labelStop + 1, projectStart + link.indices[0][1]))
     )
       return [];
     const label = text.slice(projectStart + labelStart, labelStop);
