@@ -1754,7 +1754,7 @@ test("titled and reference-style base skill links load while Markdown code examp
 
 test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["wrapped", "numbered-continuation"]) {
+  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1793,6 +1793,18 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "an HTML block](.agents/skills/missing-html-break/SKILL.md)",
       "</div>",
       "",
+      "- Outer item",
+      "  - [A nested label crosses",
+      "    <div>",
+      "    a block](.agents/skills/missing-nested-html/SKILL.md)",
+      "    </div>",
+      "",
+      "> Read [the rules",
+      "> in this quote](.agents/skills/quoted-continuation/SKILL.md).",
+      "",
+      "[A destination across",
+      "a paragraph](\n\n.agents/skills/missing-destination-break/SKILL.md)",
+      "",
     ].join("\r\n"),
   );
   git("add", ".");
@@ -1807,6 +1819,7 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const files = evidence(invocation().input).baseGuidance.map(({ filename }) => filename);
   assert.ok(files.includes(".agents/skills/wrapped/SKILL.md"));
   assert.ok(files.includes(".agents/skills/numbered-continuation/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/quoted-continuation/SKILL.md"));
 });
 
 test("base skill discovery ignores comments and preserves surrounding Markdown", (t) => {
