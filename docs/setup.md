@@ -946,13 +946,13 @@ local Markdown links to `.agents/skills/<name>/SKILL.md` in the applicable
 base `AGENTS.md` files under *Project specifics*. Inline links can have
 optional titles and soft-wrapped labels within one paragraph. This includes
 list items whose continuations use spaces to match the item's indentation
-and block quotes with explicit `>` prefixes. The runner also recognizes full, collapsed
-and shortcut reference links with destinations defined on one line elsewhere
-in the same file. It ignores links inside HTML comments, code spans and
-top-level fenced code blocks. For other Markdown forms, register each required
-skill in the committed base
+and block quotes with explicit `>` prefixes. The runner recognizes full,
+collapsed and shortcut reference links with destinations defined on one line
+elsewhere in the same file. It ignores links inside HTML comments, code
+spans, top-level fenced code blocks and raw-text HTML blocks such as
+`<textarea>`. Register a required skill in the committed base
 `KIT_REVIEW_SKILLS` for review, or supply each trusted path with
-`--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode.
+`--base-skill .agents/skills/acme-code-review/SKILL.md` for either mode when using other Markdown forms.
 Check the list before running. Each selected skill includes its nonempty
 committed text references within that directory. A missing or empty
 required skill blocks completion.
