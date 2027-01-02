@@ -366,6 +366,7 @@ function validSkillPath(filename) {
 
 const markdownFence = /(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$/.source;
 const markdownFenceStart = " {0,3}" + markdownFence;
+const markdownUnescaped = /(?<=(?<!\\)(?:\\\\)*)/.source;
 const markdownLinkDestination = /(?:<([^<>\s]+)>|([^\s<>()]+))/.source;
 const markdownLinkTitle =
   /(?:"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|\((?:\\[^\n]|[^()\\\n])*\))/.source;
@@ -422,11 +423,16 @@ function markdownLines(text, original = text) {
     const { columns: line, positions } = markdownColumns(source);
     const sourceOffset = (column) => start + (positions[column] ?? column);
     let offset = 0;
-    const containers = [];
+    const blank = !line.trim();
+    let containers = [];
+    if (blank) {
+      // A blank line ends the quote but keeps any surrounding list items.
+      const firstQuote = previous.containers.findIndex((container) => container.quote);
+      containers = firstQuote < 0 ? previous.containers : previous.containers.slice(0, firstQuote);
+    }
     const prefixOffsets = [];
-    // Carry the current quote and item prefixes forward in nesting order.
-    // The item's marker width stays fixed even when prose indentation varies.
-    for (const container of previous.containers) {
+    // Match explicit quote and list prefixes only on nonblank source lines.
+    for (const container of blank ? [] : previous.containers) {
       const rest = line.slice(offset);
       if (container.quote) {
         const quote = rest.match(markdownQuotePrefix);
@@ -448,7 +454,7 @@ function markdownLines(text, original = text) {
       !droppedPrefix &&
       previous.ordinaryHtml &&
       (Boolean(line.slice(offset).trim()) || original.slice(start, end) !== source);
-    while (!continuesLiteral && !continuesOrdinaryHtml) {
+    while (!blank && !continuesLiteral && !continuesOrdinaryHtml) {
       const rest = line.slice(offset);
       const quote = rest.match(markdownQuotePrefix);
       if (quote) {
@@ -554,11 +560,13 @@ function endOfMarkdownContainer(lines, opening, end) {
   return end;
 }
 
-function endOfMarkdownFence(lines, opening, end) {
-  const close = opening.literalClose;
+function endOfMarkdownFence(lines, opening, marker, end) {
+  const close = opening.literalClose ?? markdownFenceCloser(marker);
   for (let offset = opening.end + 1; offset < end;) {
     const next = lines.get(offset);
-    if (!insideMarkdownContainer(next, opening)) return offset;
+    if (!insideMarkdownContainer(next, opening) || (opening.ordinaryHtml && !next.ordinaryHtml)) {
+      return offset;
+    }
     // Markers in code are literal. Strip only the opening containers.
     const prefix = next.prefixOffsets[opening.containers.length - 1] ?? 0;
     if (close.test(next.line.slice(prefix))) return next.end;
@@ -612,20 +620,19 @@ function opaqueMarkdownBlock(text, lines, opening, start, end) {
 function maskMarkdownExamples(text, lines) {
   // Match in source order. Fences and code spans hide their contents, while
   // titles protect literal markup and stay available to the link matcher.
-  const unescaped = /(?<=(?<!\\)(?:\\\\)*)/.source;
-  const inlineTitle = String.raw`(?=\])${unescaped}\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)`;
-  const definitionTitle = String.raw`(?=\]:)(?<=^ {0,3}\[[^\[\]\n]+)${unescaped}\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
+  const inlineTitle = String.raw`(?=\])${markdownUnescaped}\]\(\s*${markdownLinkDestination}\s+${markdownLinkTitle}\s*\)`;
+  const definitionTitle = String.raw`(?=\]:)(?<=^ {0,3}\[[^\[\]\n]+)${markdownUnescaped}\]:[ \t]*${markdownLinkDestination}[ \t]+${markdownLinkTitle}[ \t]*$`;
   const escaped = /(?<=(?<!\\)(?:\\\\)*\\)/.source;
-  const codeSpan = String.raw`(?=\x60)(?:(?<!\x60)${unescaped}|(?<=${escaped}\x60))(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
+  const codeSpan = String.raw`(?=\x60)(?:(?<!\x60)${markdownUnescaped}|(?<=${escaped}\x60))(?<ticks>\x60+)(?!\x60)(?:(?!\n(?:[ \t]*\n|${markdownFenceStart}))[\s\S])*?(?<!\x60)\k<ticks>(?!\x60)`;
   const htmlTag =
     /<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>\x60]+))?)*[ \t\n]*\/?>/
       .source;
   const comment = /(?<comment><!--)/.source;
   const rawText =
     /<(?<raw>script|pre|style|textarea)(?=[ \t\n>]|$)(?:(?:"[^"]*"|'[^']*'|[^"'<>])*>)?/.source;
-  const fenceRun = String.raw`(?<run>(?=\x60)${unescaped}\x60{3,}|~{3,})`;
+  const fenceRun = String.raw`(?<run>(?=\x60)${markdownUnescaped}\x60{3,}|~{3,})`;
   const examples = new RegExp(
-    String.raw`${fenceRun}|(?<inlineTitle>${inlineTitle})|(?<definitionTitle>${definitionTitle})|(?=<)${unescaped}(?:${rawText}|${htmlTag}|${comment})|${codeSpan}`,
+    String.raw`${fenceRun}|(?<inlineTitle>${inlineTitle})|(?<definitionTitle>${definitionTitle})|(?=<)${markdownUnescaped}(?:${rawText}|${htmlTag}|${comment})|${codeSpan}`,
     "gim",
   );
   const inlineCode = new RegExp(codeSpan, "my");
@@ -637,7 +644,11 @@ function maskMarkdownExamples(text, lines) {
     const line = markdownLineAt(text, lines, match.index);
     const blockStart = line.marker === match.index;
     const run = match.groups.run;
-    const fence = run && blockStart && line.fence;
+    const fence =
+      run &&
+      blockStart &&
+      (line.fence ||
+        (line.ordinaryHtml && fenceOpening.test(line.line.slice(line.prefixOffsets.at(-1) ?? 0))));
     if (run && !fence) {
       // Skip rejected delimiter runs in one step. Only backticks can open
       // an inline code span at a position where no fence is allowed.
@@ -680,7 +691,7 @@ function maskMarkdownExamples(text, lines) {
       titleBoundary = examples.lastIndex;
       continue;
     }
-    if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, text.length);
+    if (fence) examples.lastIndex = endOfMarkdownFence(lines, line, run, text.length);
     if (fence || (blockStart && (comment || raw))) {
       opaqueParts.push(
         text.slice(opaqueEnd, match.index),
@@ -766,7 +777,7 @@ function linkedReviewSkills(filename, rules) {
   const end = projectSpecificsEnd(text, prose, lines, definitionOffsets, projectStart);
   const project = prose.slice(projectStart, end);
   const linkPattern = new RegExp(
-    String.raw`(?<![!\\])\[([^\[\]]+)\](?:${markdownInlineTarget}|\[([^\[\]\n]*)\]|(?![([]))`,
+    String.raw`(?<![!\\])\[([^\[\]]+)${markdownUnescaped}\](?:${markdownInlineTarget}|\[([^\[\]\n]*)${markdownUnescaped}\]|(?![([]))`,
     "dg",
   );
   const sourceInlineTarget = new RegExp(String.raw`^${markdownInlineTarget}$`);

@@ -1792,7 +1792,7 @@ test("titled and reference-style base skill links load while Markdown code examp
 
 test("soft-wrapped base skill links load only within a paragraph", (t) => {
   const { repo, git, run, invocation } = fixture(t);
-  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single", "fragment-paragraph", "fragment-list", "tab-wrap", "hanging-wrap", "quoted-reference", "nested-reference", "after-open-bracket", "after-undefined-reference"]) {
+  for (const name of ["wrapped", "numbered-continuation", "quoted-continuation", "space-single", "tab-single", "fragment-paragraph", "fragment-list", "blank-list-wrap", "tab-wrap", "hanging-wrap", "quoted-reference", "nested-reference", "after-open-bracket", "after-undefined-reference"]) {
     mkdirSync(join(repo, ".agents/skills", name));
     writeFileSync(join(repo, ".agents/skills", name, "SKILL.md"), "Rules for " + name + "\n");
   }
@@ -1849,6 +1849,11 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
       "",
       "- List item with single-line skill links",
       "  [Space indentation](.agents/skills/space-single/SKILL.md)",
+      "",
+      "  > Quoted prose inside the item.",
+      "",
+      "  [A link after the blank",
+      "  line keeps its enclosing list](.agents/skills/blank-list-wrap/SKILL.md)",
       "\t[Tab indentation](.agents/skills/tab-single/SKILL.md)",
       "  [Fragment in a continuation](.agents/skills/fragment-list/SKILL.md#heading)",
       "  [A wrapped link",
@@ -1925,6 +1930,7 @@ test("soft-wrapped base skill links load only within a paragraph", (t) => {
   assert.ok(files.includes(".agents/skills/space-single/SKILL.md"));
   assert.ok(files.includes(".agents/skills/tab-single/SKILL.md"));
   assert.ok(files.includes(".agents/skills/fragment-list/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/blank-list-wrap/SKILL.md"));
   assert.ok(files.includes(".agents/skills/fragment-paragraph/SKILL.md"));
   assert.ok(files.includes(".agents/skills/tab-wrap/SKILL.md"));
   assert.ok(files.includes(".agents/skills/hanging-wrap/SKILL.md"));
@@ -2076,6 +2082,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
     "after-code-label",
     "after-comment-label",
     "after-escaped-close",
+    "even-wrapped-close",
     "after-opaque-comment",
     "after-adjacent-fences",
     "after-quoted-adjacent-fences",
@@ -2287,6 +2294,12 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "> example](.agents/skills/ignored-quoted-ordinary-html/SKILL.md)",
       "> </div>",
       "",
+      "[An apparent wrapped label",
+      "with an escaped close\\](.agents/skills/ignored-escaped-wrapped-label/SKILL.md)",
+      "",
+      "[A valid wrapped label",
+      "with a literal slash\\\\](.agents/skills/even-wrapped-close/SKILL.md)",
+      "",
       "Prose before a thematic break",
       "* * *",
       "[Rules directly",
@@ -2332,6 +2345,12 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
       "",
       "[Read the wrapped",
       "policy][Real policy]",
+      "",
+      "<div>",
+      "~~~",
+      "[Retired](.agents/skills/ignored-fence-in-html/SKILL.md)",
+      "~~~",
+      "</div>",
       "",
       "[Real policy]: .agents/skills/visible-definition/SKILL.md",
       "",
@@ -2379,6 +2398,7 @@ test("base skill discovery ignores comments and preserves surrounding Markdown",
   assert.ok(files.includes(".agents/skills/after-code-label/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-comment-label/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-escaped-close/SKILL.md"));
+  assert.ok(files.includes(".agents/skills/even-wrapped-close/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-opaque-comment/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-adjacent-fences/SKILL.md"));
   assert.ok(files.includes(".agents/skills/after-quoted-adjacent-fences/SKILL.md"));

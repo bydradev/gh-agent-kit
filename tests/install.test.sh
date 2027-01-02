@@ -526,6 +526,9 @@ for variant in ambiguous mixed swapped embedded; do
   if [ "$variant" = embedded ]; then
     check test "$(KIT_ALLOW_DIRTY=1 check_mode "$t"; echo $?)" = 1
     check contains "$work/out" "unchanged  $review_launcher"
+    cp "$t/$review_launcher" "$work/launcher-alternate"
+    KIT_ALLOW_DIRTY=1 check install "$t"
+    check cmp -s "$work/launcher-alternate" "$t/$review_launcher"
   else
     snapshot "$t" > "$work/before"
     for run in check_mode install; do
